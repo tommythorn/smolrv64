@@ -496,7 +496,7 @@ Every OPFVV/OPFVF instruction at SEW 32 and 64, and at SEW 16 Zvfhmin's conversi
 from binary32) and the 16-bit integers' to and from binary32; the rest at SEW 16 (Zvfh) is illegal.
 The table's FP rows reuse the classes (element-wise, mask destination, widening, narrowing,
 reductions, slides); an FP scalar is an f-register source, so no move-in, and vfmv.f.s writes an
-f-register. `smolrv64_vfp` (it holds the F stage) has its own fp_fma and fp_divsqrt: a register's
+f-register. `smolrv64_vfp` (it holds the F stage) uses the FPU's fp_fma and fp_divsqrt (§12): a register's
 elements (four at most) go through fp_fma an element a cycle, collected by tag, or fp_divsqrt one at
 a time; the compares, min/max, sign injection, classification and the 7-bit estimates (the spec's
 tables, case ROMs) are its own logic. A widening operation widens its narrow operands exactly first,
@@ -532,7 +532,9 @@ a popcount tree). `smolrv64_vmd` keeps a multiply's products in DSPs with its re
 SEW's width, and divides an element at a time. `smolrv64_vfp` registers an element's operands, its
 requests to fp_fma and fp_divsqrt and their results. An element's get and put are selects
 (`smolrv64_velem.vh`). The three hold F through one gate. Out of context at 6.0 ns: `smolrv64_vu`
-17.7 K LUTs (+0.153 ns), `smolrv64_vmd` 7.7 K (+1.434), `smolrv64_vfp` 12.7 K (+0.166). A uop of n
+17.7 K LUTs (+0.153 ns), `smolrv64_vmd` 7.7 K (+1.434), `smolrv64_vfp` 12.7 K (+0.166) with its own
+fp_fma and fp_divsqrt, which it then gave up for the scalar FPU's (it holds F, so the two never
+compete): the routed design at 77% of the LUTs missed by 0.69 ns, its failures mostly routing. A uop of n
 elements holds F n + 2 cycles; the throughput is the first thing to buy back with a measured case.
 
 ## 13. Increment 6: V is advertised

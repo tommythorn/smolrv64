@@ -3101,24 +3101,34 @@ module smolrv64_core
       unbox_s = (x[63:32]==32'hffffffff) ? x[31:0] : 32'h7fc00000; endfunction
 
 
-   wire        fp_iss_ready, fp_res_valid, fp_res_fp, fp_res_int, fpu_busy;
+   wire        fp_iss_ready, fp_res_valid, fp_res_fp, fp_res_int, fp_res_vec, fpu_busy;
    wire [63:0] fp_res_data;
    wire [4:0]  fp_res_fflags;
    localparam integer FTAGW = 2 + `AREG_W + ROB_IDXB + RN_PBITS;   // dst32, rd_v, rd, rob, prd
    wire [FTAGW-1:0] fp_res_tag;
+   wire [FTAGW:0]   fpu_res_tag;                                   // ...and the vector bit above it
+   assign fp_res_tag = fpu_res_tag[FTAGW-1:0];
+   // the vector unit's FP elements share the unit (smolrv64_vfp: the F stage holds its uop, so no
+   // scalar op issues meanwhile); its request, held until taken, and its elements in flight
+   wire         vfq_v, vfq_mod;
+   wire [3:0]   vfq_op, vfq_tag;
+   wire [2:0]   vfq_sf, vfq_df, vfq_rnd;
+   wire [1:0]   vfq_if;
+   wire [191:0] vfq_ops;
 
    // THE TAG CARRIES THE DESTINATION. rule: a response is matched by a tag the requester
    // allocated. 21 bits inside the wrapper's 24: with results returning out of issue order
    // (fp_fma's pipeline and fp_divsqrt's iterations), a result must say where it goes rather
    // than be matched against "the one in flight".
-   fp_unit #(.TAGW(FTAGW), .NFLIGHT(4), .RDV_BIT(FTAGW-2), .FSHARD_BIT(RN_PBITS-1)) u_fpu
+   fp_unit #(.TAGW(FTAGW + 1), .NFLIGHT(4), .RDV_BIT(FTAGW-2), .FSHARD_BIT(RN_PBITS-1), .VEC_BIT(FTAGW)) u_fpu
      (.clk(clk), .reset(reset),
-      .iss_valid(fp_want), .iss_ready(fp_iss_ready),
-      .iss_op(ff_op), .iss_op_mod(ff_mod), .iss_src_fmt(ff_src), .iss_dst_fmt(ff_dst),
-      .iss_int_fmt(ff_int),
-      .iss_rnd(ff_rnd == 3'b111 ? csr_frm : ff_rnd),      // dynamic rm -> fcsr.frm
-      .iss_operands({ffo2, ffo1, ffo0}),
-      .iss_tag({ff_dst32, f_rd_v, f_rd, f_rob, f_prd}),
+      .iss_valid(fp_want | vfq_v), .iss_ready(fp_iss_ready),
+      .iss_op(vfq_v ? vfq_op : ff_op), .iss_op_mod(vfq_v ? vfq_mod : ff_mod),
+      .iss_src_fmt(vfq_v ? vfq_sf : ff_src), .iss_dst_fmt(vfq_v ? vfq_df : ff_dst),
+      .iss_int_fmt(vfq_v ? vfq_if : ff_int),
+      .iss_rnd(vfq_v ? vfq_rnd : (ff_rnd == 3'b111) ? csr_frm : ff_rnd),      // dynamic rm -> fcsr.frm
+      .iss_operands(vfq_v ? vfq_ops : {ffo2, ffo1, ffo0}),
+      .iss_tag(vfq_v ? {1'b1, {(FTAGW-4){1'b0}}, vfq_tag} : {1'b0, ff_dst32, f_rd_v, f_rd, f_rob, f_prd}),
       .res_valid(fp_res_valid), .res_ready(1'b1), .res_data(fp_res_data),
       // FLUSH ON REDIRECT. With results landing asynchronously by tag, an op still in
       // the FPU's pipeline when a squash happens would write back after rename had rolled
@@ -3130,7 +3140,7 @@ module smolrv64_core
       // redirect fires only when its op is the ROB head, so everything older has already
       // committed, and anything in flight is younger by construction. If head_block goes
       // (work list P2), this needs an age or epoch tag instead.
-      .res_fflags(fp_res_fflags), .res_tag(fp_res_tag), .res_fp(fp_res_fp), .res_int(fp_res_int),
+      .res_fflags(fp_res_fflags), .res_tag(fpu_res_tag), .res_fp(fp_res_fp), .res_int(fp_res_int), .res_vec(fp_res_vec),
       .flush(redirect), .busy(fpu_busy), .err(fpu_err), .dbg(fpu_dbg));
 
    // THE FPU'S OPS IN FLIGHT, by ROB index: the FPU has no per-op kill, so a dead op in it holds the
@@ -3159,7 +3169,7 @@ module smolrv64_core
    end
    assign fpu_dead = |fq_dead;
    always @(posedge clk) begin
-      if (fp_res_valid)
+      if (fp_res_valid & ~fp_res_vec)
          for (fqi = 0; fqi < NFQ; fqi = fqi + 1) if (fq_hit[fqi]) fq_v[fqi] <= 1'b0;
       if (fp_disp) begin fq_v[fq_free[2:0]] <= 1'b1;  fq_rob[fq_free[2:0]] <= f_rob; end
       if (reset | redirect) fq_v <= {NFQ{1'b0}};      // the unit flushes with the redirect
@@ -3167,9 +3177,9 @@ module smolrv64_core
    always @(posedge clk) if (!reset) begin
       if (fp_disp & (fq_free == NFQ[3:0]))
          $fatal(1, "smolrv64_core: the FPU accepted a %0dth op", NFQ + 1);
-      if (fp_res_valid & (fq_hit == {NFQ{1'b0}}))
+      if (fp_res_valid & ~fp_res_vec & (fq_hit == {NFQ{1'b0}}))
          $fatal(1, "smolrv64_core: an FPU result for rob %0d, which has no op in flight", fp_res_tag[RN_PBITS +: ROB_IDXB]);
-      if (fp_res_valid & ((fq_hit & (fq_hit - 1'b1)) != {NFQ{1'b0}}))
+      if (fp_res_valid & ~fp_res_vec & ((fq_hit & (fq_hit - 1'b1)) != {NFQ{1'b0}}))
          $fatal(1, "smolrv64_core: two FPU ops in flight for rob %0d", fp_res_tag[RN_PBITS +: ROB_IDXB]);
    end
    wire fp_complete = fp_go | icr_land;                  // a result lands: the FPU's f-register, else icr's
@@ -3256,6 +3266,11 @@ module smolrv64_core
    wire        f_md       = f_valid & (f_insn[6:0] == 7'b1010111) & vop_md(f_insn);
    wire        f_vf       = f_valid & vop_fp(f_insn);
    wire        f_vu;
+   // a vector FP uop starts only when none of the vector unit's elements is still in the FPU (a killed
+   // uop's): every vector result the FPU returns is then the running uop's
+   reg  [2:0]  vfq_n;
+   initial     vfq_n = 3'd0;
+   wire        f_vfgo     = f_vf & (vfq_n == 3'd0);
    wire        f_mc       = f_md | f_vf | f_vu;
    wire        vmd_done, vfp_done, vu_done;
    wire        mc_done    = f_md ? vmd_done : f_vf ? vfp_done : vu_done;
@@ -3324,7 +3339,7 @@ module smolrv64_core
    reg          mc_run;
    initial      mc_run = 1'b0;
    wire         mc_clear = icr_take | redirect | ~f_valid | dead(f_rob);
-   wire         mc_start = f_mc & ~mc_run & ~mc_clear;
+   wire         mc_start = (f_md | f_vfgo | f_vu) & ~mc_run & ~mc_clear;
    always @(posedge clk) mc_run <= ~reset & ~mc_clear & (mc_run | mc_start);
    wire [127:0] vu_res;
    wire [63:0]  vu_xr;
@@ -3344,9 +3359,23 @@ module smolrv64_core
    wire         vfp_xsel;
    wire [4:0]   vfp_fl;
    smolrv64_vfp u_vfp
-     (.clk(clk), .reset(reset), .start(f_vf & ~mc_run), .clear(mc_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va),
+     (.clk(clk), .reset(reset), .start(f_vfgo & ~mc_run), .clear(mc_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va),
       .vb(f_vb), .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .vl(f_vl), .vstart_csr(csr_vstart), .frm(csr_frm),
+      .fq_v(vfq_v), .fq_op(vfq_op), .fq_mod(vfq_mod), .fq_sf(vfq_sf), .fq_df(vfq_df), .fq_rnd(vfq_rnd),
+      .fq_if(vfq_if), .fq_ops(vfq_ops), .fq_tag(vfq_tag), .fq_rdy(fp_iss_ready),
+      .fr_v(fp_res_valid & fp_res_vec), .fr_tag(fpu_res_tag[3:0]), .fr_data(fp_res_data), .fr_fl(fp_res_fflags),
       .done(vfp_done), .res(vfp_res), .xr(vfp_xr), .xsel(vfp_xsel), .flags(vfp_fl));
+   // its elements in the FPU: taken, less returned (the redirect flushes the FPU)
+   wire         vfq_ret = fp_res_valid & fp_res_vec;
+   always @(posedge clk)
+      if (reset | redirect) vfq_n <= 3'd0;
+      else vfq_n <= vfq_n + {2'd0, vfq_v & fp_iss_ready} - {2'd0, vfq_ret};
+   always @(posedge clk) if (!reset) begin
+      if (vfq_v & fp_want)
+         $fatal(1, "smolrv64_core: a scalar FP op and the vector unit's element both ask for the FPU");
+      if (vfq_ret & (vfq_n == 3'd0) & ~redirect)
+         $fatal(1, "smolrv64_core: a vector FPU result with no vector element in flight");
+   end
    // A UNIT-STRIDE ACCESS's bytes, counted from b - o (b the base, o = b mod 8, VH1's low bits): the
    // access is bytes [o + vstart * EEW, o + vl * EEW). Its end uop returns those bounds into XH0; its
    // pack of doubleword k (VH0, bytes [8k, 8k + 8)) into register r of the group writes the register's

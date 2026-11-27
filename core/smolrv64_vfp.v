@@ -2,8 +2,9 @@
 
 // smolrv64_vfp -- the vector unit's floating point (docs/PLAN-2026-11-25-vector.md §10): a uop the F
 // stage holds until it is done, like smolrv64_vmd. Its elements (at most four: binary32 or binary64,
-// binary16 only as a conversion's narrow side, Zvfhmin) go through its own fp_fma (an element a
-// cycle, collected by tag) or fp_divsqrt (one at a time); the compares, min/max, sign injection,
+// binary16 only as a conversion's narrow side, Zvfhmin) go through the FPU's fp_fma (an element a
+// cycle, collected by tag) or fp_divsqrt (one at a time), shared with the scalar FP ops (smolrv64_core's
+// u_fpu: the F stage holds this uop, so no scalar op issues meanwhile); the compares, min/max, sign injection,
 // classification and the 7-bit estimates are computed here. A widening operation widens its narrow
 // operands exactly first (their flags kept) and works at 2 * SEW; a reduction is element by element
 // in order through VH2 (s1, or vs1's element 0 at register 0), as Simmerv does. Only an active
@@ -20,6 +21,19 @@ module smolrv64_vfp
    input  wire [7:0]   vl,
    input  wire [6:0]   vstart_csr,
    input  wire [2:0]   frm,
+   // the FPU (fp_unit's issue encoding): a request, held until taken (fq_rdy), and its results by tag
+   output reg          fq_v,
+   output reg  [3:0]   fq_op,
+   output reg          fq_mod,
+   output reg  [2:0]   fq_sf, fq_df, fq_rnd,
+   output reg  [1:0]   fq_if,
+   output reg  [191:0] fq_ops,
+   output reg  [3:0]   fq_tag,             // {divider, element}
+   input  wire         fq_rdy,
+   input  wire         fr_v,               // a vector result (every one is this uop's: smolrv64_core)
+   input  wire [3:0]   fr_tag,
+   input  wire [63:0]  fr_data,
+   input  wire [4:0]   fr_fl,
    output reg          done,
    output reg  [127:0] res,
    output reg  [63:0]  xr,
@@ -351,50 +365,34 @@ module smolrv64_vfp
       ng = (w == 2'd3) ? {~v[63], v[62:0]} : (w == 2'd2) ? {v[63:32], ~v[31], v[30:0]} : {v[63:16], ~v[15], v[14:0]};
    endfunction
 
-   // ---- the units: an element's request is registered as it issues, and enters its unit the next
-   // cycle (fp_fma takes every one; fp_divsqrt's waits for it, the only one in flight: dvw) ----
-   wire        fma_iv = busy & ~fin & ev & uf & act_q & (~c_red | accv) & ~dvw & ~(c_red & px);
-   wire        ds_iv  = busy & ~fin & ev & ud & act_q & ~dvw;
+   // ---- the units: an element's request is registered as it issues and held until the FPU takes
+   // it; fp_fma takes one a cycle, fp_divsqrt one at a time (dvw: the only one in flight) ----
+   wire        q_free = ~fq_v | fq_rdy;
+   wire        fma_iv = busy & ~fin & ev & uf & act_q & (~c_red | accv) & ~dvw & ~(c_red & px) & q_free;
+   wire        ds_iv  = busy & ~fin & ev & ud & act_q & ~dvw & q_free;
    wire        i_go   = ev & (~act_q | sc | fma_iv | ds_iv);     // the issue stage's element leaves it
-   reg         q_fv, q_dv, q_il, q_iu, q_sq, q_64;
-   reg  [3:0]  q_op;
-   reg  [1:0]  q_sf, q_df;
-   reg  [2:0]  q_rm, q_tag;
-   reg  [63:0] q_a, q_b, q_c;
-   wire        ds_rdy;
-   initial begin q_fv = 1'b0;  q_dv = 1'b0; end
+   initial fq_v = 1'b0;
    always @(posedge clk) begin
-      if (clear | reset) begin q_fv <= 1'b0;  q_dv <= 1'b0; end
-      else begin
-         q_fv <= fma_iv;
-         if (ds_iv) q_dv <= 1'b1;
-         else if (ds_rdy) q_dv <= 1'b0;
-      end
+      if (clear | reset) fq_v <= 1'b0;
+      else if (fma_iv | ds_iv) fq_v <= 1'b1;
+      else if (fq_rdy) fq_v <= 1'b0;
       if (fma_iv | ds_iv) begin
-         q_op <= fop;  q_sf <= fsf;  q_df <= fdf;  q_il <= fil;  q_iu <= fiu;  q_rm <= frtz ? 3'd1 : rm_q;
-         q_a <= fa;  q_b <= fb;  q_c <= fc;  q_tag <= iq;  q_sq <= (v1 == 5'b00000) & (f6 == 6'b010011);  q_64 <= (wop == 2'd3);
+         // fp_unit's ops: FMADD 0, ADD 2 (op1 + op2; its modifier subtracts), MUL 3, DIV 4, SQRT 5,
+         // F2F 10, F2I 11, I2F 12 (a conversion's modifier: unsigned)
+         fq_op  <= ud ? (((v1 == 5'b00000) & (f6 == 6'b010011)) ? 4'd5 : 4'd4)
+                 : (fop == 4'd0) ? 4'd0 : ((fop == 4'd4) | (fop == 4'd5)) ? 4'd2 : (fop == 4'd6) ? 4'd3
+                 : (fop == 4'd7) ? 4'd10 : (fop == 4'd8) ? 4'd12 : 4'd11;
+         fq_mod <= ~ud & ((fop == 4'd5) | (((fop == 4'd8) | (fop == 4'd9)) & fiu));
+         fq_sf  <= {1'b0, fsf};  fq_df <= {1'b0, fdf};  fq_if <= fil ? 2'd3 : 2'd2;  fq_rnd <= frtz ? 3'd1 : rm_q;
+         fq_ops <= (~ud & ((fop == 4'd4) | (fop == 4'd5))) ? {fc, fa, 64'd0} : {fc, fb, fa};
+         fq_tag <= {ud, 1'b0, iq[1:0]};
       end
    end
-   wire        fma_ow;  wire [63:0] fma_rw;  wire [4:0] fma_fw;  wire [2:0] fma_tw;
-   fp_fma #(.TAGW(3)) u_fma
-     (.clk(clk), .reset(reset), .flush(clear), .in_valid(q_fv), .in_op(q_op), .in_sf(q_sf), .in_df(q_df),
-      .in_il(q_il), .in_iu(q_iu), .in_rm(q_rm), .in_a(q_a), .in_b(q_b), .in_c(q_c), .in_tag(q_tag),
-      .out_valid(fma_ow), .out_result(fma_rw), .out_flags(fma_fw), .out_tag(fma_tw));
-   wire        ds_ow, ds_busy;  wire [63:0] ds_rw;  wire [4:0] ds_fw;  wire [2:0] ds_tw;
-   fp_divsqrt #(.TAGW(3)) u_ds
-     (.clk(clk), .reset(reset), .flush(clear), .in_valid(q_dv), .in_ready(ds_rdy), .in_sqrt(q_sq),
-      .in_f64(q_64), .in_rm(q_rm), .in_a(q_a), .in_b(q_b), .in_tag(q_tag),
-      .out_valid(ds_ow), .out_ready(1'b1), .out_result(ds_rw), .out_flags(ds_fw), .out_tag(ds_tw), .busy(ds_busy));
-   // ...and its result is registered as it leaves the unit
-   reg         fma_ov, ds_ov;
-   reg  [63:0] fma_r, ds_r;
-   reg  [4:0]  fma_f, ds_f;
-   reg  [2:0]  fma_t, ds_t;
-   initial begin fma_ov = 1'b0;  ds_ov = 1'b0; end
-   always @(posedge clk) begin
-      fma_ov <= ~(clear | reset) & fma_ow;  fma_r <= fma_rw;  fma_f <= fma_fw;  fma_t <= fma_tw;
-      ds_ov  <= ~(clear | reset) & ds_ow;   ds_r  <= ds_rw;   ds_f  <= ds_fw;   ds_t  <= ds_tw;
-   end
+   wire        fma_ov = fr_v & busy & ~fr_tag[3];
+   wire        ds_ov  = fr_v & busy & fr_tag[3];
+   wire [63:0] fma_r  = fr_data, ds_r = fr_data;
+   wire [4:0]  fma_f  = fr_fl,   ds_f = fr_fl;
+   wire [1:0]  fma_t  = fr_tag[1:0], ds_t = fr_tag[1:0];
 
    // an F2I to a 16-bit integer saturates the 32-bit one, invalid alone
    function automatic [68:0] narrow16(input [63:0] r, input [4:0] f, input u);

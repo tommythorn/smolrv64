@@ -1274,10 +1274,13 @@ uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 
 
 **Vector floating point** (`docs/PLAN-2026-11-25-vector.md` §10): every OPFVV/OPFVF instruction at
 SEW 32 and 64, and Zvfhmin's conversions at 16 (Zvfh's arithmetic at SEW 16 is illegal), executed by
-`smolrv64_vfp`, which holds the F stage and has its own fp_fma (a register's elements an element a
-cycle) and fp_divsqrt (one at a time). An element's operands (extracted, a widening one's widened)
-are registered before its operation, and its requests to the two units and their results are
-registered too: 12.7 K LUTs and 9 DSPs at +0.166 ns of 6.0 ns out of context. Widening operations
+`smolrv64_vfp`, which holds the F stage and shares the FPU's fp_fma (a register's elements an element
+a cycle) and fp_divsqrt (one at a time) with the scalar FP ops: while it holds F no scalar op issues,
+its requests take `u_fpu`'s port in `fp_unit`'s encoding with the tag's vector bit set, and their
+results return to it, not to a register. It starts only when none of its elements is still in the
+FPU (a killed uop's), so every vector result is the running uop's. An element's operands (extracted,
+a widening one's widened) are registered before its operation, and its requests are registered and
+held until the FPU takes them. Widening operations
 widen exactly first and work at 2 * SEW;
 reductions are in element order through VH2; only active elements raise flags, which land with the
 uop like a scalar FP op's.

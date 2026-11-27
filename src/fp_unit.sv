@@ -16,6 +16,7 @@
 module fp_unit #(parameter TAGW = 24,
                  parameter RDV_BIT = TAGW - 2,      // the tag's rd_v
                  parameter FSHARD_BIT = 0,          // the tag's shard MSB: set for an f-register
+                 parameter VEC_BIT = TAGW - 1,      // the tag's vector bit: the vector unit's element, no register
                  parameter NFLIGHT = 1)
    (input  wire             clk,
     input  wire             reset,
@@ -45,6 +46,7 @@ module fp_unit #(parameter TAGW = 24,
     // level in front of the FE wake bus, which fans out to every scheduler entry.
     output wire             res_fp,
     output wire             res_int,
+    output wire             res_vec,        // ...or the vector unit's (the tag's VEC_BIT)
     output wire [15:0]      dbg);           // wait state for the board's wedge ILA (core_dbg)
 
    localparam [3:0] FMADD = 4'd0, FNMSUB = 4'd1, ADD = 4'd2, MUL = 4'd3, DIV = 4'd4, SQRT = 4'd5,
@@ -62,11 +64,11 @@ module fp_unit #(parameter TAGW = 24,
    reg  [TAGW-1:0] req_tag_q;
    localparam integer FW = (NFLIGHT <= 1) ? 1 : $clog2(NFLIGHT + 1);
    reg  [FW-1:0]   nflight_q;               // ops taken by a unit, not yet returned
-   reg             out_valid_q, out_fp_q, out_int_q;
+   reg             out_valid_q, out_fp_q, out_int_q, out_vec_q;
    reg  [63:0]     result_q;
    reg  [4:0]      fflags_q;
    reg  [TAGW-1:0] tag_q;
-   initial begin nflight_q = {FW{1'b0}}; out_valid_q = 1'b0; out_fp_q = 1'b0; out_int_q = 1'b0; req_v_q = 1'b0; end
+   initial begin nflight_q = {FW{1'b0}}; out_valid_q = 1'b0; out_fp_q = 1'b0; out_int_q = 1'b0; out_vec_q = 1'b0; req_v_q = 1'b0; end
 
    // the held request, or the one arriving now (exclusive: iss_ready is low while one is held)
    wire [191:0]    sel_ops = req_v_q ? req_ops_q : iss_operands;
@@ -113,6 +115,7 @@ module fp_unit #(parameter TAGW = 24,
    assign res_valid  = out_valid_q;
    assign res_fp     = out_fp_q;
    assign res_int    = out_int_q;
+   assign res_vec    = out_vec_q;
    assign res_data   = result_q;
    assign res_fflags = fflags_q;
    assign res_tag    = tag_q;
@@ -126,9 +129,9 @@ module fp_unit #(parameter TAGW = 24,
    end
    always @(posedge clk) begin
       if (reset | flush) begin
-         req_v_q <= 1'b0; nflight_q <= {FW{1'b0}}; out_valid_q <= 1'b0; out_fp_q <= 1'b0; out_int_q <= 1'b0;
+         req_v_q <= 1'b0; nflight_q <= {FW{1'b0}}; out_valid_q <= 1'b0; out_fp_q <= 1'b0; out_int_q <= 1'b0; out_vec_q <= 1'b0;
       end else begin
-         if (out_valid_q & res_ready) begin out_valid_q <= 1'b0; out_fp_q <= 1'b0; out_int_q <= 1'b0; end
+         if (out_valid_q & res_ready) begin out_valid_q <= 1'b0; out_fp_q <= 1'b0; out_int_q <= 1'b0; out_vec_q <= 1'b0; end
          if (take) req_v_q <= 1'b0;
          if (fire & ~take) req_v_q <= 1'b1;                    // fp_divsqrt is busy: hold it here
          // ops in flight: one returning while another is taken nets to zero
@@ -136,8 +139,9 @@ module fp_unit #(parameter TAGW = 24,
          else if (take & ~res_in) nflight_q <= nflight_q + 1'b1;
          if (res_in) begin
             out_valid_q <= 1'b1;
-            out_int_q   <= r_tag[RDV_BIT] & ~r_tag[FSHARD_BIT];
-            out_fp_q    <= ~(r_tag[RDV_BIT] & ~r_tag[FSHARD_BIT]);
+            out_int_q   <= ~r_tag[VEC_BIT] & r_tag[RDV_BIT] & ~r_tag[FSHARD_BIT];
+            out_fp_q    <= ~r_tag[VEC_BIT] & ~(r_tag[RDV_BIT] & ~r_tag[FSHARD_BIT]);
+            out_vec_q   <= r_tag[VEC_BIT];
             result_q    <= fma_out_valid ? fma_result : ds_result;
             fflags_q    <= fma_out_valid ? fma_flags : ds_flags;
             tag_q       <= r_tag;
