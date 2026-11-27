@@ -9,7 +9,7 @@
 // vstart is the CSR's, which only a refetching write or a trap changes. VLEN is 128.
 `include "smolrv64_irec.vh"
 localparam integer VST_W = `SMOLRV64_VST_W;
-localparam integer UX_W  = `SMOLRV64_UX_W;         // a uop's index within its instruction (up to 64)
+localparam integer UX_W  = `SMOLRV64_UX_W;         // a uop's index within its instruction (up to 128)
 localparam integer VS_VZ = VST_W - 1;              // the decode state's vz bit
 localparam [8:0]   VT_VILL = 9'h100;
 localparam [VST_W-1:0] VST_RESET = {1'b0, VT_VILL, 5'd0};
@@ -74,7 +74,7 @@ endfunction
 
 // THE MOVES, the vector unit's instructions (unmasked: vm = 1). vmv.v.v/.x/.i (vs2 is not read, as
 // Simmerv), vmv<nr>r.v (nr = 1, 2, 4 or 8, neither group past v31), vmv.s.x (vs2 = 0) and vmv.x.s
-// (vs1 = 0). With the integer operations below, every other vector arithmetic instruction is illegal.
+// (vs1 = 0). The vector unit's other operations are vop_* below.
 function automatic is_vmvv(input [31:0] i);        // vmv.v.v (OPIVV), vmv.v.i (OPIVI), vmv.v.x (OPIVX)
    is_vmvv = is_opv(i) & (i[31:25] == 7'b0101111)
            & ((i[14:12] == 3'b000) | (i[14:12] == 3'b011) | (i[14:12] == 3'b100));
@@ -94,37 +94,23 @@ endfunction
 function automatic is_vmvxs(input [31:0] i);       // vmv.x.s: OPMVV
    is_vmvxs = is_opv(i) & (i[31:25] == 7'b0100001) & (i[14:12] == 3'b010) & (i[19:15] == 5'd0);
 endfunction
-// THE INTEGER OPERATIONS (unmasked: vm = 1), OPIVV (funct3 000), OPIVX (100) and OPIVI (011) of
-// vadd, vsub (no .vi), vrsub (no .vv), vminu/vmin/vmaxu/vmax (no .vi), vand, vor, vxor, vsll, vsrl
-// and vsra: vd = vs2 op (vs1, the scalar or the immediate), element by element at SEW
-function automatic is_viop(input [31:0] i);
-   reg [5:0] f6;
-   reg [2:0] f;
-   begin
-      f6 = i[31:26];  f = i[14:12];
-      is_viop = is_opv(i) & i[25] & ((f == 3'b000) | (f == 3'b100) | (f == 3'b011))
-              & ((f6 == 6'b000000) | ((f6 == 6'b000010) & (f != 3'b011)) | ((f6 == 6'b000011) & (f != 3'b000))
-                 | ((f6[5:2] == 4'b0001) & (f != 3'b011)) | (f6 == 6'b001001) | (f6 == 6'b001010)
-                 | (f6 == 6'b001011) | (f6 == 6'b100101) | (f6 == 6'b101000) | (f6 == 6'b101001));
-   end
-endfunction
-// the vector unit's single-width instructions, the moves and the integer operations: one uop a
-// register they write
+// the moves: one uop a register they write
 function automatic is_vmv(input [31:0] i);
-   is_vmv = is_vmvv(i) | is_vmvr(i) | is_vmvsx(i) | is_vmvxs(i) | is_viop(i);
+   is_vmv = is_vmvv(i) | is_vmvr(i) | is_vmvsx(i) | is_vmvxs(i);
 endfunction
 // one whose scalar comes from an x register: uop 0 moves it into the hidden register VH0 (an
 // FMV.D.X, through a lane like any int-to-FP op), the vector uops read it there
 function automatic vmv_x(input [31:0] i);
-   vmv_x = ((is_vmvv(i) | is_viop(i)) & (i[14:12] == 3'b100)) | is_vmvsx(i);
+   vmv_x = (is_vmvv(i) & (i[14:12] == 3'b100)) | is_vmvsx(i);
 endfunction
 localparam [6:0] VH0 = 7'd96;                      // the first hidden register
 localparam [6:0] VH1 = 7'd97;                      // ...the second: a unit-stride access's base
+localparam [6:0] VH2 = 7'd98;                      // ...the third: a reduction's running value
 localparam [6:0] XH0 = 7'd104;                     // the integer-kind hidden register (smolrv64_areg.vh)
 // the registers one writes: nr, LMUL (1 for a fractional one), or 1
 function automatic [3:0] vmv_regs(input [31:0] i, input [VST_W-1:0] s);
    vmv_regs = is_vmvr(i) ? {1'b0, i[17:15]} + 4'd1
-            : ((is_vmvv(i) | is_viop(i)) & ~s[7]) ? (4'd1 << s[6:5]) : 4'd1;
+            : (is_vmvv(i) & ~s[7]) ? (4'd1 << s[6:5]) : 4'd1;
 endfunction
 
 // THE WHOLE-REGISTER LOADS AND STORES, vl<nf>re<eew>.v and vs<nf>r.v (nf = 1, 2, 4 or 8, the group
@@ -243,6 +229,7 @@ function automatic [UX_W:0] uop_count(input [31:0] i, input [VST_W-1:0] s, input
       n = {{(UX_W-4){1'b0}}, i[31:29], 2'b00} + 4;  // a whole-register access's uops from 0: 4 * nf
       uop_count = vset_alloc(i) ? 2
                 : (is_vmv(i) & ~s[13]) ? {{(UX_W-3){1'b0}}, vmv_regs(i, s)} + {{UX_W{1'b0}}, vmv_x(i)}
+                : (vop_n(i, s) != 0) ? vop_n(i, s)
                 : ((is_vlr(i) | is_vsr(i)) & ~vwr_past(i, vs)) ? n - vwr_s0(i, vs)
                 : (is_vus(i, 1'b0) & (vus_regs(i, s) != 4'd0)) ? {{(UX_W-3){1'b0}}, vus_regs(i, s)} * 5 + 3
                 : (is_vus(i, 1'b1) & (vus_regs(i, s) != 4'd0)) ? {{(UX_W-3){1'b0}}, vus_regs(i, s)} * 4 + 4
@@ -304,14 +291,174 @@ function automatic is_vend(input [31:0] i);
 endfunction
 
 // A VECTOR UOP keeps its instruction's word (the last retires it); what else the F stage needs rides
-// in the record's immediate, the uop's place, vz at the top: {vz, 0, vsew[1:0], the register of the
-// group}, a whole-register pack's or extract's {vz, 0, its chunk, 0, the register}
-localparam integer VP_W = 10;
+// in the record's immediate, the uop's place: {vz, vsew[1:0], vlmul[2:0], h, x, k[4:0] (q in k's low
+// three bits), r}: the destination register r of the group, a source register q, a half h, a class's
+// last pass x, a unit-stride access's doubleword k; a whole-register pack's or extract's chunk is
+// bit 4.
+localparam integer VP_W = 16;
 localparam integer VP_VZ = VP_W - 1;
+function automatic [VP_W-1:0] vp(input [VST_W-1:0] s, input h, input x, input [4:0] k, input [2:0] r);
+   vp = {s[VS_VZ], s[9:8], s[7:5], h, x, k, r};
+endfunction
 function automatic [VP_W-1:0] vpos_of(input [31:0] i, input [UX_W-1:0] ux, input [VST_W-1:0] s);
    reg [UX_W-1:0] r;
    begin
       r = ux - {{(UX_W-1){1'b0}}, vmv_x(i)};
-      vpos_of = {s[VS_VZ], 4'd0, s[9:8], r[2:0]};
+      vpos_of = vp(s, 1'b0, 1'b0, 5'd0, r[2:0]);
+   end
+endfunction
+
+// THE VECTOR UNIT'S OPERATIONS (smolrv64_vu): every OP-V instruction but the configuration ops and
+// the moves. vop_n is its uops, 0 for an encoding the core does not take (illegal); vop_at is uop
+// ux's {move-in, rd kind[1:0], rd's register offset[2:0], rs1 kind[1:0], its offset[2:0], rs2 (vs2 +
+// its offset)[3:0], rs3 (v0), its place's h, x, q, r}: rd 0 vd + offset, 1 the x-register rd, 2 VH2;
+// rs1 0 none, 1 vs1 + offset, 2 VH0 (the x-register moved in by uop 0, the move-in), 3 VH2.
+function automatic [3:0] vop_l(input [VST_W-1:0] s);       // LMUL's registers (1 when fractional)
+   vop_l = s[7] ? 4'd1 : (4'd1 << s[6:5]);
+endfunction
+function automatic [1:0] vop_ll(input [VST_W-1:0] s);      // ...its log2
+   vop_ll = s[7] ? 2'd0 : s[6:5];
+endfunction
+function automatic [3:0] vop_cls(input [31:0] i);
+   // 1 element-wise, 2 a mask destination per register, 3 one uop (mask logic, vcpop/vfirst,
+   // vmsbf/sif/of), 4 widening, 5 narrowing, 6 reduction, 7 n x n (slides, gathers, vcompress),
+   // 8 vrgatherei16, 9 vzext/vsext; 0 not one
+   reg [5:0] f6;
+   reg [2:0] f;
+   reg       m, iv, ix, ii, mv, mx, x1;
+   begin
+      f6 = i[31:26];  f = i[14:12];  m = i[25];  x1 = (i[6:0] == 7'b1010111);
+      iv = x1 & (f == 3'b000);  ix = x1 & (f == 3'b100);  ii = x1 & (f == 3'b011);
+      mv = x1 & (f == 3'b010);  mx = x1 & (f == 3'b110);
+      vop_cls = 4'd0;
+      if (iv | ix | ii) case (f6)
+        6'b000000, 6'b001001, 6'b001010, 6'b001011, 6'b100000, 6'b100001, 6'b100101, 6'b101000,
+        6'b101001, 6'b101010, 6'b101011, 6'b010100:         vop_cls = 4'd1;
+        6'b000001, 6'b000010, 6'b000100, 6'b000101, 6'b000110, 6'b000111, 6'b100010, 6'b100011:
+                                                             vop_cls = ii ? 4'd0 : 4'd1;
+        6'b000011:                                           vop_cls = iv ? 4'd0 : 4'd1;
+        6'b010101:                                           vop_cls = 4'd1;                       // vrol, vror.vi's high form
+        6'b010000:                                           vop_cls = m ? 4'd0 : 4'd1;            // vadc
+        6'b010010:                                           vop_cls = (m | ii) ? 4'd0 : 4'd1;     // vsbc
+        6'b010111:                                           vop_cls = m ? 4'd0 : 4'd1;            // vmerge (vm = 1: the moves)
+        6'b010001, 6'b011000, 6'b011001, 6'b011100, 6'b011101: vop_cls = 4'd2;
+        6'b010011, 6'b011010, 6'b011011:                     vop_cls = ii ? 4'd0 : 4'd2;
+        6'b100111:                                           vop_cls = ii ? 4'd0 : 4'd1;           // vsmul (vmv<nr>r.v: a move)
+        6'b011110, 6'b011111:                                vop_cls = iv ? 4'd0 : 4'd2;
+        6'b101100, 6'b101101, 6'b101110, 6'b101111:          vop_cls = 4'd5;
+        6'b110000, 6'b110001:                                vop_cls = iv ? 4'd6 : 4'd0;           // vwredsum(u)
+        6'b110101:                                           vop_cls = 4'd4;                       // vwsll
+        6'b001100:                                           vop_cls = 4'd7;                       // vrgather
+        6'b001110:                                           vop_cls = iv ? 4'd8 : 4'd7;           // vrgatherei16, vslideup
+        6'b001111:                                           vop_cls = iv ? 4'd0 : 4'd7;           // vslidedown
+        default:                                             vop_cls = 4'd0;
+      endcase
+      else if (mv | mx) case (f6)
+        6'b000000, 6'b000001, 6'b000010, 6'b000011, 6'b000100, 6'b000101, 6'b000110, 6'b000111:
+                                                             vop_cls = mv ? 4'd6 : 4'd0;
+        6'b001000, 6'b001001, 6'b001010, 6'b001011:          vop_cls = 4'd1;
+        6'b100000, 6'b100001, 6'b100010, 6'b100011, 6'b100100, 6'b100101, 6'b100110, 6'b100111,
+        6'b101001, 6'b101011, 6'b101101, 6'b101111:          vop_cls = 4'd1;                       // smolrv64_vmd's
+        6'b111000, 6'b111010, 6'b111011, 6'b111100, 6'b111101, 6'b111111: vop_cls = 4'd4;
+        6'b111110:                                           vop_cls = mx ? 4'd4 : 4'd0;           // vwmaccus.vx
+        6'b001110, 6'b001111:                                vop_cls = mx ? 4'd7 : 4'd0;           // vslide1up/down
+        6'b010000:                                           vop_cls = (mv & ((i[19:15] == 5'b10000) | (i[19:15] == 5'b10001))) ? 4'd3 : 4'd0;
+        6'b010010:                                           vop_cls = ~mv ? 4'd0 : (i[19:18] == 2'b00) ? (((i[17:15] >= 3'd2)) ? 4'd9 : 4'd0)
+                                                                     : ((i[19:15] == 5'b01000) | (i[19:15] == 5'b01001) | (i[19:15] == 5'b01010)
+                                                                        | (i[19:15] == 5'b01100) | (i[19:15] == 5'b01101) | (i[19:15] == 5'b01110)) ? 4'd1 : 4'd0;
+        6'b010100:                                           vop_cls = ~mv ? 4'd0 : ((i[19:15] == 5'b00001) | (i[19:15] == 5'b00010) | (i[19:15] == 5'b00011)) ? 4'd3
+                                                                     : ((i[19:15] == 5'b10000) | (i[19:15] == 5'b10001)) ? 4'd1 : 4'd0;   // viota, vid
+        6'b010111:                                           vop_cls = (mv & m) ? 4'd7 : 4'd0;     // vcompress
+        6'b011000, 6'b011001, 6'b011010, 6'b011011, 6'b011100, 6'b011101, 6'b011110, 6'b011111:
+                                                             vop_cls = (mv & m) ? 4'd3 : 4'd0;     // the mask logic
+        6'b110000, 6'b110001, 6'b110010, 6'b110011, 6'b110100, 6'b110101, 6'b110110, 6'b110111:
+                                                             vop_cls = 4'd4;
+        default:                                             vop_cls = 4'd0;
+      endcase
+   end
+endfunction
+// a multiply or divide: smolrv64_vmd's, several cycles
+function automatic vop_md(input [31:0] i);
+   vop_md = (i[6:0] == 7'b1010111)
+          & ((((i[14:12] == 3'b010) | (i[14:12] == 3'b110)) & (i[31] & ~i[30] | (i[31:29] == 3'b111)))
+             | (((i[14:12] == 3'b000) | (i[14:12] == 3'b100)) & (i[31:26] == 6'b100111)));
+endfunction
+// it moves an x-register in first: the .vx forms (OPIVX, OPMVX)
+function automatic vop_x(input [31:0] i);
+   vop_x = (i[6:0] == 7'b1010111) & ((i[14:12] == 3'b100) | (i[14:12] == 3'b110));
+endfunction
+function automatic [UX_W:0] vop_n(input [31:0] i, input [VST_W-1:0] s);
+   reg [3:0] c, l;
+   reg [UX_W:0] n;
+   begin
+      c = vop_cls(i);  l = vop_l(s);
+      case (c)
+        4'd1, 4'd2:       n = {{(UX_W-3){1'b0}}, l};
+        4'd9:             n = ({1'b0, s[9:8]} < ((i[17:16] == 2'b01) ? 3'd3 : (i[17:16] == 2'b10) ? 3'd2 : 3'd1)) ? 0
+                            : {{(UX_W-3){1'b0}}, l};                       // SEW / f below 8 is illegal
+        4'd3:             n = 1;
+        4'd4:             n = (l == 4'd8) ? 0 : (s[7] ? 1 : {{(UX_W-3){1'b0}}, l} << 1);
+        4'd5:             n = (l == 4'd8) ? 0 : {{(UX_W-3){1'b0}}, l} << 1;
+        4'd6:             n = {{(UX_W-3){1'b0}}, l} + 1;
+        4'd7:             n = {{(UX_W-3){1'b0}}, l} << vop_ll(s);
+        4'd8:             n = (s[9:8] == 2'd0) ? ((l == 4'd8) ? 0 : ({{(UX_W-3){1'b0}}, l} << vop_ll(s)) << 1)
+                                               : ({{(UX_W-3){1'b0}}, l} << vop_ll(s));
+        default:          n = 0;
+      endcase
+      // a widening or narrowing one at SEW 64 is illegal (2 * SEW past ELEN)
+      if (((c == 4'd4) | (c == 4'd5) | ((c == 4'd6) & (i[14:12] == 3'b000))) & (s[9:8] == 2'd3)) n = 0;
+      vop_n = (s[13] | (n == 0)) ? 0 : n + {{UX_W{1'b0}}, vop_x(i)};
+   end
+endfunction
+function automatic [23:0] vop_at(input [31:0] i, input [VST_W-1:0] s, input [UX_W-1:0] ux);
+   reg [3:0] c;
+   reg [UX_W-1:0] k;
+   reg [2:0] r, q, ro, o1, o2, ll;
+   reg       h, x, mi, r2, r3;
+   reg [1:0] rk, k1;
+   begin
+      c = vop_cls(i);  ll = {1'b0, vop_ll(s)};
+      mi = vop_x(i) & (ux == {UX_W{1'b0}});
+      k = ux - {{(UX_W-1){1'b0}}, vop_x(i)};
+      h = 1'b0;  x = 1'b0;  q = 3'd0;  r = k[2:0];
+      rk = 2'd0;  ro = r;  k1 = (i[14:12] == 3'b000) | (i[14:12] == 3'b010) ? 2'd1 : vop_x(i) ? 2'd2 : 2'd0;
+      o1 = r;  r2 = 1'b1;  o2 = r;  r3 = ~i[25] | (c == 4'd1 & (i[31:26] == 6'b010000 | i[31:26] == 6'b010010 | i[31:26] == 6'b010111))
+                                   | (c == 4'd2 & ~i[25]);
+      case (c)
+        4'd2: begin ro = 3'd0; end                                            // a mask: vd itself
+        4'd3: begin ro = 3'd0;  o1 = 3'd0;  o2 = 3'd0;
+                    rk = (i[31:26] == 6'b010000) ? 2'd1 : 2'd0;                    // vcpop, vfirst: x rd
+                    k1 = (i[31:26] == 6'b010000 | i[31:26] == 6'b010100) ? 2'd0 : 2'd1; end
+        4'd4: begin o1 = r >> 1;                                               // a .w form's vs2 is wide
+                    o2 = ((i[31:28] == 4'b1101) & ((i[14:12] == 3'b010) | (i[14:12] == 3'b110))) ? r : r >> 1; end
+        4'd5: begin h = k[0];  r = k[3:1];  ro = k[3:1];  o1 = k[3:1];  o2 = k[2:0]; end      // vs2 + 2r + h
+        4'd6: begin if (k == {1'b0, vop_l(s)} + {UX_W{1'b0}}) begin        // the last pass: VH2 into vd
+                       x = 1'b1;  ro = 3'd0;  k1 = 2'd3;  r2 = 1'b0;  r3 = 1'b0;  r = 3'd0;
+                    end else begin
+                       rk = 2'd2;  k1 = (k == {UX_W{1'b0}}) ? 2'd1 : 2'd3;  o1 = 3'd0;
+                    end end
+        4'd7: begin r = k[2:0] >> ll;  q = k[2:0] & ((3'd1 << ll) - 3'd1);
+                    if (ll == 3'd3) begin r = k[5:3];  q = k[2:0]; end
+                    if (ll == 3'd2) begin r = k[3:2];  q = k[1:0]; end
+                    if (ll == 3'd1) begin r = {2'd0, k[1]};  q = {2'd0, k[0]}; end
+                    if (ll == 3'd0) begin r = 3'd0;  q = 3'd0; end
+                    ro = r;  o1 = (i[31:26] == 6'b010111) ? 3'd0 : r;  o2 = q; end   // vcompress's vs1: the mask
+        4'd8: begin h = (s[9:8] == 2'd0) & k[0];
+                    if (s[9:8] == 2'd0) begin k = k >> 1; end
+                    r = (ll == 3'd0) ? 3'd0 : (ll == 3'd1) ? {2'd0, k[1]} : (ll == 3'd2) ? {1'b0, k[3:2]} : k[5:3];
+                    q = (ll == 3'd0) ? 3'd0 : (ll == 3'd1) ? {2'd0, k[0]} : (ll == 3'd2) ? {1'b0, k[1:0]} : k[2:0];
+                    ro = r;  o2 = q;
+                    // the index register of element r * n: 2r + h at SEW 8, r at 16, r / 2 at 32, r / 4 at 64
+                    o1 = (s[9:8] == 2'd0) ? {r[1:0], h} : (s[9:8] == 2'd1) ? r : (s[9:8] == 2'd2) ? r >> 1 : r >> 2; end
+        4'd9: begin o2 = r >> ((i[17:16] == 2'b01) ? 3 : (i[17:16] == 2'b10) ? 2 : 1);  k1 = 2'd0; end   // vf8 / vf4 / vf2
+        default: begin
+                    // element-wise; vmerge's vs2, vid's and viota's sources
+                    if ((i[31:26] == 6'b010100) & (i[14:12] == 3'b010)) begin
+                       k1 = 2'd0;  o2 = 3'd0;  r2 = (i[19:15] == 5'b10000);       // viota reads vs2 (the mask), vid nothing
+                    end
+                    if (((i[31:26] == 6'b010010) & (i[14:12] == 3'b010))) k1 = 2'd0;   // Zvbb's unary: vs2 alone
+                 end
+      endcase
+      vop_at = {mi, rk, ro, k1, o1, r2, o2, r3, h, x, q, r};
    end
 endfunction

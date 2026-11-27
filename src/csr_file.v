@@ -45,6 +45,7 @@ module csr_file
     output wire        o_fs_off,      // mstatus.FS==Off -> FP instructions trap illegal
     output wire        o_vs_off,      // mstatus.VS==Off -> vector instructions trap illegal
     output wire [6:0]  o_vstart,      // vstart: the element a vector instruction starts at
+    output wire [1:0]  o_vxrm,        // the fixed-point rounding mode
     input  wire [7:0]  v_vl,          // the committed vl and vtype (vill, vma, vta, vsew, vlmul)
     input  wire [8:0]  v_vtype,
     input  wire        v_dirty_commit, // a vector instruction retires: VS -> Dirty, vstart -> 0
@@ -54,6 +55,7 @@ module csr_file
     // (the flags of the FP ops retiring this cycle, reduced by the caller).
     input  wire        fp_fflags_we,
     input  wire [4:0]  fp_fflags,
+    input  wire        v_sat,          // a retiring vector uop saturated: vxsat <- 1
     // mstatus.FS -> Dirty when an op that changes FP state RETIRES: the caller raises this in the
     // cycle any committing op wrote an f-register or retired flags into fcsr. Commit-gated (never
     // speculative) so a squashed FP op never dirties FS.
@@ -421,6 +423,7 @@ module csr_file
    reg        vxsat;
    reg [1:0]  vxrm;
    assign o_vstart = vstart;
+   assign o_vxrm   = vxrm;
 
 `include "va_codec.vh"
 
@@ -1076,6 +1079,8 @@ module csr_file
          mstatus[10:9] <= 2'b11;
       // ...and it completed every element: vstart is 0 (a CSR write, which serialises, never meets it)
       if (!reset && v_dirty_commit) vstart <= 7'd0;
+      // a fixed-point element saturated (its uop's landed flags): vxsat is sticky
+      if (!reset && v_sat) vxsat <= 1'b1;
       // Zicntr counters (off the trap/csr chain so they tick every cycle). mcycle counts
       // clocks; minstret adds the committing checkpoint's instruction count. An M-mode
       // write to mcycle/minstret loads the value a cycle late (cw_*, with the Zihpm counters').

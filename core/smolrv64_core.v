@@ -979,7 +979,7 @@ module smolrv64_core
       // its VL uop is in flight, which an earlier slot of the group may be.
       wire vu   = q_gc[GC_FC] & is_vecins(q_insn);
       wire v_od = vu & q_rd_v & (q_rd[`AREG_W-1 -: 2] == 2'b10);
-      wire v_rv = vu & (is_vmvv(q_insn) | is_vmvsx(q_insn) | is_viop(q_insn) | is_vend(q_insn) | is_vus(q_insn, 1'b0));
+      wire v_rv = vu;
       wire [RN_PBITS-1:0] pold = v_od ? rn_poldv[gs*RN_PBITS +: RN_PBITS] : {RN_PBITS{1'b0}};
       wire [RN_PBITS-1:0] pvl  = v_rv ? {SH_VL, {(RN_IDXB-4){1'b0}}, q_vst[3:0]} : {RN_PBITS{1'b0}};
       reg  bvl;
@@ -3164,7 +3164,7 @@ module smolrv64_core
    wire fp_complete = fp_go | icr_land;                  // a result lands: the FPU's f-register, else icr's
    wire [FTAGW-1:0] fl_tag    = fp_go ? fp_res_tag    : icr_tag;
    wire [63:0]      fl_data   = fp_go ? fp_res_data   : icr_data;
-   wire [4:0]       fl_fflags = fp_go ? fp_res_fflags : icr_fflags;
+   wire [5:0]       fl_fflags = fp_go ? {1'b0, fp_res_fflags} : icr_fflags;   // {vxsat, fflags}
 
    // ============================================================== stage F (FP arith)
    // A one-entry execute stage parallel to M, fed by u_iq_f. An FP arith op is loaded here
@@ -3182,7 +3182,7 @@ module smolrv64_core
    reg [ROB_IDXB-1:0] f_rob;
    reg [63:0]  f_rs1_val, f_rs2_val, f_rs3_val;
    reg [VP_W-1:0] f_vpos;                    // a vector uop's place (smolrv64_vdec.vh)
-   reg [127:0] f_va, f_vb, f_vd;             // ...its vector sources: rs1's, rs2's, the old destination
+   reg [127:0] f_va, f_vb, f_vm, f_vd;       // ...its vector sources: rs1's, rs2's, rs3's (v0), the old destination
    reg [7:0]   f_vl;                         // ...and vl
    initial     f_valid = 1'b0;
 
@@ -3228,7 +3228,7 @@ module smolrv64_core
    wire        fp_start = fp_want & ~redirect;
    wire        fp_disp  = fp_start & fp_iss_ready;   // accepted by the unit this cycle
    reg         icr_v;
-   reg  [4:0]  icr_fflags;
+   reg  [5:0]  icr_fflags;                   // {vxsat, fflags}
    reg  [63:0] icr_data;
    reg  [63:0] icr_hi;                       // a vector result's high half
    reg  [FTAGW-1:0] icr_tag;
@@ -3237,7 +3237,10 @@ module smolrv64_core
    wire        fp_ret_int = fp_res_int;                      // the unit's integer result (a flop)
    wire        fp_go      = fp_res_fp;                       // the FPU lands an f-register itself (a flop)
    wire        icr_land   = icr_v & ~fp_go & icr_room;
-   wire        icr_take   = f_ic & ~redirect & ~fpu_int_inflight & (~icr_v | icr_land);
+   // a vector multiply or divide holds the F stage until smolrv64_vmd is done
+   wire        f_md       = f_valid & (f_insn[6:0] == 7'b1010111) & vop_md(f_insn);
+   wire        vmd_done;
+   wire        icr_take   = f_ic & ~redirect & ~fpu_int_inflight & (~icr_v | icr_land) & (~f_md | vmd_done);
    assign      f_advance  = ~f_valid | fp_disp | icr_take;
    // the room flop follows the register's next occupant: the FPU's integer result, the in-core op
    // taken, else what it holds; an f-register's result always has room
@@ -3266,14 +3269,13 @@ module smolrv64_core
    // instruction's element r * (16 >> SEW) + (b >> SEW): the new value when that element is at or
    // past vstart and below evl, else the old destination's byte (tail and prestart undisturbed).
    // vmv<nr>r.v writes every element past vstart, vmv.s.x element 0 when vl is not 0, vmv.v.* those
-   // below vl; vmv.x.s returns element 0 sign-extended into an x register. An integer operation's new
-   // value is vs2 op (vs1, the scalar, or the immediate: simm5, uimm5 for a shift), by element of SEW.
-   // A whole-register load's pack merges VH0 into chunk h of its register by element of the encoding's
+   // below vl; vmv.x.s returns element 0 sign-extended into an x register. Every other operation is
+   // smolrv64_vu's (fv_op), its uop's sources v0 (f_vm) besides these. A whole-register load's pack merges VH0 into chunk h of its register by element of the encoding's
    // EEW (prestart bytes keep the old), a store's extract returns chunk h into VH0: their place is
    // {vz, h, 0, r}.
    wire [5:0]   fv_op6 = f_insn[31:26];
    wire [2:0]   fv_f3  = f_insn[14:12];
-   wire [1:0]   fv_sew = f_vpos[4:3];
+   wire [1:0]   fv_sew = f_vpos[14:13];
    wire         fv_v   = (f_insn[6:0] == 7'b1010111);                // a move (OP-V)
    wire         fv_pk  = (f_insn[6:0] == 7'b0000111) & (f_insn[24:20] == 5'b01000);  // a whole-register pack
    wire         fv_up  = (f_insn[6:0] == 7'b0000111) & (f_insn[24:20] == 5'b00000);  // a unit-stride pack
@@ -3287,10 +3289,7 @@ module smolrv64_core
    wire         fv_sx  = fv_v & (fv_op6 == 6'b010000) & (fv_f3 == 3'b110);  // vmv.s.x
    wire         fv_nr  = fv_v & (fv_op6 == 6'b100111);                      // vmv<nr>r.v
    wire [8:0]   fv_evl = (fv_nr | fv_pk) ? 9'd256 : fv_sx ? {8'd0, f_vl != 8'd0} : {1'b0, f_vl};
-   wire         fv_io  = fv_v & f_insn[25] & (fv_op6 != 6'b010111) & (fv_op6 != 6'b100111)
-                       & (fv_op6 != 6'b010000);                                  // an integer operation
-   wire         fv_sh  = fv_op6[5];                                              // ...a shift
-   wire [63:0]  fv_sc  = (fv_f3 == 3'b011) ? {{59{f_insn[19] & ~fv_sh}}, f_insn[19:15]} : f_rs1_val;  // .i's, else VH0's
+   wire [63:0]  fv_sc  = (fv_f3 == 3'b011) ? {{59{f_insn[19]}}, f_insn[19:15]} : f_rs1_val;  // .i's, else VH0's
    reg  [127:0] fv_rep;                                              // the scalar at SEW, in every element
    always @* case (fv_sew)
       2'd0:    fv_rep = {16{fv_sc[7:0]}};
@@ -3298,61 +3297,28 @@ module smolrv64_core
       2'd2:    fv_rep = {4{fv_sc[31:0]}};
       default: fv_rep = {2{fv_sc}};
    endcase
-   wire [127:0] fv_op2 = (fv_f3 == 3'b000) ? f_va : fv_rep;         // an operation's second operand
-   // one element of an operation: x = vs2's, y the second operand's, both zero-extended from 8 << w bits
-   function automatic [63:0] vlane(input [5:0] f6, input [1:0] w, input [63:0] x, input [63:0] y);
-      reg [63:0] sx, sy;
-      reg [5:0]  n;
-      reg        lt, ltu;
-      begin
-         sx = (w == 2'd0) ? {{56{x[7]}}, x[7:0]} : (w == 2'd1) ? {{48{x[15]}}, x[15:0]}
-            : (w == 2'd2) ? {{32{x[31]}}, x[31:0]} : x;
-         sy = (w == 2'd0) ? {{56{y[7]}}, y[7:0]} : (w == 2'd1) ? {{48{y[15]}}, y[15:0]}
-            : (w == 2'd2) ? {{32{y[31]}}, y[31:0]} : y;
-         n  = y[5:0] & ((6'd8 << w) - 6'd1);
-         lt = $signed(sx) < $signed(sy);  ltu = x < y;
-         case (f6)
-           6'b000000: vlane = x + y;
-           6'b000010: vlane = x - y;
-           6'b000011: vlane = y - x;
-           6'b000100: vlane = ltu ? x : y;
-           6'b000101: vlane = lt ? x : y;
-           6'b000110: vlane = ltu ? y : x;
-           6'b000111: vlane = lt ? y : x;
-           6'b001001: vlane = x & y;
-           6'b001010: vlane = x | y;
-           6'b001011: vlane = x ^ y;
-           6'b100101: vlane = x << n;
-           6'b101000: vlane = x >> n;
-           default:   vlane = $signed(sx) >>> n;                     // 101001, vsra
-         endcase
-      end
-   endfunction
-   reg  [127:0] fv_alu;
-   reg  [63:0]  fv_t;
-   integer      fve;
-   always @* begin
-      fv_alu = 128'd0;  fv_t = 64'd0;
-      case (fv_sew)
-        2'd0: for (fve = 0; fve < 16; fve = fve + 1) begin
-                 fv_t = vlane(fv_op6, 2'd0, {56'd0, f_vb[fve*8 +: 8]}, {56'd0, fv_op2[fve*8 +: 8]});
-                 fv_alu[fve*8 +: 8] = fv_t[7:0];
-              end
-        2'd1: for (fve = 0; fve < 8; fve = fve + 1) begin
-                 fv_t = vlane(fv_op6, 2'd1, {48'd0, f_vb[fve*16 +: 16]}, {48'd0, fv_op2[fve*16 +: 16]});
-                 fv_alu[fve*16 +: 16] = fv_t[15:0];
-              end
-        2'd2: for (fve = 0; fve < 4; fve = fve + 1) begin
-                 fv_t = vlane(fv_op6, 2'd2, {32'd0, f_vb[fve*32 +: 32]}, {32'd0, fv_op2[fve*32 +: 32]});
-                 fv_alu[fve*32 +: 32] = fv_t[31:0];
-              end
-        default: for (fve = 0; fve < 2; fve = fve + 1) begin
-                 fv_t = vlane(fv_op6, 2'd3, f_vb[fve*64 +: 64], fv_op2[fve*64 +: 64]);
-                 fv_alu[fve*64 +: 64] = fv_t;
-              end
-      endcase
-   end
-   wire [127:0] fv_new = fv_pk ? {2{f_rs1_val}} : fv_io ? fv_alu : (fv_f3 == 3'b000) ? f_va : fv_nr ? f_vb : fv_rep;
+   wire [127:0] fv_new = fv_pk ? {2{f_rs1_val}} : (fv_f3 == 3'b000) ? f_va : fv_nr ? f_vb : fv_rep;
+   // the vector unit's other operations
+   wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0);
+   wire [127:0] vu_res;
+   wire [63:0]  vu_xr;
+   wire         vu_xsel, vu_sat;
+   smolrv64_vu u_vu
+     (.insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb), .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .vl(f_vl),
+      .vstart_csr(csr_vstart), .vxrm(csr_vxrm), .res(vu_res), .xr(vu_xr), .xsel(vu_xsel), .sat(vu_sat));
+   // ...and its multiplies and divides: started in the uop's first cycle in F (vmd_run: started), dropped
+   // with the uop (taken, killed, or a redirect)
+   reg          vmd_run;
+   initial      vmd_run = 1'b0;
+   wire         vmd_clear = icr_take | redirect | ~f_valid | dead(f_rob);
+   wire         vmd_start = f_md & ~vmd_run & ~vmd_clear;
+   always @(posedge clk) vmd_run <= ~reset & ~vmd_clear & (vmd_run | vmd_start);
+   wire [127:0] vmd_res;
+   wire         vmd_sat;
+   smolrv64_vmd u_vmd
+     (.clk(clk), .start(vmd_start), .clear(vmd_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb),
+      .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .vl(f_vl), .vstart_csr(csr_vstart), .vxrm(csr_vxrm),
+      .done(vmd_done), .res(vmd_res), .sat(vmd_sat));
    // A UNIT-STRIDE ACCESS's bytes, counted from b - o (b the base, o = b mod 8, VH1's low bits): the
    // access is bytes [o + vstart * EEW, o + vl * EEW). Its end uop returns those bounds into XH0; its
    // pack of doubleword k (VH0, bytes [8k, 8k + 8)) into register r of the group writes the register's
@@ -3405,7 +3371,8 @@ module smolrv64_core
         4'd7: fi_res = fi_isd ? fli_d(f_insn[19:15]) : {32'hffffffff, fli_s(f_insn[19:15])};  // FLI -> fp
         4'd8: fi_res = fi_rn[63:0];                                                   // FROUND(NX) -> fp
         4'd9: fi_res = {56'd0, vl_of(f_insn, f_rs1_val)};                             // a VL uop -> the VL file
-        4'd10: fi_res = fv_xs ? fv_x : fv_ex ? (fv_h ? f_vb[127:64] : f_vb[63:0])     // a vector uop (its high half: fv_res)
+        4'd10: fi_res = f_md ? vmd_res[63:0] : fv_op ? (vu_xsel ? vu_xr : vu_res[63:0])   // a vector uop (its high half: icr_hi)
+                      : fv_xs ? fv_x : fv_ex ? (fv_h ? f_vb[127:64] : f_vb[63:0])
                       : fv_ux ? fv_win[63:0]
                       : fv_en ? {21'd0, fv_s + {8'd0, fv_o}, 21'd0, fv_b + {8'd0, fv_o}}
                       : fv_res[63:0];
@@ -3416,13 +3383,13 @@ module smolrv64_core
       if (icr_land) icr_v <= 1'b0;
       if (dead(icr_tag[RN_PBITS +: ROB_IDXB])) icr_v <= 1'b0;   // the kill (before the take: a new one wins)
       if (icr_take) begin
-         icr_v <= 1'b1;  icr_data <= fi_res;  icr_hi <= fv_res[127:64];
+         icr_v <= 1'b1;  icr_data <= fi_res;  icr_hi <= f_md ? vmd_res[127:64] : fv_op ? vu_res[127:64] : fv_res[127:64];
          icr_tag <= {1'b0, f_rd_v, f_rd, f_rob, f_prd};   // the FPU's tag layout, never re-boxed
-         icr_fflags <= fi_fl;
+         icr_fflags <= {f_md ? vmd_sat : (fv_op & vu_sat), fi_fl};
       end
       // the FPU's integer result: the register is free for it (fp_start, icr_take); a dead one goes nowhere
       if (fp_ret_int & ~dead(fp_res_tag[RN_PBITS +: ROB_IDXB])) begin
-         icr_v <= 1'b1;  icr_data <= fp_res_data;  icr_tag <= fp_res_tag;  icr_fflags <= fp_res_fflags;
+         icr_v <= 1'b1;  icr_data <= fp_res_data;  icr_tag <= fp_res_tag;  icr_fflags <= {1'b0, fp_res_fflags};
       end
       // younger than the redirecting head: wrong-path. Ordered last, on the valid bit alone (rule I11)
       if (reset | redirect) icr_v <= 1'b0;
@@ -3500,7 +3467,7 @@ module smolrv64_core
             f_rs1_val <= xf_rs1;    f_rs2_val <= xf_rs2; f_rs3_val <= xf_rs3;  f_vpos <= qf_vpos;
          end
          // the vector file's reads and vl, by j's tags: read whatever the op (a register flop addresses each)
-         f_va <= vrf_a;  f_vb <= vrf_b;  f_vd <= vrf_d;  f_vl <= vlf[j_ps5[3:0]];
+         f_va <= vrf_a;  f_vb <= vrf_b;  f_vm <= vrf_m;  f_vd <= vrf_d;  f_vl <= vlf[j_ps5[3:0]];
       end
       if (f_valid & ~f_advance & dead(f_rob)) f_valid <= 1'b0;   // the kill: a stuck dead op goes
    end
@@ -3961,6 +3928,7 @@ module smolrv64_core
 
    wire        vs_off;                 // mstatus.VS is Off
    wire [6:0]  csr_vstart;
+   wire [1:0]  csr_vxrm;
    csr_file u_csr
      (.clk(clk), .reset(reset),
       .raddr(sy_addr), .rdata(csr_rdata),
@@ -3973,13 +3941,13 @@ module smolrv64_core
       .o_vs_off(vs_off), .o_vstart(csr_vstart), .v_vl(vlf[cmt_vst[3:0]]), .v_vtype(cmt_vst[13:5]),
       .v_dirty_commit(|rc_vec),
       .v_trap_vs(vt_h[VTW-1]), .v_trap_vstart(sy_xve),
-      .fp_fflags_we(|ret_fflags), .fp_fflags(ret_fflags),
+      .fp_fflags_we(|ret_fflags[4:0]), .fp_fflags(ret_fflags[4:0]), .v_sat(ret_fflags[5]), .o_vxrm(csr_vxrm),
       // mstatus.FS -> Dirty when an op that changes FP state RETIRES, on ANY commit port: one
       // that wrote an f-register (arch 32..63: FP arith, the in-core FP writers, FP loads; not
       // FSW/FSD, which write memory) or whose flags reach fcsr. Linux saves a task's f-registers
       // on a context switch only when FS is Dirty. Commit-gated by construction: the commit
       // valids exclude a trapping op, so it never dirties FS.
-      .fp_dirty_commit((|(retire & rc_f)) | (|ret_fflags)),
+      .fp_dirty_commit((|(retire & rc_f)) | (|ret_fflags[4:0])),
       .o_tlb_flush(mmu_flush),
       // GATED BY m_done. Neither of these was, because a SYSTEM op or a poisoned instruction
       // always completed in its single M cycle -- so `in M` and `completing` were the same
@@ -4071,14 +4039,15 @@ module smolrv64_core
       if (vl_we)      vlf[ft_prd[3:0]] <= fl_data[7:0];
       else if (sv_we) vlf[sv_vst[3:0]] <= sv_vl;
    // THE VECTOR FILE (SH_V): 64 registers of 128 bits, written by the vector unit's landing (rule B2),
-   // read at j's tags (flops) for rs1, rs2 and the old destination
+   // read at j's tags (flops) for rs1, rs2, rs3 (v0) and the old destination
    localparam integer VRB = $clog2(RN_NV);
    (* ram_style = "distributed" *) reg [127:0] vrf [0:RN_NV-1];
    integer     vrk;
    initial for (vrk = 0; vrk < RN_NV; vrk = vrk + 1) vrf[vrk] = 128'd0;
    wire        vr_we = fp_land & ft_rd_v & (ft_sh == SH_V);
    always @(posedge clk) if (vr_we) vrf[ft_prd[VRB-1:0]] <= {icr_hi, icr_data};
-   wire [127:0] vrf_a = vrf[j_ps1[VRB-1:0]], vrf_b = vrf[j_ps2[VRB-1:0]], vrf_d = vrf[j_ps4[VRB-1:0]];
+   wire [127:0] vrf_a = vrf[j_ps1[VRB-1:0]], vrf_b = vrf[j_ps2[VRB-1:0]], vrf_m = vrf[j_ps3[VRB-1:0]],
+                vrf_d = vrf[j_ps4[VRB-1:0]];
    always @(posedge clk) if (!reset & vr_we & fp_go)
       $fatal(1, "smolrv64_core: a vector result lands from the FPU, not the in-core register");
    always @(posedge clk) if (!reset & vl_we & sv_we)
@@ -4852,7 +4821,7 @@ module smolrv64_core
    // Completion and commit can be the same cycle (the ROB's w_hits), hence the bypass from the
    // landing result.
    wire [ROB_IDXB-ROB_CB-2:0] rc_row = rc_idx[0][ROB_IDXB-1:ROB_CB+1];   // the head's row
-   wire [4:0]           ffr_c [0:IW-1];   // the head's row, by column: its flags...
+   wire [5:0]           ffr_c [0:IW-1];   // the head's row, by column: its flags ({vxsat, fflags})...
    wire [IW-1:0]        ffv_c;            // ...and they have landed
    reg  [ROB_DEPTH-1:0] rob_ffv;          // the checks' record of the same, a flop an entry (not built)
    integer    ffk;
@@ -4863,7 +4832,7 @@ module smolrv64_core
    end
    genvar     gff;
    generate for (gff = 0; gff < IW; gff = gff + 1) begin: ffc
-      (* ram_style = "distributed" *) reg [4:0] fr [0:ROB_ROWS-1];
+      (* ram_style = "distributed" *) reg [5:0] fr [0:ROB_ROWS-1];
       (* ram_style = "distributed" *) reg       fa [0:ROB_ROWS-1];
       (* ram_style = "distributed" *) reg       fb [0:ROB_ROWS-1];
       integer fi;
@@ -4883,10 +4852,10 @@ module smolrv64_core
             $fatal(1, "smolrv64_core: an FP result lands in ROB entry %0d, which holds one", ft_rob);
       end
    end endgenerate
-   wire [4:0] rt_ff [0:IW-1];             // retire port k's slot's flags
+   wire [5:0] rt_ff [0:IW-1];             // retire port k's slot's flags
    generate for (gff = 0; gff < IW; gff = gff + 1) begin: rff
       wire [ROB_CB-1:0] c = rc_idx[gff][ROB_CB-1:0];
-      assign rt_ff[gff] = ffv_c[c] ? ffr_c[c] : 5'd0;
+      assign rt_ff[gff] = ffv_c[c] ? ffr_c[c] : 6'd0;
       always @(posedge clk) if (!reset && rc_v[gff] && (ffv_c[c] != rob_ffv[rc_sx[gff]]))
          $fatal(1, "smolrv64_core: commit port %0d's ROB entry %0d: its flags landed %b, the record says %b", gff, rc_idx[gff], ffv_c[c], rob_ffv[rc_sx[gff]]);
    end endgenerate
@@ -4928,10 +4897,10 @@ module smolrv64_core
    always @(posedge clk) cmt_vst <= reset ? VST_RESET : cmt_n;
    wire [VST_W-1:0] cf_vst = vt_r[cf_rob[ROB_CB-1:0]][VST_W-1:0];
    wire [VTW-1:0]   vt_h   = vt_c[rob_head_idx[ROB_CB-1:0]];       // the head's entry (its row's): a trap's
-   reg  [4:0] ret_fflags;
+   reg  [5:0] ret_fflags;                 // {vxsat, fflags}
    integer    ffh;
    always @* begin
-      ret_fflags = 5'd0;
+      ret_fflags = 6'd0;
       for (ffh = 0; ffh < IW; ffh = ffh + 1)
          if (rc_v[ffh])
             ret_fflags = ret_fflags | ((fp_complete & (ft_rob == rc_idx[ffh])) ? fl_fflags : rt_ff[ffh]);

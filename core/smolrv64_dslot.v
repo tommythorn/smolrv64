@@ -104,17 +104,16 @@ module smolrv64_dslot
    wire            v_reg = is_vsetx(s_exp) & (s_exp[19:15] != 5'd0) & ~v_vt[8];   // vl = min(rs1, VLMAX)
    wire [7:0]      v_imm = v_vt[8] ? 8'd0 : is_vseti(s_exp) ? (({3'd0, s_exp[19:15]} < v_max) ? {3'd0, s_exp[19:15]} : v_max)
                          : v_max;
-   // a move or an integer operation: its uop 0 moves an x-register scalar in (v_mi), the others are
-   // the vector unit's (v_mu), each writing register r of the destination group
+   // a move: its uop 0 moves an x-register scalar in (v_mi), the others are the vector unit's (v_mu),
+   // each writing register r of the destination group
    wire            v_mv  = ~fault_op & is_vmv(s_exp);
    wire            v_mi  = v_mv & vmv_x(s_exp) & (ux == {UX_W{1'b0}});
    wire            v_mu  = v_mv & ~v_mi;
    wire [VP_W-1:0] v_pos = vpos_of(s_exp, ux, vst);
    wire [4:0]      v_r   = {2'b00, v_pos[2:0]};
    wire            v_xs  = is_vmvxs(s_exp);                             // vmv.x.s: x rd
-   wire            v_io  = is_viop(s_exp);                             // an integer operation
-   wire            v_vv  = (is_vmvv(s_exp) | v_io) & (s_exp[14:12] == 3'b000);  // vmv.v.v, an op's .vv: vs1
-   wire            v_vr  = is_vmvr(s_exp) | v_io;                     // vmv<nr>r.v, an operation: vs2
+   wire            v_vv  = is_vmvv(s_exp) & (s_exp[14:12] == 3'b000);  // vmv.v.v: vs1
+   wire            v_vr  = is_vmvr(s_exp);                             // vmv<nr>r.v: vs2
    wire [`AREG_W-1:0] v_vd  = {2'b10, s_exp[11:7] + v_r},  v_vs1 = {2'b10, s_exp[19:15] + v_r},
                       v_vs2 = {2'b10, s_exp[24:20] + v_r};
    // a whole-register load or store: uop ux is chunk ux[1] of register ux[4:2], its memory access
@@ -124,7 +123,20 @@ module smolrv64_dslot
    wire            w_m  = (w_ld & ~ux[0]) | (w_st & ux[0]);
    wire            w_u  = (w_ld | w_st) & ~w_m;
    wire [`AREG_W-1:0] w_vr = {2'b10, s_exp[11:7] + {2'b00, ux[4:2]}};       // the register (vd, or vs3)
-   wire [VP_W-1:0] w_pos = {vst[VS_VZ], 4'd0, ux[1], 1'b0, ux[4:2]};
+   wire [VP_W-1:0] w_pos = {vst[VS_VZ], 10'd0, ux[1], 1'b0, ux[4:2]};
+   // the vector unit's other operations (vop_at): uop 0 of a .vx form moves the x-register into VH0
+   // (o_mi); a uop writes vd + its offset, the x-register rd or VH2 (a reduction's running value), reads
+   // vs1 + its offset, VH0 or VH2, vs2 + its offset, and v0 (a mask, a carry, vmerge's select)
+   wire            o_op = ~fault_op & (vop_n(s_exp, vst) != {(UX_W+1){1'b0}});
+   wire [23:0]     o_at = vop_at(s_exp, vst, ux);
+   wire            o_mi = o_op & o_at[23];
+   wire            o_u  = o_op & ~o_at[23];
+   wire [`AREG_W-1:0] o_rd  = (o_at[22:21] == 2'd1) ? {2'b00, s_exp[11:7]} : (o_at[22:21] == 2'd2) ? VH2
+                            : {2'b10, s_exp[11:7] + {2'b00, o_at[20:18]}};
+   wire [`AREG_W-1:0] o_rs1 = (o_at[17:16] == 2'd1) ? {2'b10, s_exp[19:15] + {2'b00, o_at[15:13]}}
+                            : (o_at[17:16] == 2'd2) ? VH0 : VH2;
+   wire [`AREG_W-1:0] o_rs2 = {2'b10, s_exp[24:20] + {2'b00, o_at[11:9]}};
+   wire [VP_W-1:0] o_pos = vp(vst, o_at[7], o_at[6], {2'b00, o_at[5:3]}, o_at[2:0]);
    // a unit-stride load: uop ux is {kind, k, r} (vle_at): the base's move-in into VH1 (u_mi), the end
    // into XH0 (u_en), doubleword k's load into VH0 (u_m: rs1 the base, rs2 XH0, at 8k) and its pack
    // into register r of the group (u_u: VH0, VH1, at its place {vz, 0, k, r}). A store's (vse_at):
@@ -144,14 +156,14 @@ module smolrv64_dslot
    wire            u_s  = u_st & (u_kd == 2'd3);
    wire [`AREG_W-1:0] u_vr = {2'b10, s_exp[11:7] + {2'b00, u_at[2:0]}};
    wire [`AREG_W-1:0] u_va = {2'b10, s_exp[11:7] + {2'b00, u_as[5:3]}},  u_vb = {2'b10, s_exp[11:7] + {2'b00, u_as[2:0]}};
-   wire [VP_W-1:0] u_pos = {vst[VS_VZ], 1'b0, u_st ? u_as[10:3] : u_at[7:0]};
+   wire [VP_W-1:0] u_pos = {vst[VS_VZ], 7'd0, u_st ? u_as[10:3] : u_at[7:0]};
    wire            m_is_fp = fault_op ? 1'b0 : ((s_exp[6:2] == 5'b10100) | (s_exp[6:2] == 5'b10000) | (s_exp[6:2] == 5'b10001) | (s_exp[6:2] == 5'b10010) | (s_exp[6:2] == 5'b10011) | (s_exp[6:2] == 5'b00001) | (s_exp[6:2] == 5'b01001));
    wire [SEQW-1:0] m_seq = seq_in;
    wire [PCW-1:0]  m_pred_npc = q_v ? q_pnpc : pnpc;
    wire            m_fault = fault_op;
    wire [3:0]      m_fault_cause = cause;
    // an illegal uop traps as its instruction, so it keeps the instruction's word
-   wire [31:0]     m_insn = fault_op ? 32'd0 : m_illegal ? s_exp : v_vl ? vl_word(s_exp) : (v_mi | u_mi) ? mvin_word(s_exp)
+   wire [31:0]     m_insn = fault_op ? 32'd0 : m_illegal ? s_exp : v_vl ? vl_word(s_exp) : (v_mi | u_mi | o_mi) ? mvin_word(s_exp)
                           : u_en ? vend_word(s_exp) : s_exp;
    wire [UX_W-1:0] m_ux = ux;
    wire            m_ul = ul;
@@ -165,31 +177,34 @@ module smolrv64_dslot
    wire [`AREG_W-1:0] m_rd = fault_op ? {`AREG_W{1'b0}} : v_vl ? (VL_ID | {3'd0, v_aft[3:0]}) : (v_rd | v_svl) ? v_xrd
                            : (v_mi | (w_ld & w_m) | (w_st & w_u)) ? VH0 : v_mu ? (v_xs ? v_xrd : v_vd)
                            : (w_ld & w_u) ? w_vr : w_st ? {`AREG_W{1'b0}} : u_mi ? VH1 : u_en ? XH0 : (u_m | u_x) ? VH0
-                           : u_u ? u_vr : u_s ? {`AREG_W{1'b0}} : s_rd;
+                           : u_u ? u_vr : u_s ? {`AREG_W{1'b0}} : o_mi ? VH0 : o_u ? o_rd : s_rd;
    wire            m_rd_v = fault_op ? 1'b0 : v_vl ? 1'b0 : (v_rd | v_svl) ? (s_exp[11:7] != 5'd0)
                            : v_mi ? 1'b1 : v_mu ? (~v_xs | (s_exp[11:7] != 5'd0))
-                           : (w_ld | w_st) ? ~(w_st & w_m) : (u_ld | u_st) ? ~u_s : s_rd_v;
+                           : (w_ld | w_st) ? ~(w_st & w_m) : (u_ld | u_st) ? ~u_s
+                           : o_op ? (o_mi | (o_at[22:21] != 2'd1) | (s_exp[11:7] != 5'd0)) : s_rd_v;
    wire [`AREG_W-1:0] m_rs1 = fault_op ? {`AREG_W{1'b0}} : (v_vl | v_rd) ? (v_reg ? v_xrs1 : {`AREG_W{1'b0}}) : (v_svl | v_mi | w_m) ? v_xrs1
                             : v_mu ? (v_vv ? v_vs1 : vmv_x(s_exp) ? VH0 : {`AREG_W{1'b0}})
                             : (w_ld & w_u) ? VH0 : w_st ? {`AREG_W{1'b0}} : (u_mi | u_m | u_s) ? v_xrs1 : u_en ? VH1
-                            : u_u ? VH0 : u_x ? u_va : s_rs1;
+                            : u_u ? VH0 : u_x ? u_va : o_mi ? v_xrs1 : o_u ? ((o_at[17:16] != 2'd0) ? o_rs1 : {`AREG_W{1'b0}}) : s_rs1;
    wire            m_rs1_v = fault_op ? 1'b0 : (v_vl | v_rd) ? v_reg : (v_svl | v_mi | w_m) ? 1'b1 : v_mu ? (v_vv | vmv_x(s_exp))
-                            : (w_ld | w_st) ? w_ld : (u_ld | u_st) ? 1'b1 : s_rs1_v;
+                            : (w_ld | w_st) ? w_ld : (u_ld | u_st) ? 1'b1 : o_mi ? 1'b1 : o_u ? (o_at[17:16] != 2'd0) : s_rs1_v;
    wire [`AREG_W-1:0] m_rs2 = (fault_op | v_set | v_mi | w_ld | u_mi | u_en) ? {`AREG_W{1'b0}} : v_svl ? {2'b00, s_exp[24:20]}
                             : v_mu ? ((v_vr | v_xs) ? v_vs2 : {`AREG_W{1'b0}}) : w_st ? (w_m ? VH0 : w_vr)
-                            : (u_m | u_s) ? XH0 : u_u ? VH1 : u_x ? u_vb : s_rs2;
+                            : (u_m | u_s) ? XH0 : u_u ? VH1 : u_x ? u_vb : o_op ? ((o_u & o_at[12]) ? o_rs2 : {`AREG_W{1'b0}}) : s_rs2;
    wire            m_rs2_v = (fault_op | v_set | v_mi | w_ld | u_mi | u_en) ? 1'b0 : v_svl ? 1'b1 : v_mu ? (v_vr | v_xs)
-                            : (w_st | u_ld | u_st) ? 1'b1 : s_rs2_v;
+                            : (w_st | u_ld | u_st) ? 1'b1 : o_op ? (o_u & o_at[12]) : s_rs2_v;
    wire [`AREG_W-1:0] m_rs3 = (fault_op | v_set | v_mv | w_ld | w_st | u_ld | u_mi | u_en) ? {`AREG_W{1'b0}}
-                            : u_x ? VH1 : u_s ? VH0 : s_rs3;
-   wire            m_rs3_v = (fault_op | v_set | v_mv | w_ld | w_st | u_ld | u_mi | u_en | u_s) ? 1'b0 : u_x ? 1'b1 : s_rs3_v;
+                            : u_x ? VH1 : u_s ? VH0 : o_op ? ((o_u & o_at[8]) ? {2'b10, 5'd0} : {`AREG_W{1'b0}}) : s_rs3;
+   wire            m_rs3_v = (fault_op | v_set | v_mv | w_ld | w_st | u_ld | u_mi | u_en | u_s) ? 1'b0 : u_x ? 1'b1
+                            : o_op ? (o_u & o_at[8]) : s_rs3_v;
    // a whole-register access's chunk is at rs1 + 16 * register + 8 * chunk, a unit-stride load's
    // doubleword k at 8k from the base's doubleword
    wire [63:0]     m_imm = fault_op ? 64'd0 : v_rd ? (v_reg ? {56'd0, v_max} : {56'd0, v_imm})
                          : v_mv ? {{(64-VP_W){1'b0}}, v_pos} : w_m ? {57'd0, ux[4:1], 3'd0}
                          : w_u ? {{(64-VP_W){1'b0}}, w_pos} : u_m ? {56'd0, u_at[7:3], 3'd0}
                          : u_s ? {56'd0, u_as[10:6], 3'd0}
-                         : (u_en | u_u | u_x) ? {{(64-VP_W){1'b0}}, u_pos} : u_mi ? 64'd0 : s_imm;
+                         : (u_en | u_u | u_x) ? {{(64-VP_W){1'b0}}, u_pos} : (u_mi | o_mi) ? 64'd0
+                         : o_u ? {{(64-VP_W){1'b0}}, o_pos} : s_imm;
    wire [31:0]     m_imm32 = m_imm[31:0];
    assign imm_wide = m_imm[63:32] != {32{m_imm[31]}};
    // the rd uop: minu rd, rs1, VLMAX, or rd = the constant vl
@@ -218,7 +233,7 @@ module smolrv64_dslot
    wire            m_cbo_zero = s_cbo_zero;
    wire            m_cbo_keep = s_cbo_keep;
    wire            m_illegal = q_v ? q_illegal : fault_op ? 1'b0 : (v_set | v_svl | w_ld | w_st) ? vs_off : v_mv ? (vs_off | vst[13])
-                             : (u_ld | u_st) ? (vs_off | (vus_regs(s_exp, vst) == 4'd0))
+                             : (u_ld | u_st) ? (vs_off | (vus_regs(s_exp, vst) == 4'd0)) : o_op ? vs_off
                              : s_illegal | (m_is_fp & fs_off);
    wire            m_mis_taken = q_v ? q_mis_taken : (s_taken_pc != pnpc);
    wire            m_mis_nt = q_v ? q_mis_nt : (s_ft_pc != pnpc);

@@ -464,3 +464,29 @@ instruction again: the doublewords before vstart's are null, and the packs keep 
 - **f.** Unit-stride stores and their traps.
 
 Then the board gates on the whole increment.
+
+## 9. Increment 3: the vector unit's operations
+
+Every OP-V integer instruction of RVV 1.0 and Zvbb, masked or not: the element-wise ones (vmerge,
+vadc/vsbc, the saturating, averaging and rounding shifts with vxrm, Zvbb), the compares and
+vmadc/vmsbc (a mask destination), the mask logic, vcpop/vfirst, vmsbf/sif/of, viota, vid, vzext/vsext,
+widening and narrowing (vnclip), the reductions, the slides, vrgather(ei16), vcompress, and the
+multiplies and divides. Conformance is Simmerv's vector differential tests under the lockstep
+(`tools/vtest.sh`, one image a test, every vector register write compared).
+
+**The cracker** is one table (`smolrv64_vdec.vh` `vop_cls`, `vop_n`, `vop_at`): per class, the uops
+and each one's destination (vd + an offset, the x-register rd, or VH2), sources (vs1 + an offset, VH0
+after a move-in, or VH2; vs2 + an offset; v0) and place. A uop has the F scheduler's five sources at
+most, so a class that would need six splits: narrowing is two uops a destination register (one a
+wide source register); slides, gathers and vcompress are LMUL² uops, one a destination and source
+register, each writing the destination elements whose source lies in its source register (the q = 0
+one also those past the group); vrgatherei16 at SEW 8 is 2 LMUL². A reduction runs through VH2 (a
+third FP-kind hidden register), LMUL uops then one that writes vd's element 0. The uop index is 7 bits
+(65 uops: an LMUL-8 .vx slide). The place is 16 bits: {vz, SEW, LMUL, h, x, k/q, r}.
+
+**The units.** `smolrv64_vu` is combinational, a uop a cycle at the F stage; `smolrv64_vmd` holds the
+F stage for a multiply (every element's product at once, a (SEW+1)² signed product a lane, registered
+three times) or a divide (a restoring division of the magnitudes, a bit a cycle for every element).
+The F stage reads v0 through a fourth vector-file read port (rs3's tag). A saturating uop's vxsat
+rides with its FP flags (a sixth bit) to its ROB slot and sets vxsat as it retires.
+

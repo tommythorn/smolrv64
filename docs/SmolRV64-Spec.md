@@ -1256,6 +1256,16 @@ against Simmerv's memory after the instruction (`probe_vstore`, `simmerv_read_me
 stores byte by byte); `+st_corrupt=<n>` covers the chunks too. Directed test:
 `core/directed/vwr.S` (Sv39 page faults at the second register of a load and of a store).
 
+**The vector unit's operations** (`docs/PLAN-2026-11-25-vector.md` §9): every OP-V integer
+instruction and Zvbb, masked or not, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
+at most five sources each, executed by `smolrv64_vu` (combinational, a uop a cycle at the F stage)
+or, for a multiply or divide, `smolrv64_vmd` (it holds the F stage: a multiply's products registered
+three times, a divide's quotient a bit a cycle). Slides, gathers and vcompress are LMUL² uops, one a
+destination and source register; narrowing is two a destination register; a reduction runs through
+VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
+uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 7 bits and the place
+16. Conformance: Simmerv's vector differential tests under the lockstep (`tools/vtest.sh`).
+
 **Unit-stride loads** (`vle<eew>.v`, unmasked; EMUL = EEW/SEW * LMUL registers, one for a
 fractional EMUL; an EMUL above 8 or below 1/8 is illegal, as is the group past v31 or vill) go
 through the LSU an aligned doubleword at a time, so none straddles or crosses a page
