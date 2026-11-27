@@ -29,20 +29,24 @@ module smolrv64_vu
   (input  wire         clk,
    input  wire         start,
    input  wire         clear,
-   input  wire [31:0]  insn,
-   input  wire [15:0]  pos,
+   input  wire [31:0]  insn_in,
+   input  wire [15:0]  pos_in,
    input  wire [127:0] va, vb, vm, vd,
    input  wire [63:0]  s1, s2,
    input  wire [7:0]   vl,
    input  wire [6:0]   vstart_csr,
    input  wire [1:0]   vxrm,
    output reg          done,
-   output reg  [127:0] res,
+   output wire [127:0] res,
    output reg  [63:0]  xr,
    output reg          xsel,
    output reg          sat);
 `include "smolrv64_vdec.vh"
 `include "smolrv64_velem.vh"
+   // the uop, registered at start: its decode is this unit's, a cycle before its walk
+   reg  [31:0]  insn;
+   reg  [15:0]  pos;
+   always @(posedge clk) if (start) begin insn <= insn_in;  pos <= pos_in; end
 
    wire [6:0] op  = insn[6:0];
    wire [2:0] f3  = insn[14:12];
@@ -247,24 +251,25 @@ module smolrv64_vu
    wire [7:0]   base = {5'd0, pr} << nl;                           // register pr's first element
    wire [4:0]   ne   = 5'd16 >> sew;                               // n
    // the bits of the elements in the body, and of the active ones
-   reg  [127:0] bd, am;
+   reg  [127:0] bd, am;                                            // registered at start
    integer      e;
-   always @* for (e = 0; e < 128; e = e + 1) begin
-      bd[e] = (e >= vst) & (e < vl);
-      am[e] = bd[e] & (um | vm[e]);
-   end
+   always @(posedge clk) if (start)
+      for (e = 0; e < 128; e = e + 1) begin
+         bd[e] <= (e >= (pos_in[15] ? 8'd0 : {1'b0, vstart_csr})) & (e < vl);
+         am[e] <= (e >= (pos_in[15] ? 8'd0 : {1'b0, vstart_csr})) & (e < vl) & (insn_in[25] | vm[e]);
+      end
    wire         c_one = c_vel | c_fmv | c_mm | c_wx | (c_mun & ~f1[4]) | ((c_red | c_wred) & px);
    wire [4:0]   nst   = c_one ? 5'd1 : (c_wide | c_nar) ? ne >> 1 : ne;   // the steps
 
    // ---- the walk: the operand stage takes element j, the step element jq a cycle behind ----
-   reg          busy, ev;                 // walking; the step holds an element
+   reg          busy, ev, pl;             // walking; the step holds an element; its last write is placed next
    reg  [4:0]   j, jq;
    reg  [127:0] r_q;
    reg  [63:0]  a_q;
    reg  [7:0]   n_q;
    reg          s_q;
    initial begin busy = 1'b0;  done = 1'b0;  ev = 1'b0;  j = 5'd0; end
-   wire         run   = start | busy;
+   wire         run   = busy;                                        // the walk starts a cycle after start
    wire         first = (jq == 5'd0);
    wire         last  = (jq == nst - 5'd1);
    // the first step's running values: the reduction's (VH2's, or vs1's element 0 at pr = 0), viota's
@@ -275,7 +280,6 @@ module smolrv64_vu
    wire [127:0] blw_b = ~(~128'd0 << base);
    wire [127:0] blw_q = ~(~128'd0 << ({5'd0, pq} << nl));
    wire [7:0]   n_0   = pop128(c_cmpr ? (va & blw_q & ~(~128'd0 << vl)) : (am & vb & blw_b));
-   wire [127:0] r_in  = first ? vd : r_q;
    wire [63:0]  a_in  = first ? a_0 : a_q;
    reg  [7:0]   n0_q;                                              // ...registered by the operand stage
    wire [7:0]   n_in  = first ? n0_q : n_q;
@@ -361,7 +365,17 @@ module smolrv64_vu
    reg         act_q, body_q, b_q;
 
    // ---- the step: element jq, from the operand stage's registers ----
-   reg [127:0] r_n;
+   // the step's write, placed into r_q the next cycle: an element (pw_*), a mask destination's bit
+   // (pb_*) or the whole register (pf_*)
+   reg         pw_v, pb_v, pb_b, pf_v;
+   reg [1:0]   pw_w;
+   reg [4:0]   pw_i;
+   reg [63:0]  pw_z;
+   reg [6:0]   pb_i;
+   reg [127:0] pf_d;
+   task automatic wput(input [1:0] w, input [4:0] i, input [63:0] z);
+      begin pw_v = 1'b1;  pw_w = w;  pw_i = i;  pw_z = z; end
+   endtask
    reg [63:0]  a_n, xr_n;
    reg [7:0]   n_n;
    reg         s_n, xs_n, act;
@@ -371,7 +385,9 @@ module smolrv64_vu
    reg [6:0]   sh;
    reg [4:0]   ix;
    always @* begin
-      r_n = r_in;  a_n = a_in;  n_n = n_in;  s_n = s_in;  xr_n = 64'd0;  xs_n = 1'b0;
+      pw_v = 1'b0;  pw_w = 2'd0;  pw_i = 5'd0;  pw_z = 64'd0;  pb_v = 1'b0;  pb_i = 7'd0;  pb_b = 1'b0;
+      pf_v = 1'b0;  pf_d = vd;
+      a_n = a_in;  n_n = n_in;  s_n = s_in;  xr_n = 64'd0;  xs_n = 1'b0;
       act = 1'b0;  x = x_q;  y = y_q;  z = 64'd0;  a = 65'd0;
       w5 = 65'd0;  hm = 65'd0;  sm = 65'd0;  sh = 7'd0;  ix = 5'd0;
       if (c_vel) begin
@@ -395,43 +411,44 @@ module smolrv64_vu
               ix = e_e[4:0] & ((5'd16 >> e_w) - 5'd1);
               if (insn[5]) begin xr_n = eg(vb, e_w, ix);  xs_n = 1'b1; end
               else if (({1'b0, e_e} >= vst) & ({1'b0, e_e} < vl) & (um | vm[e_e]) & ({1'b0, e_f} < e_nf))
-                 r_n = ep(vd, e_w, ix, s1);
+                 wput(e_w, ix, s1);
            end
          endcase
       end else if (c_fmv) begin
          // vfmv.f.s: element 0, NaN-boxed into the f-register; vfmv.s.f: the scalar into element 0
-         if (ffv) begin if ((vl != 8'd0) & (vst < vl)) r_n = ep(vd, sew, 5'd0, fs1); end
+         if (ffv) begin if ((vl != 8'd0) & (vst < vl)) wput(sew, 5'd0, fs1); end
          else begin
             x    = eg(vb, sew, 5'd0);
             xr_n = (sew == 2'd2) ? {32'hffff_ffff, x[31:0]} : (sew == 2'd1) ? {48'hffff_ffff_ffff, x[15:0]} : x;  xs_n = 1'b1;
          end
       end else if (c_mm) begin
+         pf_v = 1'b1;
          for (e = 0; e < 128; e = e + 1)
             if (bd[e])
                case (f6[2:0])
-                 3'b000:  r_n[e] = vb[e] & ~va[e];
-                 3'b001:  r_n[e] = vb[e] & va[e];
-                 3'b010:  r_n[e] = vb[e] | va[e];
-                 3'b011:  r_n[e] = vb[e] ^ va[e];
-                 3'b100:  r_n[e] = vb[e] | ~va[e];
-                 3'b101:  r_n[e] = ~(vb[e] & va[e]);
-                 3'b110:  r_n[e] = ~(vb[e] | va[e]);
-                 default: r_n[e] = ~(vb[e] ^ va[e]);
+                 3'b000:  pf_d[e] = vb[e] & ~va[e];
+                 3'b001:  pf_d[e] = vb[e] & va[e];
+                 3'b010:  pf_d[e] = vb[e] | va[e];
+                 3'b011:  pf_d[e] = vb[e] ^ va[e];
+                 3'b100:  pf_d[e] = vb[e] | ~va[e];
+                 3'b101:  pf_d[e] = ~(vb[e] & va[e]);
+                 3'b110:  pf_d[e] = ~(vb[e] | va[e]);
+                 default: pf_d[e] = ~(vb[e] ^ va[e]);
                endcase
       end else if (c_wx) begin
          // vcpop.m, vfirst.m (vmv.x.s is smolrv64_core's)
          xr_n = f1[0] ? ((mb != 128'd0) ? {57'd0, mfi} : ~64'd0) : {56'd0, pop128(mb)};  xs_n = 1'b1;
       end else if (c_mun & ~f1[4]) begin
          // vmsbf (bits below the first), vmsof (the first), vmsif (both), of the active elements
-         r_n = (vd & ~am) | (am & ((f1[1:0] == 2'b01) ? mbl : (f1[1:0] == 2'b10) ? mf : (mbl | mf)));
+         pf_v = 1'b1;  pf_d = (vd & ~am) | (am & ((f1[1:0] == 2'b01) ? mbl : (f1[1:0] == 2'b10) ? mf : (mbl | mf)));
       end else if (c_mask) begin
          // ---- a mask destination: the bit of element jq ----
-         if (act_q) r_n[ei_q[6:0]] = cmpb(f6, sew, x, y, ~um & b_q);
+         if (act_q) begin pb_v = 1'b1;  pb_i = ei_q[6:0];  pb_b = cmpb(f6, sew, x, y, ~um & b_q); end
       end else if (c_red | c_wred) begin
          // uop pr: VH2's value (s1; vs1's element 0 at pr = 0) op this register's active elements, into
          // VH2; the last pass (px) writes it into vd's element 0
          if (px) begin
-            if (vst < vl) r_n = ep(vd, rw, 5'd0, s1);
+            if (vst < vl) wput(rw, 5'd0, s1);
          end else begin
             if (act_q) begin
                if (c_wred) a_n = zx(a_in + (f6[0] ? sx(x, sew) : x), sew + 2'd1);
@@ -453,7 +470,7 @@ module smolrv64_vu
          // elements (pr % 2) * n / 2 .. of their register pr / 2 (a .w form's vs2 is register pr)
          if (c_wsll) z = x << (y[6:0] & ((7'd16 << sew) - 7'd1));
          else z = f6[1] ? x - y : x + y;
-         if (act_q) r_n = ep(r_in, sew + 2'd1, jq, zx(z, sew + 2'd1));
+         if (act_q) wput(sew + 2'd1, jq, zx(z, sew + 2'd1));
       end else if (c_nar) begin
          // register pr's elements ph * n / 2 .. of SEW, from the wide source vs2 + 2 pr + ph (vb); the
          // wide element is at most 64 bits (SEW 32): the shift, the rounding and the clip at 65
@@ -473,14 +490,14 @@ module smolrv64_vu
                w5 = w5[64] ? {1'b1, ~(zx(~64'd0, sew) >> 1)} : {1'b0, zx(~64'd0, sew) >> 1};  if (act_q) s_n = 1'b1;
             end
          end
-         if (act_q) r_n = ep(r_in, sew, ix_q, zx(w5[63:0], sew));
+         if (act_q) wput(sew, ix_q, zx(w5[63:0], sew));
       end else if (c_slup | c_sldn | c_s1up | c_s1dn | c_gat | c_gei) begin
-         if (b_q) r_n = ep(r_in, sew, jq, x);
+         if (b_q) wput(sew, jq, x);
       end else if (c_cmpr) begin
          // vcompress, uop (pr, pq): register pq's element jq, when its vs1 bit is set (below vl), goes to
          // its place among the set bits (the count so far); written when that is in register pr
          if (b_q) begin
-            if ((n_in >> nl) == {5'd0, pr}) r_n = ep(r_in, sew, n_in[4:0] & (ne - 5'd1), x);
+            if ((n_in >> nl) == {5'd0, pr}) wput(sew, n_in[4:0] & (ne - 5'd1), x);
             n_n = n_in + 8'd1;
          end
       end else begin
@@ -494,33 +511,34 @@ module smolrv64_vu
               5'b01101: z = {57'd0, ctzw(x, sew)};
               default:  z = {57'd0, popw(x)};
             endcase
-            if (act_q) r_n = ep(r_in, sew, jq, zx(z, sew));
+            if (act_q) wput(sew, jq, zx(z, sew));
          end else if (c_ext) begin
-            if (act_q) r_n = ep(r_in, sew, jq, zx(x, sew));
+            if (act_q) wput(sew, jq, zx(x, sew));
          end else if (c_mun & (f1 == 5'b10001)) begin
-            if (act_q) r_n = ep(r_in, sew, jq, {56'd0, ei_q});                    // vid
+            if (act_q) wput(sew, jq, {56'd0, ei_q});                    // vid
          end else if (c_mun & (f1 == 5'b10000)) begin
-            if (act_q) r_n = ep(r_in, sew, jq, {56'd0, n_in});                    // viota
+            if (act_q) wput(sew, jq, {56'd0, n_in});                    // viota
             n_n = n_in + {7'd0, act_q & b_q};
          end else if (c_cy) begin
             // vmerge, vadc, vsbc (and vfmerge): every body element, v0's bit the select or the carry
             a = alu(f6, 1'b0, fvi, sew, x, y, b_q, vxrm);
-            if (body_q) r_n = ep(r_in, sew, jq, a[63:0]);
+            if (body_q) wput(sew, jq, a[63:0]);
          end else begin
             a = alu(f6, opm, fvi, sew, x, y, 1'b0, vxrm);
-            if (act_q) begin r_n = ep(r_in, sew, jq, a[63:0]);  s_n = s_n | a[64]; end
+            if (act_q) begin wput(sew, jq, a[63:0]);  s_n = s_n | a[64]; end
          end
       end
    end
 
    // the walk's control: clear first (a kill or a redirect drops the uop) ...
    always @(posedge clk) begin
-      if (clear) begin busy <= 1'b0;  done <= 1'b0;  ev <= 1'b0;  j <= 5'd0; end
+      if (clear) begin busy <= 1'b0;  done <= 1'b0;  ev <= 1'b0;  j <= 5'd0;  pl <= 1'b0; end
+      else if (start) begin busy <= 1'b1;  done <= 1'b0;  ev <= 1'b0;  j <= 5'd0;  pl <= 1'b0; end
       else if (run & ~done) begin
-         busy <= 1'b1;
          if (j < nst) begin ev <= 1'b1;  j <= j + 5'd1; end
          else ev <= 1'b0;
-         if (ev & last) begin busy <= 1'b0;  done <= 1'b1;  ev <= 1'b0;  j <= 5'd0; end
+         if (ev & last) begin ev <= 1'b0;  j <= 5'd0;  pl <= 1'b1; end
+         if (pl) begin busy <= 1'b0;  done <= 1'b1;  pl <= 1'b0; end      // the last write placed
       end
    end
    // ... and its data, whatever the control does (a kill gates no enable here)
@@ -531,10 +549,26 @@ module smolrv64_vu
          mb <= vb & am;  n0_q <= n_0;  sp_q <= s2 * {57'd0, e_e};
       end
       if (ev) begin
-         r_q <= r_n;  a_q <= a_n;  n_q <= n_n;  s_q <= s_n;
-         if (last) begin res <= r_n;  xr <= xr_n;  xsel <= xs_n;  sat <= s_n; end
+         a_q <= a_n;  n_q <= n_n;  s_q <= s_n;
+         if (last) begin xr <= xr_n;  xsel <= xs_n;  sat <= s_n; end
       end
    end
+   // the place stage: the step's write into the destination, which starts as vd
+   reg         wv_q, bv_q, bb_q, fv_q;
+   reg [1:0]   ww_q;
+   reg [4:0]   wi_q;
+   reg [63:0]  wz_q;
+   reg [6:0]   bi_q;
+   reg [127:0] fd_q;
+   always @(posedge clk) begin
+      wv_q <= ev & pw_v;  bv_q <= ev & pb_v;  fv_q <= ev & pf_v;
+      ww_q <= pw_w;  wi_q <= pw_i;  wz_q <= pw_z;  bi_q <= pb_i;  bb_q <= pb_b;  fd_q <= pf_d;
+      if (start) r_q <= vd;
+      else if (wv_q) r_q <= ep(r_q, ww_q, wi_q, wz_q);
+      else if (bv_q) r_q[bi_q] <= bb_q;
+      else if (fv_q) r_q <= fd_q;
+   end
+   assign res = r_q;
    always @(posedge clk) if (start & (busy | done))
       $fatal(1, "smolrv64_vu: a uop starts while one is held (busy %b done %b)", busy, done);
 endmodule

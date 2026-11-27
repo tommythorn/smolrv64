@@ -3345,7 +3345,7 @@ module smolrv64_core
    wire [63:0]  vu_xr;
    wire         vu_xsel, vu_sat;
    smolrv64_vu u_vu
-     (.clk(clk), .start(f_vu & ~mc_run), .clear(mc_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb),
+     (.clk(clk), .start(f_vu & ~mc_run), .clear(mc_clear | reset), .insn_in(f_insn), .pos_in(f_vpos), .va(f_va), .vb(f_vb),
       .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .s2(f_rs2_val), .vl(f_vl), .vstart_csr(csr_vstart), .vxrm(csr_vxrm),
       .done(vu_done), .res(vu_res), .xr(vu_xr), .xsel(vu_xsel), .sat(vu_sat));
    wire [127:0] vmd_res;

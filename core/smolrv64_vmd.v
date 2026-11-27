@@ -4,12 +4,12 @@
 // uop the F stage holds until it is done. vmul, vmulh, vmulhu, vmulhsu, vmacc, vnmsac, vmadd, vnmsub,
 // vsmul, the widening vwmul(u/su) and vwmacc(u/su/us), and vdiv(u), vrem(u).
 //
-// A multiply takes every element's product at once, a signed (SEW+1) x (SEW+1) product a lane of
-// its SEW's multiplier (the operands sign- or zero-extended as the instruction asks; 2 * SEW bits
-// kept), registered PIPE times (the DSP cascades' registers), then the element's result (the low
-// half, the high half, the accumulation, vsmul's rounding and saturation) merged into vd (inactive,
-// tail and prestart elements keep vd's), at the constant width of each SEW's copy of that logic,
-// the uop's SEW picking one. A divide is one restoring division of the magnitudes at SEW, an element
+// A multiply walks its register an element a cycle through one signed 65 x 65 multiplier (the
+// operands sign- or zero-extended as the instruction asks), registered PIPE times (the DSP cascades'
+// registers) with the element's index, accumulator and activity beside it, then the element's result
+// (the low half, the high half, the accumulation, vsmul's rounding and saturation, a widening
+// product) placed into vd (inactive, tail and prestart elements keep vd's). A divide is one
+// restoring division of the magnitudes at SEW, an element
 // at a time: a cycle to load it, a quotient bit a cycle, a cycle to place its result. start loads a
 // uop (its first cycle in F); done holds its result until clear (the F stage takes it, or drops it:
 // a kill or a redirect).
@@ -31,12 +31,15 @@ module smolrv64_vmd
 `include "smolrv64_velem.vh"
    localparam integer PIPE = 3;
 
-   function automatic rinc(input [127:0] v, input [6:0] d, input [1:0] rm);
-      reg lsb, half, rest;
+   // the rounding increment of v >> d (d < 64), by vxrm
+   function automatic rinc(input [63:0] v, input [5:0] d, input [1:0] rm);
+      reg       lsb, half, rest;
+      reg [5:0] d1;
       begin
+         d1   = d - 6'd1;
          lsb  = v[d];
-         half = (d == 7'd0) ? 1'b0 : v[d - 7'd1];
-         rest = (d <= 7'd1) ? 1'b0 : |(v & ((128'd1 << (d - 7'd1)) - 128'd1));
+         half = (d == 6'd0) ? 1'b0 : v[d1];
+         rest = (d <= 6'd1) ? 1'b0 : |(v & ~(~64'd0 << d1));
          case (rm)
            2'd0:    rinc = half;
            2'd1:    rinc = half & (rest | lsb);
@@ -88,7 +91,6 @@ module smolrv64_vmd
    reg [7:0]   vl_q, vs_q;
    reg [1:0]   rm_q;
    reg         busy;
-   reg [6:0]   cyc;
    initial begin busy = 1'b0;  done = 1'b0; end
    wire [5:0]  f6  = i_q[31:26];
    wire [2:0]  f3  = i_q[14:12];
@@ -103,7 +105,8 @@ module smolrv64_vmd
    reg  [4:0]  de;                                           // a divide's element
    reg  [6:0]  dc;                                           // ...and its cycle: 0 load, 1 .. SEW bits, then place
    wire [6:0]  dw  = 7'd8 << sew;
-   wire        fin = dv ? ({3'd0, de} == nel) : (cyc == PIPE[6:0] + 7'd2);   // a divide: its last element placed
+   reg         mfin;                                         // a multiply's last element placed
+   wire        fin = dv ? ({3'd0, de} == nel) : mfin;        // ...or a divide's
    // the control: clear first (a kill or a redirect drops the uop) ...
    always @(posedge clk) begin
       if (clear) begin busy <= 1'b0;  done <= 1'b0; end
@@ -112,7 +115,6 @@ module smolrv64_vmd
    end
    // ... and the data, whatever the control does (a kill gates no enable here)
    always @(posedge clk) begin
-      cyc <= start ? 7'd0 : cyc + 7'd1;
       if (start) begin
          i_q <= insn;  p_q <= pos;  vd_q <= vd;  vm_q <= vm;  vl_q <= vl;
          vs_q <= pos[15] ? 8'd0 : {1'b0, vstart_csr};  rm_q <= vxrm;
@@ -120,26 +122,61 @@ module smolrv64_vmd
       end
    end
 
-   // ---- the products: a lane of each SEW's multiplier, registered PIPE times ----
-   reg [15:0]  p8  [0:PIPE-1][0:15];
-   reg [31:0]  p16 [0:PIPE-1][0:7];
-   reg [63:0]  p32 [0:PIPE-1][0:3];
-   reg [127:0] p64 [0:PIPE-1][0:1];
+   // ---- the products: element mi a cycle, its product registered PIPE times ----
+   wire [7:0]  neo = wd ? nel >> 1 : nel;                    // the elements a uop writes
+   wire [1:0]  wo  = wd ? sew + 2'd1 : sew;                  // ...at this width
+   reg  [4:0]  mi;
+   reg  [63:0] mx, my;
+   reg  [7:0]  mei;
+   always @* begin
+      mx  = eg(m1, sew, mi);  my = eg(m2, sew, mi);
+      mx  = sg[5] ? sx(mx, sew) : mx;
+      my  = sg[4] ? sx(my, sew) : my;
+      mei = (wd ? (({5'd0, pr} << (3'd4 - {1'b0, sew})) >> 1) : ({5'd0, pr} << (3'd4 - {1'b0, sew}))) + {3'd0, mi};
+   end
+   reg  [127:0] pp  [0:PIPE-1];
+   reg  [63:0]  pac [0:PIPE-1];
+   reg  [4:0]   pj  [0:PIPE-1];
+   reg  [PIPE-1:0] pv, pa;
    integer k;
    always @(posedge clk) begin
-      for (j = 0; j < 16; j = j + 1)
-         p8[0][j] <= $signed({sg[5] & m1[8*j+7], m1[8*j +: 8]}) * $signed({sg[4] & m2[8*j+7], m2[8*j +: 8]});
-      for (j = 0; j < 8; j = j + 1)
-         p16[0][j] <= $signed({sg[5] & m1[16*j+15], m1[16*j +: 16]}) * $signed({sg[4] & m2[16*j+15], m2[16*j +: 16]});
-      for (j = 0; j < 4; j = j + 1)
-         p32[0][j] <= $signed({sg[5] & m1[32*j+31], m1[32*j +: 32]}) * $signed({sg[4] & m2[32*j+31], m2[32*j +: 32]});
-      for (j = 0; j < 2; j = j + 1)
-         p64[0][j] <= $signed({sg[5] & m1[64*j+63], m1[64*j +: 64]}) * $signed({sg[4] & m2[64*j+63], m2[64*j +: 64]});
-      for (k = 1; k < PIPE; k = k + 1) begin
-         for (j = 0; j < 16; j = j + 1) p8[k][j] <= p8[k-1][j];
-         for (j = 0; j < 8; j = j + 1)  p16[k][j] <= p16[k-1][j];
-         for (j = 0; j < 4; j = j + 1)  p32[k][j] <= p32[k-1][j];
-         for (j = 0; j < 2; j = j + 1)  p64[k][j] <= p64[k-1][j];
+      if (start) begin mi <= 5'd0;  pv <= {PIPE{1'b0}}; end
+      else begin
+         pv <= {pv[PIPE-2:0], busy & ~dv & ({3'd0, mi} < neo)};
+         if (busy & ~dv & ({3'd0, mi} < neo)) mi <= mi + 5'd1;
+      end
+      pp[0]  <= $signed({sg[5] & mx[63], mx}) * $signed({sg[4] & my[63], my});
+      pac[0] <= eg(a1, wo, mi);  pj[0] <= mi;
+      pa[0]  <= (mei >= vs_q) & (mei < vl_q) & (um | vm_q[mei[6:0]]);
+      for (k = 1; k < PIPE; k = k + 1) begin pp[k] <= pp[k-1];  pac[k] <= pac[k-1];  pj[k] <= pj[k-1];  pa[k] <= pa[k-1]; end
+   end
+
+   // ---- the element's result, placed: the last stage's product pw, 2 * SEW bits ----
+   wire [127:0] pw = pp[PIPE-1];
+   wire [6:0]   wb = 7'd8 << sew;
+   reg  [127:0] ph;
+   reg  [63:0]  lo, hi, ac, z, ps;
+   reg  [6:0]   tb;
+   reg          s_e;
+   always @* begin
+      lo = zx(pw[63:0], sew);  ph = pw >> wb;  hi = zx(ph[63:0], sew);  ac = pac[PIPE-1];  s_e = 1'b0;
+      ps = 64'd0;  tb = {wb[5:0], 1'b0} - 7'd2;
+      if (wd) z = sg[2] ? pw[63:0] + ac : pw[63:0];
+      else if (opi) begin
+         // vsmul: (x * y + round) >> (SEW - 1); only the most negative squared saturates
+         ps = (pw[63:0] >> (wb - 7'd1)) | (pw[127:64] << (7'd65 - wb));
+         z  = zx(ps + {63'd0, rinc(pw[63:0], wb[5:0] - 6'd1, rm_q)}, sew);
+         if (pw[tb] & ~pw[tb + 7'd1]) begin z = zx(~64'd0, sew) >> 1;  s_e = 1'b1; end
+      end else if (sg[2]) z = sg[1] ? ac - lo : ac + lo;
+      else z = sg[3] ? hi : lo;
+   end
+   reg  [127:0] mr;
+   reg          msat;
+   always @(posedge clk) begin
+      if (start) begin mr <= vd;  msat <= 1'b0;  mfin <= 1'b0; end
+      else if (pv[PIPE-1]) begin
+         if (pa[PIPE-1]) begin mr <= ep(mr, wo, pj[PIPE-1], zx(z, wo));  msat <= msat | s_e; end
+         if ({3'd0, pj[PIPE-1]} == neo - 8'd1) mfin <= 1'b1;
       end
    end
 
@@ -178,57 +215,7 @@ module smolrv64_vmd
       end
    end
 
-   // ---- the result, merged, registered as the sequence finishes: a copy per SEW ----
-   wire [127:0] w_r [0:3];
-   wire [3:0]   w_s;
-   genvar gw;
-   generate for (gw = 0; gw < 4; gw = gw + 1) begin : sw
-      localparam [1:0] SW = gw;
-      localparam [6:0] WB = 7'd8 << gw;
-      localparam integer NE = 16 >> gw;
-      reg [127:0] r_e, pw, ph, ps;
-      reg [63:0]  lo, hi, ac, z;
-      reg [7:0]   ei;
-      reg         act, s_e;
-      integer     jj;
-      always @* begin
-         r_e = vd_q;  s_e = 1'b0;  lo = 64'd0;  hi = 64'd0;  ac = 64'd0;  z = 64'd0;
-         pw = 128'd0;  ph = 128'd0;  ps = 128'd0;  ei = 8'd0;  act = 1'b0;
-         for (jj = 0; jj < NE; jj = jj + 1) begin
-            // lane jj's product, 2 * SEW bits
-            pw = (gw == 0) ? {112'd0, p8[PIPE-1][jj]} : (gw == 1) ? {96'd0, p16[PIPE-1][jj & 7]}
-               : (gw == 2) ? {64'd0, p32[PIPE-1][jj & 3]} : p64[PIPE-1][jj & 1];
-            if (wd) begin
-               // register pr of the 2 * SEW group: its n / 2 wide elements, the products of lanes 0 ..
-               if ((jj < NE / 2) && (gw < 3)) begin
-                  ei  = (({5'd0, pr} << (4 - gw)) >> 1) + jj[7:0];
-                  act = (ei >= vs_q) & (ei < vl_q) & (um | vm_q[ei[6:0]]);
-                  z   = pw[63:0];
-                  if (sg[2]) z = z + eg(a1, SW + 2'd1, jj[4:0]);
-                  if (act) r_e = ep(r_e, SW + 2'd1, jj[4:0], zx(z, SW + 2'd1));
-               end
-            end else begin
-               ei  = ({5'd0, pr} << (4 - gw)) + jj[7:0];
-               act = (ei >= vs_q) & (ei < vl_q) & (um | vm_q[ei[6:0]]);
-               lo  = zx(pw[63:0], SW);
-               ph  = pw >> WB;
-               hi  = zx(ph[63:0], SW);
-               if (opi) begin
-                  // vsmul: (x * y + round) >> (SEW - 1); only the most negative squared saturates
-                  ps = (pw >> (WB - 7'd1)) + {127'd0, rinc(pw, WB - 7'd1, rm_q)};
-                  z  = zx(ps[63:0], SW);
-                  if (pw[2 * WB - 2] & ~pw[2 * WB - 1]) begin z = zx(~64'd0, SW) >> 1;  if (act) s_e = 1'b1; end
-               end else if (sg[2]) begin
-                  ac = eg(a1, SW, jj[4:0]);
-                  z  = sg[1] ? ac - lo : ac + lo;
-               end else z = sg[3] ? hi : lo;
-               if (act) r_e = ep(r_e, SW, jj[4:0], zx(z, SW));
-            end
-         end
-      end
-      assign w_r[gw] = r_e;  assign w_s[gw] = s_e;
-   end endgenerate
-   always @(posedge clk) if (busy & fin) begin res <= dv ? dres : w_r[sew];  sat <= ~dv & w_s[sew]; end
+   always @(posedge clk) if (busy & fin) begin res <= dv ? dres : mr;  sat <= ~dv & msat; end
 endmodule
 
 `default_nettype wire
