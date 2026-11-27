@@ -3240,7 +3240,11 @@ module smolrv64_core
    // a vector multiply or divide holds the F stage until smolrv64_vmd is done
    wire        f_md       = f_valid & (f_insn[6:0] == 7'b1010111) & vop_md(f_insn);
    wire        vmd_done;
-   wire        icr_take   = f_ic & ~redirect & ~fpu_int_inflight & (~icr_v | icr_land) & (~f_md | vmd_done);
+   // ...as does a vector floating-point uop until smolrv64_vfp is
+   wire        f_vf       = f_valid & vop_fp(f_insn);
+   wire        vfp_done;
+   wire        icr_take   = f_ic & ~redirect & ~fpu_int_inflight & (~icr_v | icr_land) & (~f_md | vmd_done)
+                          & (~f_vf | vfp_done);
    assign      f_advance  = ~f_valid | fp_disp | icr_take;
    // the room flop follows the register's next occupant: the FPU's integer result, the in-core op
    // taken, else what it holds; an f-register's result always has room
@@ -3319,6 +3323,18 @@ module smolrv64_core
      (.clk(clk), .start(vmd_start), .clear(vmd_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb),
       .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .vl(f_vl), .vstart_csr(csr_vstart), .vxrm(csr_vxrm),
       .done(vmd_done), .res(vmd_res), .sat(vmd_sat));
+   reg          vfp_run;
+   initial      vfp_run = 1'b0;
+   wire         vfp_start = f_vf & ~vfp_run & ~vmd_clear;
+   always @(posedge clk) vfp_run <= ~reset & ~vmd_clear & (vfp_run | vfp_start);
+   wire [127:0] vfp_res;
+   wire [63:0]  vfp_xr;
+   wire         vfp_xsel;
+   wire [4:0]   vfp_fl;
+   smolrv64_vfp u_vfp
+     (.clk(clk), .reset(reset), .start(vfp_start), .clear(vmd_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va),
+      .vb(f_vb), .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .vl(f_vl), .vstart_csr(csr_vstart), .frm(csr_frm),
+      .done(vfp_done), .res(vfp_res), .xr(vfp_xr), .xsel(vfp_xsel), .flags(vfp_fl));
    // A UNIT-STRIDE ACCESS's bytes, counted from b - o (b the base, o = b mod 8, VH1's low bits): the
    // access is bytes [o + vstart * EEW, o + vl * EEW). Its end uop returns those bounds into XH0; its
    // pack of doubleword k (VH0, bytes [8k, 8k + 8)) into register r of the group writes the register's
@@ -3371,7 +3387,8 @@ module smolrv64_core
         4'd7: fi_res = fi_isd ? fli_d(f_insn[19:15]) : {32'hffffffff, fli_s(f_insn[19:15])};  // FLI -> fp
         4'd8: fi_res = fi_rn[63:0];                                                   // FROUND(NX) -> fp
         4'd9: fi_res = {56'd0, vl_of(f_insn, f_rs1_val)};                             // a VL uop -> the VL file
-        4'd10: fi_res = f_md ? vmd_res[63:0] : fv_op ? (vu_xsel ? vu_xr : vu_res[63:0])   // a vector uop (its high half: icr_hi)
+        4'd10: fi_res = f_vf ? (vfp_xsel ? vfp_xr : vfp_res[63:0]) : f_md ? vmd_res[63:0]
+                      : fv_op ? (vu_xsel ? vu_xr : vu_res[63:0])   // a vector uop (its high half: icr_hi)
                       : fv_xs ? fv_x : fv_ex ? (fv_h ? f_vb[127:64] : f_vb[63:0])
                       : fv_ux ? fv_win[63:0]
                       : fv_en ? {21'd0, fv_s + {8'd0, fv_o}, 21'd0, fv_b + {8'd0, fv_o}}
@@ -3383,9 +3400,10 @@ module smolrv64_core
       if (icr_land) icr_v <= 1'b0;
       if (dead(icr_tag[RN_PBITS +: ROB_IDXB])) icr_v <= 1'b0;   // the kill (before the take: a new one wins)
       if (icr_take) begin
-         icr_v <= 1'b1;  icr_data <= fi_res;  icr_hi <= f_md ? vmd_res[127:64] : fv_op ? vu_res[127:64] : fv_res[127:64];
+         icr_v <= 1'b1;  icr_data <= fi_res;
+         icr_hi <= f_vf ? vfp_res[127:64] : f_md ? vmd_res[127:64] : fv_op ? vu_res[127:64] : fv_res[127:64];
          icr_tag <= {1'b0, f_rd_v, f_rd, f_rob, f_prd};   // the FPU's tag layout, never re-boxed
-         icr_fflags <= {f_md ? vmd_sat : (fv_op & vu_sat), fi_fl};
+         icr_fflags <= {f_md ? vmd_sat : (fv_op & ~f_vf & ~vop_f(f_insn) & vu_sat), f_vf ? vfp_fl : fi_fl};
       end
       // the FPU's integer result: the register is free for it (fp_start, icr_take); a dead one goes nowhere
       if (fp_ret_int & ~dead(fp_res_tag[RN_PBITS +: ROB_IDXB])) begin

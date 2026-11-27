@@ -1266,6 +1266,13 @@ VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file re
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 7 bits and the place
 16. Conformance: Simmerv's vector differential tests under the lockstep (`tools/vtest.sh`).
 
+**Vector floating point** (`docs/PLAN-2026-11-25-vector.md` §10): every OPFVV/OPFVF instruction at
+SEW 32 and 64, and Zvfhmin's conversions at 16 (Zvfh's arithmetic at SEW 16 is illegal), executed by
+`smolrv64_vfp`, which holds the F stage and has its own fp_fma (a register's elements an element a
+cycle) and fp_divsqrt (one at a time). Widening operations widen exactly first and work at 2 * SEW;
+reductions are in element order through VH2; only active elements raise flags, which land with the
+uop like a scalar FP op's.
+
 **Unit-stride loads** (`vle<eew>.v`, unmasked; EMUL = EEW/SEW * LMUL registers, one for a
 fractional EMUL; an EMUL above 8 or below 1/8 is illegal, as is the group past v31 or vill) go
 through the LSU an aligned doubleword at a time, so none straddles or crosses a page

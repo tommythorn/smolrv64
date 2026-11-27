@@ -64,15 +64,21 @@ module smolrv64_vu
    wire c_nar  = opi & (f6[5:2] == 4'b1011);
    wire c_slup = opi & ~fvv & (f6 == 6'b001110);
    wire c_sldn = opi & ~fvv & (f6 == 6'b001111);
-   wire c_s1up = opm & (f3 == 3'b110) & (f6 == 6'b001110);
-   wire c_s1dn = opm & (f3 == 3'b110) & (f6 == 6'b001111);
+   wire ffv    = opv & (f3 == 3'b101);                             // OPFVF: an f-register scalar
+   wire c_s1up = (opm & (f3 == 3'b110) | ffv) & (f6 == 6'b001110);
+   wire c_s1dn = (opm & (f3 == 3'b110) | ffv) & (f6 == 6'b001111);
+   wire c_fmv  = opv & (f6 == 6'b010000) & ((f3 == 3'b001) | ffv);  // vfmv.f.s, vfmv.s.f
    wire c_gat  = opi & (f6 == 6'b001100);
    wire c_gei  = opi & fvv & (f6 == 6'b001110);
    wire c_cmpr = opm & (f6 == 6'b010111);
    // the immediate is unsigned for the shifts, clips, slides, gathers and rotates
    wire        imu = (f6[5:3] == 3'b101) | (f6 == 6'b100101) | (f6 == 6'b001110) | (f6 == 6'b001111)
                    | (f6 == 6'b001100) | (f6[5:1] == 5'b01010) | c_wsll;
-   wire [63:0] scal = fvi ? (imu ? {59'd0, f1} : {{59{f1[4]}}, f1}) : s1;
+   // an f-register scalar not NaN-boxed to SEW is the canonical NaN
+   wire [63:0] fs1  = ((sew == 2'd2) & (s1[63:32] != 32'hffff_ffff)) ? 64'h7fc0_0000
+                    : ((sew == 2'd1) & (s1[63:16] != 48'hffff_ffff_ffff)) ? 64'h7e00 : s1;
+   wire [63:0] ss1  = ffv ? fs1 : s1;
+   wire [63:0] scal = fvi ? (imu ? {59'd0, f1} : {{59{f1[4]}}, f1}) : ss1;
    wire [8:0]  offs = (scal > 64'd255) ? 9'h1ff : {1'b0, scal[7:0]};   // a slide's or gather's, past any group at 256
 
    function automatic [63:0] sx(input [63:0] v, input [1:0] w);
@@ -241,7 +247,14 @@ module smolrv64_vu
       r_e = vd;  s_e = 1'b0;  wv = 128'd0;  wx = 128'd0;  act = 1'b0;  body = 1'b0;  found = 1'b0;
       ei = 8'd0;  cnt = 8'd0;  fst = 8'd0;  x = 64'd0;  y = 64'd0;  z = 64'd0;  acc = 64'd0;  a = 65'd0;
       gi = 9'd0;  sh = 7'd0;  nw = 2'd0;  ix = 5'd0;
-      if (c_mask) begin
+      if (c_fmv) begin
+         // vfmv.f.s: element 0, NaN-boxed into the f-register; vfmv.s.f: the scalar into element 0
+         if (ffv) begin if ((vl != 8'd0) & (vst < vl)) res = ep(vd, sew, 5'd0, fs1); end
+         else begin
+            x  = eg(vb, sew, 5'd0);
+            xr = (sew == 2'd2) ? {32'hffff_ffff, x[31:0]} : (sew == 2'd1) ? {48'hffff_ffff_ffff, x[15:0]} : x;  xsel = 1'b1;
+         end
+      end else if (c_mask) begin
          // ---- a mask destination: the bits of this register's elements ----
          for (j = 0; j < 16; j = j + 1) if (j < (16 >> sew)) begin
             ei = base + j[7:0];
@@ -367,9 +380,9 @@ module smolrv64_vu
             // a vrgatherei16 at SEW 8 holds a register's indices in two: uop ph takes elements ph * 8 ..
             if (act & ~(c_gei & (sew == 2'd0) & (j[3] != ph))) begin
                if ((c_slup & ({1'b0, ei} < offs)) | (c_s1up & (ei == 8'd0))) begin
-                  if (c_s1up & (pq == 3'd0)) r_e = ep(r_e, sew, j[4:0], zx(s1, sew));
+                  if (c_s1up & (pq == 3'd0)) r_e = ep(r_e, sew, j[4:0], zx(ss1, sew));
                end else if (c_s1dn & ({1'b0, ei} == {1'b0, vl} - 9'd1)) begin
-                  if (pq == 3'd0) r_e = ep(r_e, sew, j[4:0], zx(s1, sew));
+                  if (pq == 3'd0) r_e = ep(r_e, sew, j[4:0], zx(ss1, sew));
                end else if (gi >= {1'b0, vlmax}) begin
                   if (~(c_slup | c_s1up) & (pq == 3'd0)) r_e = ep(r_e, sew, j[4:0], 64'd0);
                end else if ((gi >> nl) == {6'd0, pq})
@@ -398,7 +411,7 @@ module smolrv64_vu
             act  = body & (um | vm[ei[6:0]]);
             x    = eg(vb, sew, j[4:0]);
             y    = fvv ? eg(va, sew, j[4:0]) : zx(scal, sew);
-            if (opi & ((f6 == 6'b010111) | (f6 == 6'b010000) | (f6 == 6'b010010))) begin
+            if ((opi & ((f6 == 6'b010111) | (f6 == 6'b010000) | (f6 == 6'b010010))) | (ffv & (f6 == 6'b010111))) begin
                // vmerge, vadc, vsbc: every body element, v0's bit the select or the carry
                a = alu(f6, 1'b0, fvi, sew, x, y, um | vm[ei[6:0]], vxrm);
                if (body) r_e = ep(r_e, sew, j[4:0], a[63:0]);

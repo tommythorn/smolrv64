@@ -490,3 +490,19 @@ three times) or a divide (a restoring division of the magnitudes, a bit a cycle 
 The F stage reads v0 through a fourth vector-file read port (rs3's tag). A saturating uop's vxsat
 rides with its FP flags (a sixth bit) to its ROB slot and sets vxsat as it retires.
 
+## 10. Increment 4: floating point and Zvfhmin
+
+Every OPFVV/OPFVF instruction at SEW 32 and 64, and at SEW 16 Zvfhmin's conversions (binary16 to and
+from binary32) and the 16-bit integers' to and from binary32; the rest at SEW 16 (Zvfh) is illegal.
+The table's FP rows reuse the classes (element-wise, mask destination, widening, narrowing,
+reductions, slides); an FP scalar is an f-register source, so no move-in, and vfmv.f.s writes an
+f-register. `smolrv64_vfp` (it holds the F stage) has its own fp_fma and fp_divsqrt: a register's
+elements (four at most) go through fp_fma an element a cycle, collected by tag, or fp_divsqrt one at
+a time; the compares, min/max, sign injection, classification and the 7-bit estimates (the spec's
+tables, case ROMs) are its own logic. A widening operation widens its narrow operands exactly first,
+then works at 2 * SEW, and a reduction is element by element in order through VH2, both as Simmerv;
+round-to-odd is RTZ with the sticky into the LSB; F2I to a 16-bit integer saturates the 32-bit one.
+Only active elements raise flags, which land with the uop as a scalar FP op's do. vfmerge, vfmv.v.f,
+vfmv.s.f, vfmv.f.s and the vfslide1s are smolrv64_vu's (an f-register scalar not NaN-boxed to SEW is
+the canonical NaN).
+

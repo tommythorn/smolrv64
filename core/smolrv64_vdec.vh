@@ -325,11 +325,12 @@ function automatic [3:0] vop_cls(input [31:0] i);
    // 8 vrgatherei16, 9 vzext/vsext; 0 not one
    reg [5:0] f6;
    reg [2:0] f;
-   reg       m, iv, ix, ii, mv, mx, x1;
+   reg       m, iv, ix, ii, mv, mx, fv, ff, x1;
+   reg [4:0] v1;
    begin
-      f6 = i[31:26];  f = i[14:12];  m = i[25];  x1 = (i[6:0] == 7'b1010111);
+      f6 = i[31:26];  f = i[14:12];  m = i[25];  x1 = (i[6:0] == 7'b1010111);  v1 = i[19:15];
       iv = x1 & (f == 3'b000);  ix = x1 & (f == 3'b100);  ii = x1 & (f == 3'b011);
-      mv = x1 & (f == 3'b010);  mx = x1 & (f == 3'b110);
+      mv = x1 & (f == 3'b010);  mx = x1 & (f == 3'b110);  fv = x1 & (f == 3'b001);  ff = x1 & (f == 3'b101);
       vop_cls = 4'd0;
       if (iv | ix | ii) case (f6)
         6'b000000, 6'b001001, 6'b001010, 6'b001011, 6'b100000, 6'b100001, 6'b100101, 6'b101000,
@@ -375,6 +376,49 @@ function automatic [3:0] vop_cls(input [31:0] i);
                                                              vop_cls = 4'd4;
         default:                                             vop_cls = 4'd0;
       endcase
+      else if (fv | ff) case (f6)                            // floating point (OPFVV, OPFVF)
+        6'b000000, 6'b000010, 6'b000100, 6'b000110, 6'b001000, 6'b001001, 6'b001010, 6'b100000, 6'b100100,
+        6'b101000, 6'b101001, 6'b101010, 6'b101011, 6'b101100, 6'b101101, 6'b101110, 6'b101111:
+                                                             vop_cls = 4'd1;
+        6'b100001, 6'b100111:                                vop_cls = ff ? 4'd1 : 4'd0;           // vfrdiv, vfrsub
+        6'b010111:                                           vop_cls = ff ? 4'd1 : 4'd0;           // vfmerge, vfmv.v.f
+        6'b000001, 6'b000011, 6'b000101, 6'b000111, 6'b110001, 6'b110011:
+                                                             vop_cls = fv ? 4'd6 : 4'd0;           // the reductions
+        6'b001110, 6'b001111:                                vop_cls = ff ? 4'd7 : 4'd0;           // vfslide1up/down
+        6'b010000:                                           vop_cls = ((fv & (v1 == 5'd0)) | (ff & (i[24:20] == 5'd0))) ? 4'd3 : 4'd0;   // vfmv.f.s, vfmv.s.f
+        6'b010010:                                           vop_cls = ~fv ? 4'd0                  // VFUNARY0: the conversions
+                                                                     : ((v1 == 5'b00000) | (v1 == 5'b00001) | (v1 == 5'b00010) | (v1 == 5'b00011)
+                                                                        | (v1 == 5'b00110) | (v1 == 5'b00111)) ? 4'd1
+                                                                     : ((v1[4:3] == 2'b01) & (v1[2:0] != 3'b101)) ? 4'd4
+                                                                     : v1[4] ? 4'd5 : 4'd0;
+        6'b010011:                                           vop_cls = (fv & ((v1 == 5'b00000) | (v1 == 5'b00100) | (v1 == 5'b00101) | (v1 == 5'b10000))) ? 4'd1 : 4'd0;
+        6'b011000, 6'b011001, 6'b011011, 6'b011100:          vop_cls = 4'd2;
+        6'b011101, 6'b011111:                                vop_cls = ff ? 4'd2 : 4'd0;           // vmfgt, vmfge
+        6'b110000, 6'b110010, 6'b110100, 6'b110110, 6'b111000, 6'b111100, 6'b111101, 6'b111110, 6'b111111:
+                                                             vop_cls = 4'd4;
+        default:                                             vop_cls = 4'd0;
+      endcase
+   end
+endfunction
+// a floating-point one: OPFVV or OPFVF
+function automatic vop_f(input [31:0] i);
+   vop_f = (i[6:0] == 7'b1010111) & ((i[14:12] == 3'b001) | (i[14:12] == 3'b101));
+endfunction
+// ...that smolrv64_vfp computes (the moves, vfmerge and the slides are smolrv64_vu's)
+function automatic vop_fp(input [31:0] i);
+   vop_fp = vop_f(i) & (vop_cls(i) != 4'd0) & (i[31:26] != 6'b010000) & (i[31:26] != 6'b010111)
+          & (i[31:26] != 6'b001110) & (i[31:26] != 6'b001111);
+endfunction
+// a floating-point one's SEW is 32 or 64; at 16 only Zvfhmin's conversions (binary16 to and from
+// binary32) and the 16-bit integers' to and from binary32
+function automatic vop_fsew(input [31:0] i, input [1:0] sew);
+   reg [4:0] v1;
+   begin
+      v1 = i[19:15];
+      vop_fsew = (sew == 2'd2) | (sew == 2'd3)
+               | ((sew == 2'd1) & (i[31:26] == 6'b010010) & ((v1 == 5'b01010) | (v1 == 5'b01011) | (v1 == 5'b01100)
+                                                             | (v1 == 5'b10000) | (v1 == 5'b10001) | (v1 == 5'b10100)
+                                                             | (v1 == 5'b10110) | (v1 == 5'b10111)));
    end
 endfunction
 // a multiply or divide: smolrv64_vmd's, several cycles
@@ -406,36 +450,44 @@ function automatic [UX_W:0] vop_n(input [31:0] i, input [VST_W-1:0] s);
         default:          n = 0;
       endcase
       // a widening or narrowing one at SEW 64 is illegal (2 * SEW past ELEN)
-      if (((c == 4'd4) | (c == 4'd5) | ((c == 4'd6) & (i[14:12] == 3'b000))) & (s[9:8] == 2'd3)) n = 0;
+      if (((c == 4'd4) | (c == 4'd5) | ((c == 4'd6) & ((i[14:12] == 3'b000) | (i[31:28] == 4'b1100)))) & (s[9:8] == 2'd3)) n = 0;
+      if (vop_f(i) & ~vop_fsew(i, s[9:8])) n = 0;
       vop_n = (s[13] | (n == 0)) ? 0 : n + {{UX_W{1'b0}}, vop_x(i)};
    end
 endfunction
-function automatic [23:0] vop_at(input [31:0] i, input [VST_W-1:0] s, input [UX_W-1:0] ux);
+function automatic [24:0] vop_at(input [31:0] i, input [VST_W-1:0] s, input [UX_W-1:0] ux);
    reg [3:0] c;
    reg [UX_W-1:0] k;
    reg [2:0] r, q, ro, o1, o2, ll;
    reg       h, x, mi, r2, r3;
-   reg [1:0] rk, k1;
+   reg [1:0] rk;
+   reg [2:0] k1;
    begin
       c = vop_cls(i);  ll = {1'b0, vop_ll(s)};
       mi = vop_x(i) & (ux == {UX_W{1'b0}});
       k = ux - {{(UX_W-1){1'b0}}, vop_x(i)};
       h = 1'b0;  x = 1'b0;  q = 3'd0;  r = k[2:0];
-      rk = 2'd0;  ro = r;  k1 = (i[14:12] == 3'b000) | (i[14:12] == 3'b010) ? 2'd1 : vop_x(i) ? 2'd2 : 2'd0;
+      rk = 2'd0;  ro = r;
+      k1 = ((i[14:12] == 3'b000) | (i[14:12] == 3'b010) | (i[14:12] == 3'b001)) ? 3'd1 : vop_x(i) ? 3'd2
+         : (i[14:12] == 3'b101) ? 3'd4 : 3'd0;
       o1 = r;  r2 = 1'b1;  o2 = r;  r3 = ~i[25] | (c == 4'd1 & (i[31:26] == 6'b010000 | i[31:26] == 6'b010010 | i[31:26] == 6'b010111))
                                    | (c == 4'd2 & ~i[25]);
       case (c)
         4'd2: begin ro = 3'd0; end                                            // a mask: vd itself
         4'd3: begin ro = 3'd0;  o1 = 3'd0;  o2 = 3'd0;
-                    rk = (i[31:26] == 6'b010000) ? 2'd1 : 2'd0;                    // vcpop, vfirst: x rd
-                    k1 = (i[31:26] == 6'b010000 | i[31:26] == 6'b010100) ? 2'd0 : 2'd1; end
+                    rk = (i[31:26] != 6'b010000) ? 2'd0 : (i[14:12] == 3'b001) ? 2'd3   // vfmv.f.s: f rd
+                       : (i[14:12] == 3'b101) ? 2'd0 : 2'd1;                            // vfmv.s.f: vd; vcpop, vfirst: x rd
+                    k1 = (i[14:12] == 3'b101) ? 3'd4 : (i[31:26] == 6'b010000 | i[31:26] == 6'b010100) ? 3'd0 : 3'd1;
+                    r2 = (i[14:12] != 3'b101); end
         4'd4: begin o1 = r >> 1;                                               // a .w form's vs2 is wide
-                    o2 = ((i[31:28] == 4'b1101) & ((i[14:12] == 3'b010) | (i[14:12] == 3'b110))) ? r : r >> 1; end
-        4'd5: begin h = k[0];  r = k[3:1];  ro = k[3:1];  o1 = k[3:1];  o2 = k[2:0]; end      // vs2 + 2r + h
+                    o2 = ((i[31:28] == 4'b1101) & (i[14:12] != 3'b000) & (i[14:12] != 3'b100) & (i[14:12] != 3'b011)) ? r : r >> 1;
+                    if (i[31:26] == 6'b010010) k1 = 3'd0; end                         // vfwcvt: vs1 is the function
+        4'd5: begin h = k[0];  r = k[3:1];  ro = k[3:1];  o1 = k[3:1];  o2 = k[2:0];          // vs2 + 2r + h
+                    if (i[31:26] == 6'b010010) k1 = 3'd0; end                         // vfncvt: vs1 is the function
         4'd6: begin if (k == {1'b0, vop_l(s)} + {UX_W{1'b0}}) begin        // the last pass: VH2 into vd
-                       x = 1'b1;  ro = 3'd0;  k1 = 2'd3;  r2 = 1'b0;  r3 = 1'b0;  r = 3'd0;
+                       x = 1'b1;  ro = 3'd0;  k1 = 3'd3;  r2 = 1'b0;  r3 = 1'b0;  r = 3'd0;
                     end else begin
-                       rk = 2'd2;  k1 = (k == {UX_W{1'b0}}) ? 2'd1 : 2'd3;  o1 = 3'd0;
+                       rk = 2'd2;  k1 = (k == {UX_W{1'b0}}) ? 3'd1 : 3'd3;  o1 = 3'd0;
                     end end
         4'd7: begin r = k[2:0] >> ll;  q = k[2:0] & ((3'd1 << ll) - 3'd1);
                     if (ll == 3'd3) begin r = k[5:3];  q = k[2:0]; end
@@ -450,15 +502,15 @@ function automatic [23:0] vop_at(input [31:0] i, input [VST_W-1:0] s, input [UX_
                     ro = r;  o2 = q;
                     // the index register of element r * n: 2r + h at SEW 8, r at 16, r / 2 at 32, r / 4 at 64
                     o1 = (s[9:8] == 2'd0) ? {r[1:0], h} : (s[9:8] == 2'd1) ? r : (s[9:8] == 2'd2) ? r >> 1 : r >> 2; end
-        4'd9: begin o2 = r >> ((i[17:16] == 2'b01) ? 3 : (i[17:16] == 2'b10) ? 2 : 1);  k1 = 2'd0; end   // vf8 / vf4 / vf2
+        4'd9: begin o2 = r >> ((i[17:16] == 2'b01) ? 3 : (i[17:16] == 2'b10) ? 2 : 1);  k1 = 3'd0; end   // vf8 / vf4 / vf2
         default: begin
                     // element-wise; vmerge's vs2, vid's and viota's sources
                     if ((i[31:26] == 6'b010100) & (i[14:12] == 3'b010)) begin
-                       k1 = 2'd0;  o2 = 3'd0;  r2 = (i[19:15] == 5'b10000);       // viota reads vs2 (the mask), vid nothing
+                       k1 = 3'd0;  o2 = 3'd0;  r2 = (i[19:15] == 5'b10000);       // viota reads vs2 (the mask), vid nothing
                     end
-                    if (((i[31:26] == 6'b010010) & (i[14:12] == 3'b010))) k1 = 2'd0;   // Zvbb's unary: vs2 alone
+                    if ((i[31:27] == 5'b01001) & ((i[14:12] == 3'b010) | (i[14:12] == 3'b001))) k1 = 3'd0;   // unary: vs2 alone
                  end
       endcase
-      vop_at = {mi, rk, ro, k1, o1, r2, o2, r3, h, x, q, r};
+      vop_at = {mi, rk, ro, k1, o1, r2, o2, r3, h, x, q, r};   // 1 2 3 3 3 1 3 1 1 1 3 3
    end
 endfunction

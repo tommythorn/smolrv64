@@ -128,13 +128,15 @@ module smolrv64_dslot
    // (o_mi); a uop writes vd + its offset, the x-register rd or VH2 (a reduction's running value), reads
    // vs1 + its offset, VH0 or VH2, vs2 + its offset, and v0 (a mask, a carry, vmerge's select)
    wire            o_op = ~fault_op & (vop_n(s_exp, vst) != {(UX_W+1){1'b0}});
-   wire [23:0]     o_at = vop_at(s_exp, vst, ux);
-   wire            o_mi = o_op & o_at[23];
-   wire            o_u  = o_op & ~o_at[23];
-   wire [`AREG_W-1:0] o_rd  = (o_at[22:21] == 2'd1) ? {2'b00, s_exp[11:7]} : (o_at[22:21] == 2'd2) ? VH2
-                            : {2'b10, s_exp[11:7] + {2'b00, o_at[20:18]}};
-   wire [`AREG_W-1:0] o_rs1 = (o_at[17:16] == 2'd1) ? {2'b10, s_exp[19:15] + {2'b00, o_at[15:13]}}
-                            : (o_at[17:16] == 2'd2) ? VH0 : VH2;
+   wire [24:0]     o_at = vop_at(s_exp, vst, ux);
+   wire            o_mi = o_op & o_at[24];
+   wire            o_u  = o_op & ~o_at[24];
+   wire [1:0]      o_rk = o_at[23:22];
+   wire [2:0]      o_k1 = o_at[18:16];
+   wire [`AREG_W-1:0] o_rd  = (o_rk == 2'd1) ? {2'b00, s_exp[11:7]} : (o_rk == 2'd2) ? VH2 : (o_rk == 2'd3) ? {2'b01, s_exp[11:7]}
+                            : {2'b10, s_exp[11:7] + {2'b00, o_at[21:19]}};
+   wire [`AREG_W-1:0] o_rs1 = (o_k1 == 3'd1) ? {2'b10, s_exp[19:15] + {2'b00, o_at[15:13]}} : (o_k1 == 3'd2) ? VH0
+                            : (o_k1 == 3'd4) ? {2'b01, s_exp[19:15]} : VH2;
    wire [`AREG_W-1:0] o_rs2 = {2'b10, s_exp[24:20] + {2'b00, o_at[11:9]}};
    wire [VP_W-1:0] o_pos = vp(vst, o_at[7], o_at[6], {2'b00, o_at[5:3]}, o_at[2:0]);
    // a unit-stride load: uop ux is {kind, k, r} (vle_at): the base's move-in into VH1 (u_mi), the end
@@ -181,13 +183,13 @@ module smolrv64_dslot
    wire            m_rd_v = fault_op ? 1'b0 : v_vl ? 1'b0 : (v_rd | v_svl) ? (s_exp[11:7] != 5'd0)
                            : v_mi ? 1'b1 : v_mu ? (~v_xs | (s_exp[11:7] != 5'd0))
                            : (w_ld | w_st) ? ~(w_st & w_m) : (u_ld | u_st) ? ~u_s
-                           : o_op ? (o_mi | (o_at[22:21] != 2'd1) | (s_exp[11:7] != 5'd0)) : s_rd_v;
+                           : o_op ? (o_mi | (o_rk != 2'd1) | (s_exp[11:7] != 5'd0)) : s_rd_v;
    wire [`AREG_W-1:0] m_rs1 = fault_op ? {`AREG_W{1'b0}} : (v_vl | v_rd) ? (v_reg ? v_xrs1 : {`AREG_W{1'b0}}) : (v_svl | v_mi | w_m) ? v_xrs1
                             : v_mu ? (v_vv ? v_vs1 : vmv_x(s_exp) ? VH0 : {`AREG_W{1'b0}})
                             : (w_ld & w_u) ? VH0 : w_st ? {`AREG_W{1'b0}} : (u_mi | u_m | u_s) ? v_xrs1 : u_en ? VH1
-                            : u_u ? VH0 : u_x ? u_va : o_mi ? v_xrs1 : o_u ? ((o_at[17:16] != 2'd0) ? o_rs1 : {`AREG_W{1'b0}}) : s_rs1;
+                            : u_u ? VH0 : u_x ? u_va : o_mi ? v_xrs1 : o_u ? ((o_k1 != 3'd0) ? o_rs1 : {`AREG_W{1'b0}}) : s_rs1;
    wire            m_rs1_v = fault_op ? 1'b0 : (v_vl | v_rd) ? v_reg : (v_svl | v_mi | w_m) ? 1'b1 : v_mu ? (v_vv | vmv_x(s_exp))
-                            : (w_ld | w_st) ? w_ld : (u_ld | u_st) ? 1'b1 : o_mi ? 1'b1 : o_u ? (o_at[17:16] != 2'd0) : s_rs1_v;
+                            : (w_ld | w_st) ? w_ld : (u_ld | u_st) ? 1'b1 : o_mi ? 1'b1 : o_u ? (o_k1 != 3'd0) : s_rs1_v;
    wire [`AREG_W-1:0] m_rs2 = (fault_op | v_set | v_mi | w_ld | u_mi | u_en) ? {`AREG_W{1'b0}} : v_svl ? {2'b00, s_exp[24:20]}
                             : v_mu ? ((v_vr | v_xs) ? v_vs2 : {`AREG_W{1'b0}}) : w_st ? (w_m ? VH0 : w_vr)
                             : (u_m | u_s) ? XH0 : u_u ? VH1 : u_x ? u_vb : o_op ? ((o_u & o_at[12]) ? o_rs2 : {`AREG_W{1'b0}}) : s_rs2;
@@ -233,7 +235,7 @@ module smolrv64_dslot
    wire            m_cbo_zero = s_cbo_zero;
    wire            m_cbo_keep = s_cbo_keep;
    wire            m_illegal = q_v ? q_illegal : fault_op ? 1'b0 : (v_set | v_svl | w_ld | w_st) ? vs_off : v_mv ? (vs_off | vst[13])
-                             : (u_ld | u_st) ? (vs_off | (vus_regs(s_exp, vst) == 4'd0)) : o_op ? vs_off
+                             : (u_ld | u_st) ? (vs_off | (vus_regs(s_exp, vst) == 4'd0)) : o_op ? (vs_off | (vop_f(s_exp) & fs_off))
                              : s_illegal | (m_is_fp & fs_off);
    wire            m_mis_taken = q_v ? q_mis_taken : (s_taken_pc != pnpc);
    wire            m_mis_nt = q_v ? q_mis_nt : (s_ft_pc != pnpc);
