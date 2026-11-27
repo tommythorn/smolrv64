@@ -16,7 +16,7 @@ the 2026-09 release; their history is in git, and the dated records in `docs/his
 
 | | |
 |---|---|
-| ISA | RV64IMAFDC (`misa` = A, C, D, F, I, M, S, U; MXL=2) |
+| ISA | RV64IMAFDCV (`misa` = A, C, D, F, I, M, S, U, V; MXL=2), VLEN 128, with Zvbb, Zvfhmin and Zvkt (§7.v): RVA23U64's userland runs (Ubuntu 26.10) |
 | Privilege | M / S / U |
 | Translation | Sv39 (`satp.MODE`=8) or Bare; Ssvnapot level-0 NAPOT leaves |
 | Also implemented | Zicsr, Zifencei, Zicntr, Zihpm (29 counters: 13 general, 16 top-down), Sscofpmf, Sstc, Smstateen, Ssvnapot; Zcb and Zcmop (`src/rvc_expand.v`: each expands to its 32-bit equivalent, a c.mop.N to a nop), Zimop (mop.r.N / mop.rr.N write 0 and issue as ALU ops, not system ops: `src/smolrv64_sysop.vh`), Zawrs (wrs.nto / wrs.sto retire at once, as the extension allows), Zihintntl and Zihintpause (hints in encodings that already execute as no-ops), Zfa and Zfhmin (§7.1), Ssnpm and Supm (`senvcfg.PMM` = PMLEN 7, §8.1) |
@@ -1178,10 +1178,10 @@ arm last keep it sound while redirects fire at the ROB head. Invariants: no thir
 flight, none handed to a full queue, at most two lanes hand one over in a cycle, an issue never
 starts a busy divider; the writeback's clear precedes the issue's set in the stage register.
 
-### 7.v Vector state (not advertised)
+### 7.v Vector state
 
-The V extension is being built in increments (`docs/PLAN-2026-11-25-vector.md` §5, §7); misa and
-the device trees do not name V until it is whole. **mstatus.VS** is writable (and sstatus's view,
+The V extension (`docs/PLAN-2026-11-25-vector.md`), with Zvbb, Zvfhmin and Zvkt, named in misa and in
+the device trees' `riscv,isa` and `riscv,isa-extensions` (§13 of the plan). **mstatus.VS** is writable (and sstatus's view,
 and SD) and resets Off. The vector CSRs are `csr_file`'s: `vstart` (7 bits: VLEN 128 holds at
 most 128 elements, e8 at LMUL 8), `vxsat`, `vxrm` and `vcsr` (their two fields as one), and the
 read-only `vl`, `vtype` (from the committed state: vl 0 and vill until `vset*` decodes) and

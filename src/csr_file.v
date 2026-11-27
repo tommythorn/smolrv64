@@ -155,11 +155,11 @@ module csr_file
                      // delivery here just substitutes the interrupt cause/epc semantics.
                      OP_IRQ=12'h7F0;
 
-   // RV64 misa = MXL(2)<<62 | I C M A S U
+   // RV64 misa = MXL(2)<<62 | I C M A F D S U V
    localparam [63:0] MISA_VAL = (64'd2<<62) | (64'd1<<0)  /*A*/ | (64'd1<<2)  /*C*/
                               | (64'd1<<8) /*I*/ | (64'd1<<12) /*M*/
                               | (64'd1<<3) /*D*/  | (64'd1<<5)  /*F*/
-                              | (64'd1<<18) /*S*/ | (64'd1<<20) /*U*/;
+                              | (64'd1<<18) /*S*/ | (64'd1<<20) /*U*/ | (64'd1<<21) /*V*/;
 
    // mstatus writable bits (M-mode write); SXL/UXL (35:32) are hardwired to 2.
    localparam [63:0] MSTATUS_WMASK = 64'h0000_0000_007E_7FAA;

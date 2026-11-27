@@ -520,3 +520,25 @@ is past vl. vlm.v and vsm.v are unit-stride accesses of ceil(vl / 8) bytes. The 
 check leaves a byte a later store of the same instruction rewrites to that store. Simmerv's vector
 tests: every memory one matches (134).
 
+## 12. The units at the board's size and clock
+
+The first full build of increments 3-5 needed 299 K LUTs of the device's 217 K, and the F stage's
+vector logic missed 6 ns by 9.5 ns: `smolrv64_vu` did a whole register a cycle, 16 element
+datapaths of 64 bits at a run-time SEW, with every element's get and put a 128-bit barrel shift.
+The units now walk elements. `smolrv64_vu` takes a register an element a cycle through one element
+datapath, an operand stage and a step a cycle behind it, the reduction value and the viota and
+vcompress counts registers between steps, and its 128-bit mask operations in log-depth forms (x & -x,
+a popcount tree). `smolrv64_vmd` keeps a multiply's products in DSPs with its result per SEW at that
+SEW's width, and divides an element at a time. `smolrv64_vfp` registers an element's operands, its
+requests to fp_fma and fp_divsqrt and their results. An element's get and put are selects
+(`smolrv64_velem.vh`). The three hold F through one gate. Out of context at 6.0 ns: `smolrv64_vu`
+17.7 K LUTs (+0.153 ns), `smolrv64_vmd` 7.7 K (+1.434), `smolrv64_vfp` 12.7 K (+0.166). A uop of n
+elements holds F n + 2 cycles; the throughput is the first thing to buy back with a measured case.
+
+## 13. Increment 6: V is advertised
+
+misa.V, and `v`, `zvbb`, `zvfhmin`, `zvkt` in `riscv,isa` and `riscv,isa-extensions` of the NFS
+device-tree template and the lockstep's tiny128 trees, so Linux turns vector state on.
+`ubuntu2610-nfs.dtb` (`make dtbs`) boots Ubuntu 26.10, built for RVA23U64, from
+`/srv/ubuntu2610-root-<board>`; `/home/tommy/ubuntu2610/` builds and installs that root.
+
