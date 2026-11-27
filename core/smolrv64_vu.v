@@ -277,12 +277,16 @@ module smolrv64_vu
    wire [7:0]   n_0   = pop128(c_cmpr ? (va & blw_q & ~(~128'd0 << vl)) : (am & vb & blw_b));
    wire [127:0] r_in  = first ? vd : r_q;
    wire [63:0]  a_in  = first ? a_0 : a_q;
-   wire [7:0]   n_in  = first ? n_0 : n_q;
+   reg  [7:0]   n0_q;                                              // ...registered by the operand stage
+   wire [7:0]   n_in  = first ? n0_q : n_q;
    wire         s_in  = ~first & s_q;
    // vmsbf, vmsif, vmsof: the first active set bit (x & -x) and the bits below it
-   wire [127:0] mb    = vb & am;
-   wire [127:0] mf    = mb & (~mb + 128'd1);
-   wire [127:0] mbl   = (mb == 128'd0) ? ~128'd0 : mf - 128'd1;
+   // (mb | -mb is every bit from the first up: its complement the bits below it, all of them when
+   // there is none); mb is the operand stage's register
+   reg  [127:0] mb;
+   wire [127:0] mng   = ~mb + 128'd1;
+   wire [127:0] mf    = mb & mng;
+   wire [127:0] mbl   = ~(mb | mng);
    reg  [6:0]   mfi;                                               // vfirst: the first one's index
    integer      k;
    always @* begin
@@ -351,7 +355,7 @@ module smolrv64_vu
          ob = um | vm[oei[6:0]];                                                  // vmerge's select, vadc's carry
       end
    end
-   reg [63:0]  x_q, y_q;
+   reg [63:0]  x_q, y_q, sp_q;                                    // sp_q: a strided access's stride * element
    reg [7:0]   ei_q;
    reg [4:0]   ix_q;
    reg         act_q, body_q, b_q;
@@ -377,7 +381,7 @@ module smolrv64_vu
            2'd0: begin
               case (insn[27:26])
                 2'b00:   z = (({57'd0, e_e} * {60'd0, e_nf}) + {61'd0, e_f}) << e_w;        // unit-stride segments
-                2'b10:   z = (s2 * {57'd0, e_e}) + ({61'd0, e_f} << e_w);                    // strided
+                2'b10:   z = sp_q + ({61'd0, e_f} << e_w);                                   // strided
                 default: z = eg(vb, vus_eew(insn), e_e[4:0] & ((5'd16 >> vus_eew(insn)) - 5'd1))   // indexed
                            + ({61'd0, e_f} << e_w);
               endcase
@@ -509,23 +513,26 @@ module smolrv64_vu
       end
    end
 
+   // the walk's control: clear first (a kill or a redirect drops the uop) ...
    always @(posedge clk) begin
       if (clear) begin busy <= 1'b0;  done <= 1'b0;  ev <= 1'b0;  j <= 5'd0; end
       else if (run & ~done) begin
          busy <= 1'b1;
-         // the operand stage
-         if (j < nst) begin
-            ev <= 1'b1;  jq <= j;  j <= j + 5'd1;
-            x_q <= ox;  y_q <= oy;  ei_q <= oei;  ix_q <= oix;  act_q <= oact;  body_q <= obody;  b_q <= ob;
-         end else ev <= 1'b0;
-         // the step
-         if (ev) begin
-            r_q <= r_n;  a_q <= a_n;  n_q <= n_n;  s_q <= s_n;
-            if (last) begin
-               busy <= 1'b0;  done <= 1'b1;  ev <= 1'b0;  j <= 5'd0;
-               res <= r_n;  xr <= xr_n;  xsel <= xs_n;  sat <= s_n;
-            end
-         end
+         if (j < nst) begin ev <= 1'b1;  j <= j + 5'd1; end
+         else ev <= 1'b0;
+         if (ev & last) begin busy <= 1'b0;  done <= 1'b1;  ev <= 1'b0;  j <= 5'd0; end
+      end
+   end
+   // ... and its data, whatever the control does (a kill gates no enable here)
+   always @(posedge clk) if (run & ~done) begin
+      if (j < nst) begin
+         jq <= j;
+         x_q <= ox;  y_q <= oy;  ei_q <= oei;  ix_q <= oix;  act_q <= oact;  body_q <= obody;  b_q <= ob;
+         mb <= vb & am;  n0_q <= n_0;  sp_q <= s2 * {57'd0, e_e};
+      end
+      if (ev) begin
+         r_q <= r_n;  a_q <= a_n;  n_q <= n_n;  s_q <= s_n;
+         if (last) begin res <= r_n;  xr <= xr_n;  xsel <= xs_n;  sat <= s_n; end
       end
    end
    always @(posedge clk) if (start & (busy | done))

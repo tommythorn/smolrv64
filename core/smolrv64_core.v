@@ -3251,7 +3251,8 @@ module smolrv64_core
    // THE MULTI-CYCLE VECTOR UNITS hold the F stage until done: a vector multiply or divide
    // (smolrv64_vmd), a floating-point uop (smolrv64_vfp), any other vector operation or an element-wise
    // access's uop (smolrv64_vu). One gate: started in the uop's first cycle in F (mc_run: started),
-   // dropped with the uop (taken, killed, or a redirect).
+   // dropped with the uop (taken, killed, or a redirect). A unit's start is that first cycle alone,
+   // which loads its operands whatever a kill says; the kill reaches only its control (clear).
    wire        f_md       = f_valid & (f_insn[6:0] == 7'b1010111) & vop_md(f_insn);
    wire        f_vf       = f_valid & vop_fp(f_insn);
    wire        f_vu;
@@ -3329,13 +3330,13 @@ module smolrv64_core
    wire [63:0]  vu_xr;
    wire         vu_xsel, vu_sat;
    smolrv64_vu u_vu
-     (.clk(clk), .start(mc_start & f_vu), .clear(mc_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb),
+     (.clk(clk), .start(f_vu & ~mc_run), .clear(mc_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb),
       .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .s2(f_rs2_val), .vl(f_vl), .vstart_csr(csr_vstart), .vxrm(csr_vxrm),
       .done(vu_done), .res(vu_res), .xr(vu_xr), .xsel(vu_xsel), .sat(vu_sat));
    wire [127:0] vmd_res;
    wire         vmd_sat;
    smolrv64_vmd u_vmd
-     (.clk(clk), .start(mc_start & f_md), .clear(mc_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb),
+     (.clk(clk), .start(f_md & ~mc_run), .clear(mc_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb),
       .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .vl(f_vl), .vstart_csr(csr_vstart), .vxrm(csr_vxrm),
       .done(vmd_done), .res(vmd_res), .sat(vmd_sat));
    wire [127:0] vfp_res;
@@ -3343,7 +3344,7 @@ module smolrv64_core
    wire         vfp_xsel;
    wire [4:0]   vfp_fl;
    smolrv64_vfp u_vfp
-     (.clk(clk), .reset(reset), .start(mc_start & f_vf), .clear(mc_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va),
+     (.clk(clk), .reset(reset), .start(f_vf & ~mc_run), .clear(mc_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va),
       .vb(f_vb), .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .vl(f_vl), .vstart_csr(csr_vstart), .frm(csr_frm),
       .done(vfp_done), .res(vfp_res), .xr(vfp_xr), .xsel(vfp_xsel), .flags(vfp_fl));
    // A UNIT-STRIDE ACCESS's bytes, counted from b - o (b the base, o = b mod 8, VH1's low bits): the

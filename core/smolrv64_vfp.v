@@ -410,61 +410,80 @@ module smolrv64_vfp
    reg  [3:0]  fop_q;
    reg         iu_q, rod_q;
    reg  [68:0] n16r;
-   reg  [63:0] rr;
-   reg  [4:0]  rf, fl_n;
+   reg  [63:0] fma_rr;
+   reg  [4:0]  fma_rf, fl_n;
    integer     k;
+   // the control: clear first (a kill or a redirect drops the uop)
    always @(posedge clk) begin
       if (clear | reset) begin busy <= 1'b0;  done <= 1'b0; end
       else if (start) begin
          busy <= 1'b1;  done <= 1'b0;  ie <= 3'd0;  rdy <= 4'd0;  fl <= 5'd0;  fin <= 1'b0;  dvw <= 1'b0;  ev <= 1'b0;
-         i_q <= insn;  p_q <= pos;  va_q <= va;  vb_q <= vb;  vm_q <= vm;  vd_q <= vd;  s1_q <= s1;  vl_q <= vl;
-         vs_q <= pos[15] ? 8'd0 : {1'b0, vstart_csr};  rm_q <= frm;
          accv <= 1'b1;
-         // a reduction's running value: vs1's element 0 at register 0, else VH2's (s1)
-         acc  <= (pos[2:0] == 3'd0) ? eg(va, ((insn[31:28] == 4'b1100) ? pos[14:13] + 2'd1 : pos[14:13]), 5'd0) : s1;
          if (pos[8]) fin <= 1'b1;                            // a reduction's last pass: no element
       end else if (busy & ~fin) begin
          fl_n = fl;
          // issue element iq: through a unit, here, or skipped (inactive or past the register)
          if (ev) begin
-            if (~act_q) begin rdy[iq[1:0]] <= 1'b1;  rv[iq[1:0]] <= 64'd0; end
-            else if (sc) begin
-               rdy[iq[1:0]] <= 1'b1;  rv[iq[1:0]] <= cr;  fl_n = fl_n | cf | wfl;
-               if (c_red) acc <= cr;
-            end else if (fma_iv) begin
-               fl_n = fl_n | wfl;  fop_q <= fop;  iu_q <= fiu;  rod_q <= frod;
+            if (~act_q) rdy[iq[1:0]] <= 1'b1;
+            else if (sc) begin rdy[iq[1:0]] <= 1'b1;  fl_n = fl_n | cf | wfl; end
+            else if (fma_iv) begin
+               fl_n = fl_n | wfl;
                if (c_red) accv <= 1'b0;
             end else if (ds_iv) dvw <= 1'b1;
          end
          // the operand stage refills it
-         if ((ie < ne) & (~ev | i_go)) begin
-            ev <= 1'b1;  iq <= ie;  act_q <= act;  ea_q <= xa;  eb_q <= xb;  ed_q <= xd;  wfl_q <= xfl;  ie <= ie + 3'd1;
-         end else if (i_go) ev <= 1'b0;
+         if ((ie < ne) & (~ev | i_go)) begin ev <= 1'b1;  ie <= ie + 3'd1; end
+         else if (i_go) ev <= 1'b0;
          // results come back
          if (fma_ov) begin
-            rr = fma_r;  rf = fma_f;
-            if (rod_q & rf[0]) rr = rr | 64'd1;                 // round to odd: the sticky into the LSB
-            if (n16) begin n16r = narrow16(rr, rf, iu_q);  rr = n16r[63:0];  rf = n16r[68:64]; end
-            rdy[fma_t[1:0]] <= 1'b1;  rv[fma_t[1:0]] <= rr;  fl_n = fl_n | rf;
-            if (c_red) begin acc <= rr;  accv <= 1'b1; end
+            fl_n = fl_n | fma_rf;  rdy[fma_t[1:0]] <= 1'b1;
+            if (c_red) accv <= 1'b1;
          end
-         if (ds_ov) begin rdy[ds_t[1:0]] <= 1'b1;  rv[ds_t[1:0]] <= ds_r;  fl_n = fl_n | ds_f;  dvw <= 1'b0; end
+         if (ds_ov) begin rdy[ds_t[1:0]] <= 1'b1;  fl_n = fl_n | ds_f;  dvw <= 1'b0; end
          fl <= fl_n;
          if ((ie >= ne) & ~ev & (&(rdy | ~((4'd1 << ne) - 4'd1))) & ~fma_ov & ~ds_ov) fin <= 1'b1;
       end else if (busy & fin) begin
          busy <= 1'b0;  done <= 1'b1;
       end
    end
+   // an fp_fma result: round to odd's sticky into the LSB, an F2I to 16 bits saturated
+   always @* begin
+      fma_rr = fma_r;  fma_rf = fma_f;  n16r = 69'd0;
+      if (rod_q & fma_rf[0]) fma_rr = fma_rr | 64'd1;
+      if (n16) begin n16r = narrow16(fma_rr, fma_rf, iu_q);  fma_rr = n16r[63:0];  fma_rf = n16r[68:64]; end
+   end
+   // the data, whatever the control does (a kill gates no enable here)
+   always @(posedge clk) begin
+      if (start) begin
+         i_q <= insn;  p_q <= pos;  va_q <= va;  vb_q <= vb;  vm_q <= vm;  vd_q <= vd;  s1_q <= s1;  vl_q <= vl;
+         vs_q <= pos[15] ? 8'd0 : {1'b0, vstart_csr};  rm_q <= frm;
+         // a reduction's running value: vs1's element 0 at register 0, else VH2's (s1)
+         acc  <= (pos[2:0] == 3'd0) ? eg(va, ((insn[31:28] == 4'b1100) ? pos[14:13] + 2'd1 : pos[14:13]), 5'd0) : s1;
+      end else if (busy & ~fin) begin
+         if (ev) begin
+            if (~act_q) rv[iq[1:0]] <= 64'd0;
+            else if (sc) begin rv[iq[1:0]] <= cr;  if (c_red) acc <= cr; end
+            else if (fma_iv) begin fop_q <= fop;  iu_q <= fiu;  rod_q <= frod; end
+         end
+         if ((ie < ne) & (~ev | i_go)) begin
+            iq <= ie;  act_q <= act;  ea_q <= xa;  eb_q <= xb;  ed_q <= xd;  wfl_q <= xfl;
+         end
+         if (fma_ov) begin rv[fma_t[1:0]] <= fma_rr;  if (c_red) acc <= fma_rr; end
+         if (ds_ov) rv[ds_t[1:0]] <= ds_r;
+      end
+   end
 
-   // ---- the result ----
+   // ---- the result, registered as the uop finishes ----
    reg [127:0] r_e;
+   reg [63:0]  xr_n;
+   reg         xs_n;
    reg [7:0]   g;
    always @* begin
-      r_e = vd_q;  g = 8'd0;  xr = 64'd0;  xsel = 1'b0;
+      r_e = vd_q;  g = 8'd0;  xr_n = 64'd0;  xs_n = 1'b0;
       if (c_red & px) begin
          if ((vl_q != 8'd0) & (vs_q == 8'd0)) r_e = ep(vd_q, c_wred ? sew + 2'd1 : sew, 5'd0, s1_q);
       end else if (c_red) begin
-         xr = (c_wred ? sew + 2'd1 : sew) == 2'd2 ? {32'hffff_ffff, acc[31:0]} : acc;  xsel = 1'b1;
+         xr_n = (c_wred ? sew + 2'd1 : sew) == 2'd2 ? {32'hffff_ffff, acc[31:0]} : acc;  xs_n = 1'b1;
       end else
          for (k = 0; k < 4; k = k + 1) if (k < ne) begin
             g = gidx(k[2:0]);
@@ -473,8 +492,8 @@ module smolrv64_vfp
                else r_e = ep(r_e, wdst, c_nar ? ({2'd0, ph, 2'd0} >> (sew - 2'd1)) + k[4:0] : k[4:0], rv[k]);
             end
          end
-      res = r_e;  flags = fl;
    end
+   always @(posedge clk) if (busy & fin) begin res <= r_e;  xr <= xr_n;  xsel <= xs_n;  flags <= fl; end
 endmodule
 
 `default_nettype wire

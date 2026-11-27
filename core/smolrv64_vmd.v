@@ -104,16 +104,19 @@ module smolrv64_vmd
    reg  [6:0]  dc;                                           // ...and its cycle: 0 load, 1 .. SEW bits, then place
    wire [6:0]  dw  = 7'd8 << sew;
    wire        fin = dv ? ({3'd0, de} == nel) : (cyc == PIPE[6:0] + 7'd2);   // a divide: its last element placed
+   // the control: clear first (a kill or a redirect drops the uop) ...
    always @(posedge clk) begin
       if (clear) begin busy <= 1'b0;  done <= 1'b0; end
-      else if (start) begin
-         busy <= 1'b1;  done <= 1'b0;  cyc <= 7'd0;
+      else if (start) begin busy <= 1'b1;  done <= 1'b0; end
+      else if (busy & fin) begin busy <= 1'b0;  done <= 1'b1; end
+   end
+   // ... and the data, whatever the control does (a kill gates no enable here)
+   always @(posedge clk) begin
+      cyc <= start ? 7'd0 : cyc + 7'd1;
+      if (start) begin
          i_q <= insn;  p_q <= pos;  vd_q <= vd;  vm_q <= vm;  vl_q <= vl;
          vs_q <= pos[15] ? 8'd0 : {1'b0, vstart_csr};  rm_q <= vxrm;
          m1 <= sgi[0] ? vd : xs;  m2 <= ys;  a1 <= sgi[0] ? vb : vd;  dvb <= vb;  dva <= ys;
-      end else if (busy) begin
-         cyc <= cyc + 7'd1;
-         if (fin) begin busy <= 1'b0;  done <= 1'b1; end
       end
    end
 
