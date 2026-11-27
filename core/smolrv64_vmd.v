@@ -8,9 +8,11 @@
 // its SEW's multiplier (the operands sign- or zero-extended as the instruction asks; 2 * SEW bits
 // kept), registered PIPE times (the DSP cascades' registers), then the element's result (the low
 // half, the high half, the accumulation, vsmul's rounding and saturation) merged into vd (inactive,
-// tail and prestart elements keep vd's). A divide is a restoring division of the magnitudes at SEW,
-// a quotient bit a cycle for every element at once. start loads a uop (its first cycle in F); done
-// holds its result until clear (the F stage takes it, or drops it: a kill or a redirect).
+// tail and prestart elements keep vd's), at the constant width of each SEW's copy of that logic,
+// the uop's SEW picking one. A divide is one restoring division of the magnitudes at SEW, an element
+// at a time: a cycle to load it, a quotient bit a cycle, a cycle to place its result. start loads a
+// uop (its first cycle in F); done holds its result until clear (the F stage takes it, or drops it:
+// a kill or a redirect).
 module smolrv64_vmd
   (input  wire         clk,
    input  wire         start,
@@ -26,26 +28,9 @@ module smolrv64_vmd
    output reg  [127:0] res,
    output reg          sat);
 `include "smolrv64_vdec.vh"
+`include "smolrv64_velem.vh"
    localparam integer PIPE = 3;
 
-   function automatic [63:0] sx(input [63:0] v, input [1:0] w);
-      sx = (w == 2'd0) ? {{56{v[7]}}, v[7:0]} : (w == 2'd1) ? {{48{v[15]}}, v[15:0]}
-         : (w == 2'd2) ? {{32{v[31]}}, v[31:0]} : v;
-   endfunction
-   function automatic [63:0] zx(input [63:0] v, input [1:0] w);
-      zx = (w == 2'd0) ? {56'd0, v[7:0]} : (w == 2'd1) ? {48'd0, v[15:0]} : (w == 2'd2) ? {32'd0, v[31:0]} : v;
-   endfunction
-   function automatic [63:0] eg(input [127:0] v, input [1:0] w, input [4:0] i);
-      reg [127:0] t;
-      begin t = v >> ({i, 3'b000} << w);  eg = zx(t[63:0], w); end
-   endfunction
-   function automatic [127:0] ep(input [127:0] v, input [1:0] w, input [4:0] i, input [63:0] x);
-      reg [127:0] m;
-      begin
-         m  = {64'd0, zx(~64'd0, w)} << ({i, 3'b000} << w);
-         ep = (v & ~m) | (({64'd0, x} << ({i, 3'b000} << w)) & m);
-      end
-   endfunction
    function automatic rinc(input [127:0] v, input [6:0] d, input [1:0] rm);
       reg lsb, half, rest;
       begin
@@ -90,18 +75,16 @@ module smolrv64_vmd
    wire [5:0]  sgi = sgn(insn[31:26], oii);
    wire        wdi = ~oii & (insn[31:29] == 3'b111);         // widening
    wire [1:0]  swi = pos[14:13];
-   reg  [127:0] xs, ys;
+   // the scalar in every lane
+   wire [127:0] srep = (swi == 2'd0) ? {16{s1[7:0]}} : (swi == 2'd1) ? {8{s1[15:0]}} : (swi == 2'd2) ? {4{s1[31:0]}} : {2{s1}};
+   wire [127:0] xs = wdi ? (vb >> {pos[0], 6'd0}) : vb;     // a widening uop's half: narrow lanes 0 ..
+   wire [127:0] ys = sxi ? srep : wdi ? (va >> {pos[0], 6'd0}) : va;
    integer     j;
-   always @* begin
-      xs = wdi ? (vb >> {pos[0], 6'd0}) : vb;                // a widening uop's half: narrow lanes 0 ..
-      ys = wdi ? (va >> {pos[0], 6'd0}) : va;
-      if (sxi) for (j = 0; j < 16; j = j + 1) ys = ep(ys, swi, j[4:0], s1);   // the scalar in every lane
-   end
 
    // ---- the held uop ----
    reg [31:0]  i_q;
    reg [15:0]  p_q;
-   reg [127:0] vd_q, vm_q, m1, m2, a1;
+   reg [127:0] vd_q, vm_q, m1, m2, a1, dvb, dva;
    reg [7:0]   vl_q, vs_q;
    reg [1:0]   rm_q;
    reg         busy;
@@ -116,17 +99,21 @@ module smolrv64_vmd
    wire [5:0]  sg  = sgn(f6, opi);
    wire [1:0]  sew = p_q[14:13];
    wire [2:0]  pr  = p_q[2:0];
-   wire [6:0]  last = dv ? ((7'd8 << sew) + 7'd1) : (PIPE[6:0] + 7'd2);
+   wire [7:0]  nel = 8'd16 >> sew;
+   reg  [4:0]  de;                                           // a divide's element
+   reg  [6:0]  dc;                                           // ...and its cycle: 0 load, 1 .. SEW bits, then place
+   wire [6:0]  dw  = 7'd8 << sew;
+   wire        fin = dv ? ({3'd0, de} == nel) : (cyc == PIPE[6:0] + 7'd2);   // a divide: its last element placed
    always @(posedge clk) begin
       if (clear) begin busy <= 1'b0;  done <= 1'b0; end
       else if (start) begin
          busy <= 1'b1;  done <= 1'b0;  cyc <= 7'd0;
          i_q <= insn;  p_q <= pos;  vd_q <= vd;  vm_q <= vm;  vl_q <= vl;
          vs_q <= pos[15] ? 8'd0 : {1'b0, vstart_csr};  rm_q <= vxrm;
-         m1 <= sgi[0] ? vd : xs;  m2 <= ys;  a1 <= sgi[0] ? vb : vd;
+         m1 <= sgi[0] ? vd : xs;  m2 <= ys;  a1 <= sgi[0] ? vb : vd;  dvb <= vb;  dva <= ys;
       end else if (busy) begin
          cyc <= cyc + 7'd1;
-         if (cyc == last) begin busy <= 1'b0;  done <= 1'b1; end
+         if (fin) begin busy <= 1'b0;  done <= 1'b1; end
       end
    end
 
@@ -153,84 +140,92 @@ module smolrv64_vmd
       end
    end
 
-   // ---- the division: the magnitudes, a quotient bit a cycle at SEW ----
-   reg [63:0] dq [0:15], dr [0:15], dd [0:15];               // the quotient (the dividend shifting out), remainder, divisor
-   reg [15:0] nq, nr;                                        // the quotient's and the remainder's signs to restore
-   reg [63:0] x, y, xa, ya;
-   reg [64:0] t;
-   integer    e;
+   // ---- the division: the magnitudes of element de, a quotient bit a cycle at SEW ----
+   reg [63:0]  dq, dr, dd;                                   // the quotient (the dividend shifting out), remainder, divisor
+   reg         nq, nr;                                       // the quotient's and the remainder's signs to restore
+   reg [127:0] dres;                                         // the elements placed so far
+   reg [63:0]  x, y, xa, ya, qq, rr;
+   reg [64:0]  t;
+   reg [7:0]   dei;
    always @(posedge clk) begin
-      if (start) begin
-         for (e = 0; e < 16; e = e + 1) begin
-            x  = eg(vb, swi, e[4:0]);
-            y  = sxi ? zx(s1, swi) : eg(va, swi, e[4:0]);
-            xa = sx(x, swi);  ya = sx(y, swi);
-            if (insn[26]) begin                               // vdiv, vrem: signed
-               nq[e] <= xa[63] ^ ya[63];  nr[e] <= xa[63];
-               if (xa[63]) x = zx(-x, swi);
-               if (ya[63]) y = zx(-y, swi);
-            end else begin nq[e] <= 1'b0;  nr[e] <= 1'b0; end
-            dq[e] <= x << (7'd64 - (7'd8 << swi));            // top-aligned: its bits shift out
-            dd[e] <= y;  dr[e] <= 64'd0;
-         end
-      end else if (busy & dv & (cyc < (7'd8 << sew))) begin
-         for (e = 0; e < 16; e = e + 1) begin
-            t = {dr[e], dq[e][63]} - {1'b0, dd[e]};
-            if (~t[64]) begin dr[e] <= t[63:0];  dq[e] <= {dq[e][62:0], 1'b1}; end
-            else begin dr[e] <= {dr[e][62:0], dq[e][63]};  dq[e] <= {dq[e][62:0], 1'b0}; end
+      if (start) begin de <= 5'd0;  dc <= 7'd0;  dres <= vd; end
+      else if (busy & dv) begin
+         if (dc == 7'd0) begin
+            x  = eg(dvb, sew, de);
+            y  = eg(dva, sew, de);
+            xa = sx(x, sew);  ya = sx(y, sew);
+            nq <= f6[0] & (xa[63] ^ ya[63]);  nr <= f6[0] & xa[63];          // vdiv, vrem: signed
+            if (f6[0] & xa[63]) x = zx(-x, sew);
+            if (f6[0] & ya[63]) y = zx(-y, sew);
+            dq <= x << (7'd64 - dw);                         // top-aligned: its bits shift out
+            dd <= y;  dr <= 64'd0;  dc <= 7'd1;
+         end else if (dc <= dw) begin
+            t = {dr, dq[63]} - {1'b0, dd};
+            if (~t[64]) begin dr <= t[63:0];  dq <= {dq[62:0], 1'b1}; end
+            else begin dr <= {dr[62:0], dq[63]};  dq <= {dq[62:0], 1'b0}; end
+            dc <= dc + 7'd1;
+         end else begin
+            dei = ({5'd0, pr} << (3'd4 - {1'b0, sew})) + {3'd0, de};
+            qq  = nq ? -dq : dq;
+            rr  = nr ? -dr : dr;
+            if (dd == 64'd0) qq = ~64'd0;                   // by zero: all ones; the remainder the dividend
+            if ((dei >= vs_q) & (dei < vl_q) & (um | vm_q[dei[6:0]])) dres <= ep(dres, sew, de, zx(f6[1] ? rr : qq, sew));
+            de <= de + 5'd1;  dc <= 7'd0;
          end
       end
    end
 
-   // ---- the result, merged, registered as the sequence finishes ----
-   reg [127:0] r_e, pw, ph, ps;
-   reg [6:0]   tb;
-   reg [63:0]  lo, hi, ac, z, qq, rr;
-   reg [6:0]   wb;
-   reg [7:0]   ei, nel;
-   reg         act, s_e;
-   always @* begin
-      r_e = vd_q;  s_e = 1'b0;  lo = 64'd0;  hi = 64'd0;  ac = 64'd0;  z = 64'd0;  qq = 64'd0;  rr = 64'd0;
-      pw = 128'd0;  ph = 128'd0;  ps = 128'd0;  tb = 7'd0;  wb = 7'd8 << sew;  ei = 8'd0;  act = 1'b0;  nel = 8'd16 >> sew;
-      for (j = 0; j < 16; j = j + 1) if (j < nel) begin
-         // lane j's product, 2 * SEW bits
-         pw = (sew == 2'd0) ? {112'd0, p8[PIPE-1][j]} : (sew == 2'd1) ? {96'd0, p16[PIPE-1][j & 7]}
-            : (sew == 2'd2) ? {64'd0, p32[PIPE-1][j & 3]} : p64[PIPE-1][j & 1];
-         if (wd) begin
-            // register pr of the 2 * SEW group: its n / 2 wide elements, the products of lanes 0 ..
-            if (j < (nel >> 1)) begin
-               ei  = (({5'd0, pr} << (3'd4 - {1'b0, sew})) >> 1) + j[7:0];
+   // ---- the result, merged, registered as the sequence finishes: a copy per SEW ----
+   wire [127:0] w_r [0:3];
+   wire [3:0]   w_s;
+   genvar gw;
+   generate for (gw = 0; gw < 4; gw = gw + 1) begin : sw
+      localparam [1:0] SW = gw;
+      localparam [6:0] WB = 7'd8 << gw;
+      localparam integer NE = 16 >> gw;
+      reg [127:0] r_e, pw, ph, ps;
+      reg [63:0]  lo, hi, ac, z;
+      reg [7:0]   ei;
+      reg         act, s_e;
+      integer     jj;
+      always @* begin
+         r_e = vd_q;  s_e = 1'b0;  lo = 64'd0;  hi = 64'd0;  ac = 64'd0;  z = 64'd0;
+         pw = 128'd0;  ph = 128'd0;  ps = 128'd0;  ei = 8'd0;  act = 1'b0;
+         for (jj = 0; jj < NE; jj = jj + 1) begin
+            // lane jj's product, 2 * SEW bits
+            pw = (gw == 0) ? {112'd0, p8[PIPE-1][jj]} : (gw == 1) ? {96'd0, p16[PIPE-1][jj & 7]}
+               : (gw == 2) ? {64'd0, p32[PIPE-1][jj & 3]} : p64[PIPE-1][jj & 1];
+            if (wd) begin
+               // register pr of the 2 * SEW group: its n / 2 wide elements, the products of lanes 0 ..
+               if ((jj < NE / 2) && (gw < 3)) begin
+                  ei  = (({5'd0, pr} << (4 - gw)) >> 1) + jj[7:0];
+                  act = (ei >= vs_q) & (ei < vl_q) & (um | vm_q[ei[6:0]]);
+                  z   = pw[63:0];
+                  if (sg[2]) z = z + eg(a1, SW + 2'd1, jj[4:0]);
+                  if (act) r_e = ep(r_e, SW + 2'd1, jj[4:0], zx(z, SW + 2'd1));
+               end
+            end else begin
+               ei  = ({5'd0, pr} << (4 - gw)) + jj[7:0];
                act = (ei >= vs_q) & (ei < vl_q) & (um | vm_q[ei[6:0]]);
-               z   = pw[63:0];
-               if (sg[2]) z = z + eg(a1, sew + 2'd1, j[4:0]);
-               if (act) r_e = ep(r_e, sew + 2'd1, j[4:0], zx(z, sew + 2'd1));
+               lo  = zx(pw[63:0], SW);
+               ph  = pw >> WB;
+               hi  = zx(ph[63:0], SW);
+               if (opi) begin
+                  // vsmul: (x * y + round) >> (SEW - 1); only the most negative squared saturates
+                  ps = (pw >> (WB - 7'd1)) + {127'd0, rinc(pw, WB - 7'd1, rm_q)};
+                  z  = zx(ps[63:0], SW);
+                  if (pw[2 * WB - 2] & ~pw[2 * WB - 1]) begin z = zx(~64'd0, SW) >> 1;  if (act) s_e = 1'b1; end
+               end else if (sg[2]) begin
+                  ac = eg(a1, SW, jj[4:0]);
+                  z  = sg[1] ? ac - lo : ac + lo;
+               end else z = sg[3] ? hi : lo;
+               if (act) r_e = ep(r_e, SW, jj[4:0], zx(z, SW));
             end
-         end else begin
-            ei  = ({5'd0, pr} << (3'd4 - {1'b0, sew})) + j[7:0];
-            act = (ei >= vs_q) & (ei < vl_q) & (um | vm_q[ei[6:0]]);
-            lo  = zx(pw[63:0], sew);
-            ph  = pw >> wb;
-            hi  = zx(ph[63:0], sew);
-            if (dv) begin
-               qq = nq[j] ? -dq[j] : dq[j];
-               rr = nr[j] ? -dr[j] : dr[j];
-               if (dd[j] == 64'd0) qq = ~64'd0;               // by zero: all ones; the remainder the dividend
-               z = f6[1] ? rr : qq;
-            end else if (opi) begin
-               // vsmul: (x * y + round) >> (SEW - 1); only the most negative squared saturates
-               ps = (pw >> (wb - 7'd1)) + {127'd0, rinc(pw, wb - 7'd1, rm_q)};
-               z  = zx(ps[63:0], sew);
-               tb = {wb[5:0], 1'b0} - 7'd2;
-               if (pw[tb] & ~pw[tb + 7'd1]) begin z = zx(~64'd0, sew) >> 1;  if (act) s_e = 1'b1; end
-            end else if (sg[2]) begin
-               ac = eg(a1, sew, j[4:0]);
-               z  = sg[1] ? ac - lo : ac + lo;
-            end else z = sg[3] ? hi : lo;
-            if (act) r_e = ep(r_e, sew, j[4:0], zx(z, sew));
          end
       end
-   end
-   always @(posedge clk) if (busy & (cyc == last)) begin res <= r_e;  sat <= s_e; end
+      assign w_r[gw] = r_e;  assign w_s[gw] = s_e;
+   end endgenerate
+   always @(posedge clk) if (busy & fin) begin res <= dv ? dres : w_r[sew];  sat <= ~dv & w_s[sew]; end
 endmodule
 
 `default_nettype wire

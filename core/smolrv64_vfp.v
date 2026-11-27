@@ -26,26 +26,9 @@ module smolrv64_vfp
    output reg          xsel,
    output reg  [4:0]   flags);
 `include "smolrv64_vdec.vh"
+`include "smolrv64_velem.vh"
 `include "smolrv64_fp_ops.vh"
 
-   function automatic [63:0] zx(input [63:0] v, input [1:0] w);
-      zx = (w == 2'd0) ? {56'd0, v[7:0]} : (w == 2'd1) ? {48'd0, v[15:0]} : (w == 2'd2) ? {32'd0, v[31:0]} : v;
-   endfunction
-   function automatic [63:0] sx(input [63:0] v, input [1:0] w);
-      sx = (w == 2'd0) ? {{56{v[7]}}, v[7:0]} : (w == 2'd1) ? {{48{v[15]}}, v[15:0]}
-         : (w == 2'd2) ? {{32{v[31]}}, v[31:0]} : v;
-   endfunction
-   function automatic [63:0] eg(input [127:0] v, input [1:0] w, input [4:0] i);
-      reg [127:0] t;
-      begin t = v >> ({i, 3'b000} << w);  eg = zx(t[63:0], w); end
-   endfunction
-   function automatic [127:0] ep(input [127:0] v, input [1:0] w, input [4:0] i, input [63:0] x);
-      reg [127:0] m;
-      begin
-         m  = {64'd0, zx(~64'd0, w)} << ({i, 3'b000} << w);
-         ep = (v & ~m) | (({64'd0, x} << ({i, 3'b000} << w)) & m);
-      end
-   endfunction
    // a value of width w as the FP units take it: binary32 NaN-boxed, binary16 boxed likewise
    function automatic [63:0] bx(input [63:0] v, input [1:0] w);
       bx = (w == 2'd1) ? {48'hffff_ffff_ffff, v[15:0]} : (w == 2'd2) ? {32'hffff_ffff, v[31:0]} : v;
@@ -236,12 +219,34 @@ module smolrv64_vfp
    reg         fin;                     // every element has its result
    reg         dvw;                     // the divider holds an element
 
-   // element ie's operation
+   // THE OPERAND STAGE: element ie's operands, at the operation's width (a widening one's widened
+   // exactly), registered for the issue stage, which takes element iq's
    wire [7:0]  gi  = gidx(ie);
    wire        act = (gi >= vs_q) & (gi < vl_q) & (um | vm_q[gi[6:0]]);
-   reg  [63:0] ea, eb_, ed;             // vs2's, vs1's (or the scalar), vd's, at the operation's width
-   reg  [4:0]  wfl;                     // the widening's flags
+   reg  [63:0] xa, xb, xd;              // vs2's, vs1's (or the scalar), vd's
+   reg  [4:0]  xfl;                     // the widening's flags
    reg  [64:0] tw;
+   always @* begin
+      xa  = eg(vb_q, wsrc, c_wide & ~c_wv & ~c_cvt ? ({2'd0, pr[0], 2'd0} >> (sew - 2'd1)) + {2'd0, ie}
+                         : c_cvt & c_wide ? ({2'd0, pr[0], 2'd0} >> (sew - 2'd1)) + {2'd0, ie} : {2'd0, ie});
+      xb  = fvv ? eg(va_q, sew, c_wide ? ({2'd0, pr[0], 2'd0} >> (sew - 2'd1)) + {2'd0, ie} : {2'd0, ie})
+                : ((sew == 2'd2) & (s1_q[63:32] != 32'hffff_ffff) ? 64'h7fc0_0000 : zx(s1_q, sew));   // an unboxed scalar: the canonical NaN
+      xd  = eg(vd_q, wdst, c_nar ? ({2'd0, ph, 2'd0} >> (sew - 2'd1)) + {2'd0, ie} : {2'd0, ie});
+      xfl = 5'd0;  tw = 65'd0;
+      if (c_wred) begin tw = fwid(xa, sew);  xa = tw[63:0];  xfl[4] = tw[64]; end       // widen exactly first
+      else if (c_wide & ~c_cvt) begin
+         if (~c_wv) begin tw = fwid(xa, sew);  xa = tw[63:0];  xfl[4] = xfl[4] | tw[64]; end
+         tw = fwid(xb, sew);  xb = tw[63:0];  xfl[4] = xfl[4] | tw[64];
+      end
+   end
+   reg         ev, act_q;               // the issue stage holds element iq
+   reg  [2:0]  iq;
+   reg  [63:0] ea_q, eb_q, ed_q;
+   reg  [4:0]  wfl_q;
+   initial ev = 1'b0;
+   // ...its operation
+   reg  [63:0] ea, eb_, ed;
+   reg  [4:0]  wfl;
    reg  [3:0]  fop;
    reg  [1:0]  fsf, fdf;
    reg         fil, fiu, frtz, frod, uf, ud, sc;   // fp_fma / fp_divsqrt / combinational
@@ -250,17 +255,7 @@ module smolrv64_vfp
    reg  [1:0]  cmpr;
    reg  [64:0] mm;
    always @* begin
-      ea  = eg(vb_q, wsrc, c_wide & ~c_wv & ~c_cvt ? ({2'd0, pr[0], 2'd0} >> (sew - 2'd1)) + {2'd0, ie}
-                         : c_cvt & c_wide ? ({2'd0, pr[0], 2'd0} >> (sew - 2'd1)) + {2'd0, ie} : {2'd0, ie});
-      eb_ = fvv ? eg(va_q, sew, c_wide ? ({2'd0, pr[0], 2'd0} >> (sew - 2'd1)) + {2'd0, ie} : {2'd0, ie})
-                : ((sew == 2'd2) & (s1_q[63:32] != 32'hffff_ffff) ? 64'h7fc0_0000 : zx(s1_q, sew));   // an unboxed scalar: the canonical NaN
-      ed  = eg(vd_q, wdst, c_nar ? ({2'd0, ph, 2'd0} >> (sew - 2'd1)) + {2'd0, ie} : {2'd0, ie});
-      wfl = 5'd0;  tw = 65'd0;
-      if (c_wred) begin tw = fwid(ea, sew);  ea = tw[63:0];  wfl[4] = tw[64]; end       // widen exactly first
-      else if (c_wide & ~c_cvt) begin
-         if (~c_wv) begin tw = fwid(ea, sew);  ea = tw[63:0];  wfl[4] = wfl[4] | tw[64]; end
-         tw = fwid(eb_, sew);  eb_ = tw[63:0];  wfl[4] = wfl[4] | tw[64];
-      end
+      ea = ea_q;  eb_ = eb_q;  ed = ed_q;  wfl = wfl_q;
       fop = 4'd4;  fsf = (wop == 2'd3) ? 2'd1 : (wop == 2'd2) ? 2'd0 : 2'd2;  fdf = fsf;  fil = 1'b0;  fiu = 1'b0;
       frtz = 1'b0;  frod = 1'b0;  uf = 1'b0;  ud = 1'b0;  sc = 1'b0;
       fa = bx(ea, wop);  fb = bx(eb_, wop);  fc = bx(eb_, wop);  cr = 64'd0;  cf = 5'd0;  cmpr = 2'd0;  mm = 65'd0;
@@ -356,19 +351,50 @@ module smolrv64_vfp
       ng = (w == 2'd3) ? {~v[63], v[62:0]} : (w == 2'd2) ? {v[63:32], ~v[31], v[30:0]} : {v[63:16], ~v[15], v[14:0]};
    endfunction
 
-   // ---- the units ----
-   wire        fma_ov;  wire [63:0] fma_r;  wire [4:0] fma_f;  wire [2:0] fma_t;
-   wire        fma_iv = busy & ~fin & (ie < ne) & uf & act & (~c_red | accv) & ~dvw & ~(c_red & px);
+   // ---- the units: an element's request is registered as it issues, and enters its unit the next
+   // cycle (fp_fma takes every one; fp_divsqrt's waits for it, the only one in flight: dvw) ----
+   wire        fma_iv = busy & ~fin & ev & uf & act_q & (~c_red | accv) & ~dvw & ~(c_red & px);
+   wire        ds_iv  = busy & ~fin & ev & ud & act_q & ~dvw;
+   wire        i_go   = ev & (~act_q | sc | fma_iv | ds_iv);     // the issue stage's element leaves it
+   reg         q_fv, q_dv, q_il, q_iu, q_sq, q_64;
+   reg  [3:0]  q_op;
+   reg  [1:0]  q_sf, q_df;
+   reg  [2:0]  q_rm, q_tag;
+   reg  [63:0] q_a, q_b, q_c;
+   wire        ds_rdy;
+   initial begin q_fv = 1'b0;  q_dv = 1'b0; end
+   always @(posedge clk) begin
+      if (clear | reset) begin q_fv <= 1'b0;  q_dv <= 1'b0; end
+      else begin
+         q_fv <= fma_iv;
+         if (ds_iv) q_dv <= 1'b1;
+         else if (ds_rdy) q_dv <= 1'b0;
+      end
+      if (fma_iv | ds_iv) begin
+         q_op <= fop;  q_sf <= fsf;  q_df <= fdf;  q_il <= fil;  q_iu <= fiu;  q_rm <= frtz ? 3'd1 : rm_q;
+         q_a <= fa;  q_b <= fb;  q_c <= fc;  q_tag <= iq;  q_sq <= (v1 == 5'b00000) & (f6 == 6'b010011);  q_64 <= (wop == 2'd3);
+      end
+   end
+   wire        fma_ow;  wire [63:0] fma_rw;  wire [4:0] fma_fw;  wire [2:0] fma_tw;
    fp_fma #(.TAGW(3)) u_fma
-     (.clk(clk), .reset(reset), .flush(clear), .in_valid(fma_iv), .in_op(fop), .in_sf(fsf), .in_df(fdf),
-      .in_il(fil), .in_iu(fiu), .in_rm(frtz ? 3'd1 : rm_q), .in_a(fa), .in_b(fb), .in_c(fc), .in_tag(ie),
-      .out_valid(fma_ov), .out_result(fma_r), .out_flags(fma_f), .out_tag(fma_t));
-   wire        ds_rdy, ds_ov, ds_busy;  wire [63:0] ds_r;  wire [4:0] ds_f;  wire [2:0] ds_t;
-   wire        ds_iv = busy & ~fin & (ie < ne) & ud & act & ~dvw;
+     (.clk(clk), .reset(reset), .flush(clear), .in_valid(q_fv), .in_op(q_op), .in_sf(q_sf), .in_df(q_df),
+      .in_il(q_il), .in_iu(q_iu), .in_rm(q_rm), .in_a(q_a), .in_b(q_b), .in_c(q_c), .in_tag(q_tag),
+      .out_valid(fma_ow), .out_result(fma_rw), .out_flags(fma_fw), .out_tag(fma_tw));
+   wire        ds_ow, ds_busy;  wire [63:0] ds_rw;  wire [4:0] ds_fw;  wire [2:0] ds_tw;
    fp_divsqrt #(.TAGW(3)) u_ds
-     (.clk(clk), .reset(reset), .flush(clear), .in_valid(ds_iv), .in_ready(ds_rdy), .in_sqrt(v1 == 5'b00000 && f6 == 6'b010011),
-      .in_f64(wop == 2'd3), .in_rm(rm_q), .in_a(fa), .in_b(fb), .in_tag(ie),
-      .out_valid(ds_ov), .out_ready(1'b1), .out_result(ds_r), .out_flags(ds_f), .out_tag(ds_t), .busy(ds_busy));
+     (.clk(clk), .reset(reset), .flush(clear), .in_valid(q_dv), .in_ready(ds_rdy), .in_sqrt(q_sq),
+      .in_f64(q_64), .in_rm(q_rm), .in_a(q_a), .in_b(q_b), .in_tag(q_tag),
+      .out_valid(ds_ow), .out_ready(1'b1), .out_result(ds_rw), .out_flags(ds_fw), .out_tag(ds_tw), .busy(ds_busy));
+   // ...and its result is registered as it leaves the unit
+   reg         fma_ov, ds_ov;
+   reg  [63:0] fma_r, ds_r;
+   reg  [4:0]  fma_f, ds_f;
+   reg  [2:0]  fma_t, ds_t;
+   initial begin fma_ov = 1'b0;  ds_ov = 1'b0; end
+   always @(posedge clk) begin
+      fma_ov <= ~(clear | reset) & fma_ow;  fma_r <= fma_rw;  fma_f <= fma_fw;  fma_t <= fma_tw;
+      ds_ov  <= ~(clear | reset) & ds_ow;   ds_r  <= ds_rw;   ds_f  <= ds_fw;   ds_t  <= ds_tw;
+   end
 
    // an F2I to a 16-bit integer saturates the 32-bit one, invalid alone
    function automatic [68:0] narrow16(input [63:0] r, input [4:0] f, input u);
@@ -385,12 +411,12 @@ module smolrv64_vfp
    reg         iu_q, rod_q;
    reg  [68:0] n16r;
    reg  [63:0] rr;
-   reg  [4:0]  rf;
+   reg  [4:0]  rf, fl_n;
    integer     k;
    always @(posedge clk) begin
       if (clear | reset) begin busy <= 1'b0;  done <= 1'b0; end
       else if (start) begin
-         busy <= 1'b1;  done <= 1'b0;  ie <= 3'd0;  rdy <= 4'd0;  fl <= 5'd0;  fin <= 1'b0;  dvw <= 1'b0;
+         busy <= 1'b1;  done <= 1'b0;  ie <= 3'd0;  rdy <= 4'd0;  fl <= 5'd0;  fin <= 1'b0;  dvw <= 1'b0;  ev <= 1'b0;
          i_q <= insn;  p_q <= pos;  va_q <= va;  vb_q <= vb;  vm_q <= vm;  vd_q <= vd;  s1_q <= s1;  vl_q <= vl;
          vs_q <= pos[15] ? 8'd0 : {1'b0, vstart_csr};  rm_q <= frm;
          accv <= 1'b1;
@@ -398,29 +424,33 @@ module smolrv64_vfp
          acc  <= (pos[2:0] == 3'd0) ? eg(va, ((insn[31:28] == 4'b1100) ? pos[14:13] + 2'd1 : pos[14:13]), 5'd0) : s1;
          if (pos[8]) fin <= 1'b1;                            // a reduction's last pass: no element
       end else if (busy & ~fin) begin
-         // issue element ie: through a unit, here, or skipped (inactive or past the register)
-         if (ie < ne) begin
-            if (~act) begin rdy[ie[1:0]] <= 1'b1;  rv[ie[1:0]] <= 64'd0;  ie <= ie + 3'd1; end
+         fl_n = fl;
+         // issue element iq: through a unit, here, or skipped (inactive or past the register)
+         if (ev) begin
+            if (~act_q) begin rdy[iq[1:0]] <= 1'b1;  rv[iq[1:0]] <= 64'd0; end
             else if (sc) begin
-               rdy[ie[1:0]] <= 1'b1;  rv[ie[1:0]] <= cr;  fl <= fl | cf | wfl;  ie <= ie + 3'd1;
+               rdy[iq[1:0]] <= 1'b1;  rv[iq[1:0]] <= cr;  fl_n = fl_n | cf | wfl;
                if (c_red) acc <= cr;
             end else if (fma_iv) begin
-               fl <= fl | wfl;  ie <= ie + 3'd1;  fop_q <= fop;  iu_q <= fiu;  rod_q <= frod;
+               fl_n = fl_n | wfl;  fop_q <= fop;  iu_q <= fiu;  rod_q <= frod;
                if (c_red) accv <= 1'b0;
-            end else if (ds_iv & ds_rdy) begin
-               ie <= ie + 3'd1;  dvw <= 1'b1;
-            end
+            end else if (ds_iv) dvw <= 1'b1;
          end
+         // the operand stage refills it
+         if ((ie < ne) & (~ev | i_go)) begin
+            ev <= 1'b1;  iq <= ie;  act_q <= act;  ea_q <= xa;  eb_q <= xb;  ed_q <= xd;  wfl_q <= xfl;  ie <= ie + 3'd1;
+         end else if (i_go) ev <= 1'b0;
          // results come back
          if (fma_ov) begin
             rr = fma_r;  rf = fma_f;
             if (rod_q & rf[0]) rr = rr | 64'd1;                 // round to odd: the sticky into the LSB
             if (n16) begin n16r = narrow16(rr, rf, iu_q);  rr = n16r[63:0];  rf = n16r[68:64]; end
-            rdy[fma_t[1:0]] <= 1'b1;  rv[fma_t[1:0]] <= rr;  fl <= fl | rf;
+            rdy[fma_t[1:0]] <= 1'b1;  rv[fma_t[1:0]] <= rr;  fl_n = fl_n | rf;
             if (c_red) begin acc <= rr;  accv <= 1'b1; end
          end
-         if (ds_ov) begin rdy[ds_t[1:0]] <= 1'b1;  rv[ds_t[1:0]] <= ds_r;  fl <= fl | ds_f;  dvw <= 1'b0; end
-         if ((ie >= ne) & (&(rdy | ~((4'd1 << ne) - 4'd1))) & ~fma_ov & ~ds_ov) fin <= 1'b1;
+         if (ds_ov) begin rdy[ds_t[1:0]] <= 1'b1;  rv[ds_t[1:0]] <= ds_r;  fl_n = fl_n | ds_f;  dvw <= 1'b0; end
+         fl <= fl_n;
+         if ((ie >= ne) & ~ev & (&(rdy | ~((4'd1 << ne) - 4'd1))) & ~fma_ov & ~ds_ov) fin <= 1'b1;
       end else if (busy & fin) begin
          busy <= 1'b0;  done <= 1'b1;
       end

@@ -3248,14 +3248,17 @@ module smolrv64_core
    wire        fp_ret_int = fp_res_int;                      // the unit's integer result (a flop)
    wire        fp_go      = fp_res_fp;                       // the FPU lands an f-register itself (a flop)
    wire        icr_land   = icr_v & ~fp_go & icr_room;
-   // a vector multiply or divide holds the F stage until smolrv64_vmd is done
+   // THE MULTI-CYCLE VECTOR UNITS hold the F stage until done: a vector multiply or divide
+   // (smolrv64_vmd), a floating-point uop (smolrv64_vfp), any other vector operation or an element-wise
+   // access's uop (smolrv64_vu). One gate: started in the uop's first cycle in F (mc_run: started),
+   // dropped with the uop (taken, killed, or a redirect).
    wire        f_md       = f_valid & (f_insn[6:0] == 7'b1010111) & vop_md(f_insn);
-   wire        vmd_done;
-   // ...as does a vector floating-point uop until smolrv64_vfp is
    wire        f_vf       = f_valid & vop_fp(f_insn);
-   wire        vfp_done;
-   wire        icr_take   = f_ic & ~redirect & ~fpu_int_inflight & (~icr_v | icr_land) & (~f_md | vmd_done)
-                          & (~f_vf | vfp_done);
+   wire        f_vu;
+   wire        f_mc       = f_md | f_vf | f_vu;
+   wire        vmd_done, vfp_done, vu_done;
+   wire        mc_done    = f_md ? vmd_done : f_vf ? vfp_done : vu_done;
+   wire        icr_take   = f_ic & ~redirect & ~fpu_int_inflight & (~icr_v | icr_land) & (~f_mc | mc_done);
    assign      f_advance  = ~f_valid | fp_disp | icr_take;
    // the room flop follows the register's next occupant: the FPU's integer result, the in-core op
    // taken, else what it holds; an f-register's result always has room
@@ -3316,35 +3319,31 @@ module smolrv64_core
    wire [127:0] fv_new = fv_pk ? {2{f_rs1_val}} : (fv_f3 == 3'b000) ? f_va : fv_nr ? f_vb : fv_rep;
    // the vector unit's other operations
    wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0);
+   assign       f_vu   = f_valid & (fv_op | fv_el) & ~f_md & ~f_vf;
+   reg          mc_run;
+   initial      mc_run = 1'b0;
+   wire         mc_clear = icr_take | redirect | ~f_valid | dead(f_rob);
+   wire         mc_start = f_mc & ~mc_run & ~mc_clear;
+   always @(posedge clk) mc_run <= ~reset & ~mc_clear & (mc_run | mc_start);
    wire [127:0] vu_res;
    wire [63:0]  vu_xr;
    wire         vu_xsel, vu_sat;
    smolrv64_vu u_vu
-     (.insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb), .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .s2(f_rs2_val), .vl(f_vl),
-      .vstart_csr(csr_vstart), .vxrm(csr_vxrm), .res(vu_res), .xr(vu_xr), .xsel(vu_xsel), .sat(vu_sat));
-   // ...and its multiplies and divides: started in the uop's first cycle in F (vmd_run: started), dropped
-   // with the uop (taken, killed, or a redirect)
-   reg          vmd_run;
-   initial      vmd_run = 1'b0;
-   wire         vmd_clear = icr_take | redirect | ~f_valid | dead(f_rob);
-   wire         vmd_start = f_md & ~vmd_run & ~vmd_clear;
-   always @(posedge clk) vmd_run <= ~reset & ~vmd_clear & (vmd_run | vmd_start);
+     (.clk(clk), .start(mc_start & f_vu), .clear(mc_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb),
+      .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .s2(f_rs2_val), .vl(f_vl), .vstart_csr(csr_vstart), .vxrm(csr_vxrm),
+      .done(vu_done), .res(vu_res), .xr(vu_xr), .xsel(vu_xsel), .sat(vu_sat));
    wire [127:0] vmd_res;
    wire         vmd_sat;
    smolrv64_vmd u_vmd
-     (.clk(clk), .start(vmd_start), .clear(vmd_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb),
+     (.clk(clk), .start(mc_start & f_md), .clear(mc_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb),
       .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .vl(f_vl), .vstart_csr(csr_vstart), .vxrm(csr_vxrm),
       .done(vmd_done), .res(vmd_res), .sat(vmd_sat));
-   reg          vfp_run;
-   initial      vfp_run = 1'b0;
-   wire         vfp_start = f_vf & ~vfp_run & ~vmd_clear;
-   always @(posedge clk) vfp_run <= ~reset & ~vmd_clear & (vfp_run | vfp_start);
    wire [127:0] vfp_res;
    wire [63:0]  vfp_xr;
    wire         vfp_xsel;
    wire [4:0]   vfp_fl;
    smolrv64_vfp u_vfp
-     (.clk(clk), .reset(reset), .start(vfp_start), .clear(vmd_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va),
+     (.clk(clk), .reset(reset), .start(mc_start & f_vf), .clear(mc_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va),
       .vb(f_vb), .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .vl(f_vl), .vstart_csr(csr_vstart), .frm(csr_frm),
       .done(vfp_done), .res(vfp_res), .xr(vfp_xr), .xsel(vfp_xsel), .flags(vfp_fl));
    // A UNIT-STRIDE ACCESS's bytes, counted from b - o (b the base, o = b mod 8, VH1's low bits): the

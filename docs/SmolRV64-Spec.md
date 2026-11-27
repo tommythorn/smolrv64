@@ -1258,9 +1258,15 @@ stores byte by byte); `+st_corrupt=<n>` covers the chunks too. Directed test:
 
 **The vector unit's operations** (`docs/PLAN-2026-11-25-vector.md` §9): every OP-V integer
 instruction and Zvbb, masked or not, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
-at most five sources each, executed by `smolrv64_vu` (combinational, a uop a cycle at the F stage)
-or, for a multiply or divide, `smolrv64_vmd` (it holds the F stage: a multiply's products registered
-three times, a divide's quotient a bit a cycle). Slides, gathers and vcompress are LMUL² uops, one a
+at most five sources each, executed by `smolrv64_vu` or, for a multiply or divide, `smolrv64_vmd`.
+Both hold the F stage, through the one gate `smolrv64_vfp` shares (`f_mc`, `mc_run`): `smolrv64_vu`
+walks a register an element a cycle through one 64-bit element datapath, an operand stage and a step
+a cycle behind it, so a uop of n elements holds F n + 2 cycles (a uop whose result is the register at
+once, the moves to and from element 0, an element-wise access's uops, the mask-logical operations,
+vcpop, vfirst and vmsbf/vmsof/vmsif, 3); `smolrv64_vmd` registers a multiply's products three times
+(its result per SEW at that SEW's width) and divides an element at a time, a quotient bit a cycle.
+Out of context, `smolrv64_vu` is 17.8 K LUTs at +0.153 ns of 6.0 ns and `smolrv64_vmd` 7.7 K LUTs and
+56 DSPs at +1.434 ns. Slides, gathers and vcompress are LMUL² uops, one a
 destination and source register; narrowing is two a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place
@@ -1269,7 +1275,10 @@ uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 
 **Vector floating point** (`docs/PLAN-2026-11-25-vector.md` §10): every OPFVV/OPFVF instruction at
 SEW 32 and 64, and Zvfhmin's conversions at 16 (Zvfh's arithmetic at SEW 16 is illegal), executed by
 `smolrv64_vfp`, which holds the F stage and has its own fp_fma (a register's elements an element a
-cycle) and fp_divsqrt (one at a time). Widening operations widen exactly first and work at 2 * SEW;
+cycle) and fp_divsqrt (one at a time). An element's operands (extracted, a widening one's widened)
+are registered before its operation, and its requests to the two units and their results are
+registered too: 12.7 K LUTs and 9 DSPs at +0.166 ns of 6.0 ns out of context. Widening operations
+widen exactly first and work at 2 * SEW;
 reductions are in element order through VH2; only active elements raise flags, which land with the
 uop like a scalar FP op's.
 
