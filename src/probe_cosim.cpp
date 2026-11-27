@@ -280,20 +280,29 @@ struct VWrite { uint32_t idx; uint64_t lo, hi; };
 static std::vector<VWrite> g_vw_pend, g_vw_prev;
 static unsigned long long g_vw_checked = 0;
 // ...and a vector access's chunk stores (probe_vstore), each checked against simmerv's memory after
-// the step: simmerv stores a vector access element by element and reports none of it as one effect
+// the step: simmerv stores a vector access element by element and reports none of it as one effect.
+// A byte a later store of the same instruction writes again (an indexed or segment store's elements
+// may overlap) is that store's to check.
 struct VStore { uint64_t pa, data; uint32_t size; };
 static std::vector<VStore> g_vs_pend, g_vs_prev;
 static bool vstores_ok(const SimmervRetire& dut) {
     bool ok = true;
-    for (const VStore& w : g_vs_prev) {
+    for (size_t k = 0; k < g_vs_prev.size(); k++) {
+        const VStore& w = g_vs_prev[k];
         if (w.size == 0 || w.size > 8) { g_st_unchecked++; continue; }
         const unsigned n = w.size;   // its bytes
         uint8_t b[8] = {};
         if (simmerv_read_memory(g_ctx, w.pa, b, n) != n) { g_st_unchecked++; continue; }
         g_st_checked++;
-        uint64_t ref = 0;
-        for (unsigned i = 0; i < n; i++) ref |= uint64_t(b[i]) << (8 * i);
-        const uint64_t mask = (n == 8) ? ~0ull : ((1ull << (8 * n)) - 1);
+        uint64_t ref = 0, mask = 0;
+        for (unsigned i = 0; i < n; i++) {
+            bool later = false;
+            for (size_t j = k + 1; j < g_vs_prev.size() && !later; j++)
+                later = (w.pa + i >= g_vs_prev[j].pa) && (w.pa + i < g_vs_prev[j].pa + g_vs_prev[j].size);
+            if (!later) mask |= 0xffull << (8 * i);
+            ref |= uint64_t(b[i]) << (8 * i);
+        }
+        ref &= mask;
         const uint64_t val = w.data ^ st_corrupt(dut);
         if ((val & mask) != ref) {
             std::fprintf(stderr, "cosim: VECTOR STORE MISMATCH pc=%016llx pa=%012llx size=%u dut=%016llx ref=%016llx\n",

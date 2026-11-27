@@ -106,6 +106,9 @@ endfunction
 localparam [6:0] VH0 = 7'd96;                      // the first hidden register
 localparam [6:0] VH1 = 7'd97;                      // ...the second: a unit-stride access's base
 localparam [6:0] VH2 = 7'd98;                      // ...the third: a reduction's running value
+localparam [6:0] VH3 = 7'd99;                      // ...the fourth: an element-wise access's stride
+localparam [6:0] XH1 = 7'd105;                     // an element-wise access's element address
+localparam [6:0] XH4 = 7'd108;                     // ...and its {element, active}
 localparam [6:0] XH0 = 7'd104;                     // the integer-kind hidden register (smolrv64_areg.vh)
 // the registers one writes: nr, LMUL (1 for a fractional one), or 1
 function automatic [3:0] vmv_regs(input [31:0] i, input [VST_W-1:0] s);
@@ -150,7 +153,7 @@ function automatic [UX_W:0] vwr_s0(input [31:0] i, input [6:0] vs);
    reg [6:0] c;
    begin
       c = vwr_c(i, vs);
-      vwr_s0 = ~vwr_past(i, vs) ? {c[UX_W-1:0], 1'b0}
+      vwr_s0 = ~vwr_past(i, vs) ? ({{(UX_W-6){1'b0}}, c} << 1)
              : {{(UX_W-4){1'b0}}, i[31:29], 2'b00} + (is_vlr(i) ? 3 : 2);
    end
 endfunction
@@ -163,7 +166,11 @@ endfunction
 function automatic is_vus(input [31:0] i, input st);
    is_vus = (i[6:0] == (st ? 7'b0100111 : 7'b0000111))
           & ((i[14:12] == 3'b000) | (i[14] & (i[13:12] != 2'b00)))           // a vector width
-          & (i[31:25] == 7'b0000001) & (i[24:20] == 5'd0);                   // nf 1, mew 0, unit-stride, vm 1
+          & (i[31:25] == 7'b0000001)                                         // nf 1, mew 0, unit-stride, vm 1
+          & ((i[24:20] == 5'd0) | ((i[24:20] == 5'b01011) & (i[14:12] == 3'b000)));   // or vlm.v / vsm.v
+endfunction
+function automatic is_vlm(input [31:0] i);           // vlm.v, vsm.v: ceil(vl / 8) bytes, one register
+   is_vlm = (i[24:20] == 5'b01011);
 endfunction
 function automatic [1:0] vus_eew(input [31:0] i);  // log2 of its element's bytes
    vus_eew = i[14] ? i[13:12] : 2'd0;
@@ -177,6 +184,7 @@ function automatic [3:0] vus_regs(input [31:0] i, input [VST_W-1:0] s);
       el = $signed({3'b000, vus_eew(i)}) - $signed({3'b000, s[9:8]}) + $signed({s[7], s[7], s[7:5]});
       n  = (el <= 0) ? 4'd1 : (4'd1 << el[1:0]);
       vus_regs = (s[13] | (el > 3) | (el < -3) | (({1'b0, i[11:7]} + {2'b00, n}) > 6'd32)) ? 4'd0 : n;
+      if (is_vlm(i)) vus_regs = s[13] ? 4'd0 : 4'd1;
    end
 endfunction
 // a load's uop ux, {kind, k, r}: kind 0 the base's move-in, 1 the end, 2 doubleword k's load into VH0,
@@ -218,6 +226,77 @@ function automatic [12:0] vse_at(input [UX_W-1:0] ux, input [3:0] e);
    end
 endfunction
 
+// THE ELEMENT-WISE ACCESSES: strided (mop 10), indexed (01, 11), the segments (nf > 1), a masked
+// unit-stride one and fault-only-first (lumop 10000). Each element and field of the group is four uops
+// through the scalar LSU after the base's move-in into VH1 (a strided one's stride into VH3 too): ADDR
+// (the vector unit: its address into XH1), CTRL (the vector unit: {the element, it is active} into
+// XH4: at or past vstart, below vl, its mask bit, a field below nf), then a load's access (rs1 XH1, rs2
+// XH4: the lane makes an inactive one null, a fault's vstart is the element) and INSERT (VH0 into its
+// element of vd), or a store's EXTRACT (its element into VH0) and access (its data VH0 as rs3). The
+// fields are padded to a power of two (the padding's uops are inactive), so a uop's place is bits.
+function automatic is_vel(input [31:0] i, input st);
+   reg [4:0] lu;
+   begin
+      lu = i[24:20];
+      is_vel = (i[6:0] == (st ? 7'b0100111 : 7'b0000111))
+             & ((i[14:12] == 3'b000) | (i[14] & (i[13:12] != 2'b00))) & ~i[28]
+             & ((i[27:26] != 2'b00)                                                        // strided, indexed
+                | ((lu == 5'd0) & ((i[31:29] != 3'd0) | ~i[25]))                           // segments, masked
+                | (~st & (lu == 5'b10000)));                                               // fault-only-first
+   end
+endfunction
+function automatic is_vff(input [31:0] i);           // a fault-only-first load
+   is_vff = (i[6:0] == 7'b0000111) & (i[27:26] == 2'b00) & (i[24:20] == 5'b10000);
+endfunction
+function automatic vel_ix(input [31:0] i);           // indexed
+   vel_ix = i[26];
+endfunction
+function automatic [1:0] vel_eew(input [31:0] i, input [VST_W-1:0] s);   // the data's log2 bytes
+   vel_eew = vel_ix(i) ? s[9:8] : vus_eew(i);
+endfunction
+function automatic [1:0] vel_nfl(input [31:0] i);    // log2 of the fields, padded
+   vel_nfl = (i[31:29] == 3'd0) ? 2'd0 : (i[31:29] == 3'd1) ? 2'd1 : (i[31:29] <= 3'd3) ? 2'd2 : 2'd3;
+endfunction
+// the data group's registers (EMUL, one when fractional), or 0: illegal
+function automatic [3:0] vel_regs(input [31:0] i, input [VST_W-1:0] s);
+   reg signed [4:0] el, il;
+   reg [3:0] n;
+   reg [4:0] nf;
+   begin
+      el = vel_ix(i) ? $signed({s[7], s[7], s[7:5]})
+         : $signed({3'b000, vus_eew(i)}) - $signed({3'b000, s[9:8]}) + $signed({s[7], s[7], s[7:5]});
+      il = $signed({3'b000, vus_eew(i)}) - $signed({3'b000, s[9:8]}) + $signed({s[7], s[7], s[7:5]});
+      n  = (el <= 0) ? 4'd1 : (4'd1 << el[1:0]);
+      nf = {2'b00, i[31:29]} + 5'd1;
+      vel_regs = (s[13] | (el > 3) | (el < -3) | (vel_ix(i) & ((il > 3) | (il < -3)))
+                  | (({4'd0, nf} * {5'd0, n}) > 9'd8) | (({5'd0, i[11:7]} + {5'd0, nf} * {6'd0, n}) > 10'd32)
+                  | (~i[25] & (i[6:0] == 7'b0000111) & (i[11:7] == 5'd0))) ? 4'd0 : n;   // a masked load into v0
+   end
+endfunction
+function automatic [UX_W:0] vel_n(input [31:0] i, input [VST_W-1:0] s);
+   vel_n = ({{(UX_W-7){1'b0}}, vlmax_of(s[12:5])} << ({1'b0, vel_nfl(i)} + 3'd2)) + 1 + {{UX_W{1'b0}}, i[27:26] == 2'b10};
+endfunction
+// uop ux's {kind, field, element}: kind 0 the base's move-in, 1 the stride's, 2 ADDR, 3 CTRL, 4 the
+// access, 5 INSERT / EXTRACT (a store's EXTRACT is before its access: its kinds 5 then 4)
+function automatic [12:0] vel_at(input [31:0] i, input [UX_W-1:0] ux);
+   reg [UX_W-1:0] k;
+   reg [1:0]      su, rl;
+   reg [8:0]      e;
+   begin
+      su = (i[27:26] == 2'b10) ? 2'd2 : 2'd1;
+      k  = ux - {{(UX_W-2){1'b0}}, su};
+      rl = k[1:0];
+      e  = k[UX_W-1:2] >> vel_nfl(i);
+      if (ux < {{(UX_W-2){1'b0}}, su}) vel_at = {ux[0] ? 3'd1 : 3'd0, 10'd0};
+      else vel_at = {(rl == 2'd0) ? 3'd2 : (rl == 2'd1) ? 3'd3 : (i[5] ? ((rl == 2'd2) ? 3'd5 : 3'd4) : ((rl == 2'd2) ? 3'd4 : 3'd5)),
+                     k[4:2] & ((3'd1 << vel_nfl(i)) - 3'd1), e[6:0]};
+   end
+endfunction
+// THE MOVE-IN of a stride (rs2) into VH3: FMV.D.X of the instruction's rs2
+function automatic [31:0] mvin2_word(input [31:0] i);
+   mvin2_word = {5'b11110, 2'b01, 5'd0, i[24:20], 3'b000, 5'd0, 7'b1010011};
+endfunction
+
 // the instruction's uops, from the decode state before it and vstart: a vset that allocates is two
 // (the vl write, then rd); a move one a register it writes, after the scalar's move-in; a
 // whole-register access four a register from vstart's chunk on; a unit-stride load 5 * EMUL + 3, a
@@ -233,6 +312,7 @@ function automatic [UX_W:0] uop_count(input [31:0] i, input [VST_W-1:0] s, input
                 : ((is_vlr(i) | is_vsr(i)) & ~vwr_past(i, vs)) ? n - vwr_s0(i, vs)
                 : (is_vus(i, 1'b0) & (vus_regs(i, s) != 4'd0)) ? {{(UX_W-3){1'b0}}, vus_regs(i, s)} * 5 + 3
                 : (is_vus(i, 1'b1) & (vus_regs(i, s) != 4'd0)) ? {{(UX_W-3){1'b0}}, vus_regs(i, s)} * 4 + 4
+                : ((is_vel(i, 1'b0) | is_vel(i, 1'b1)) & (vel_regs(i, s) != 4'd0)) ? vel_n(i, s)
                 : 1;
    end
 endfunction
@@ -284,7 +364,7 @@ endfunction
 // instruction is (VWXUNARY0), so decode_fp calls it the vector unit's with an x-register result; vs2
 // holds log2 EEW. The F stage writes XH0 = {o + vstart * EEW, o + vl * EEW} from VH1's low bits.
 function automatic [31:0] vend_word(input [31:0] i);
-   vend_word = {6'b010000, 1'b1, 3'b000, vus_eew(i), 5'b11111, 3'b010, 5'd0, 7'b1010111};
+   vend_word = {6'b010000, 1'b1, 2'b00, is_vlm(i), vus_eew(i), 5'b11111, 3'b010, 5'd0, 7'b1010111};   // vs2: {vlm, EEW}
 endfunction
 function automatic is_vend(input [31:0] i);
    is_vend = (i[6:0] == 7'b1010111) & (i[14:12] == 3'b010) & (i[31:26] == 6'b010000) & (i[19:15] == 5'b11111);

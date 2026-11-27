@@ -506,3 +506,17 @@ Only active elements raise flags, which land with the uop as a scalar FP op's do
 vfmv.s.f, vfmv.f.s and the vfslide1s are smolrv64_vu's (an f-register scalar not NaN-boxed to SEW is
 the canonical NaN).
 
+## 11. Increment 5: the element-wise accesses
+
+Strided, indexed (ordered and unordered alike: one element at a time, in order), segment, masked
+unit-stride and fault-only-first accesses, element by element through the scalar LSU: the base's
+move-in (VH1; a strided one's stride into VH3), then per element and field ADDR (XH1), CTRL (XH4:
+{element, active}), the access and INSERT (a store: EXTRACT into VH0, then the access). The fields are
+padded to a power of two so a uop's place is bits of its index (10 bits). The lane takes the element
+and its activity from XH4: an inactive one is null (VNULL_PA), and a fault reports the element as
+vstart. A fault-only-first load's fault past element 0 trims: at the SYSQ, the faulting uop at the
+head, it writes the element into the committed version's vl and replays the instruction, so the element
+is past vl. vlm.v and vsm.v are unit-stride accesses of ceil(vl / 8) bytes. The lockstep's vector store
+check leaves a byte a later store of the same instruction rewrites to that store. Simmerv's vector
+tests: every memory one matches (134).
+

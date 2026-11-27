@@ -111,17 +111,17 @@ module smolrv64_rename
    localparam integer NS = 3 * IW;                       // the map's source reads
    localparam integer NR = NS + IW;                      // ...and each slot's destination
    localparam integer NAR = 1 << `AREG_W;                 // the architectural registers, every kind
-   localparam integer NHID = 3;                           // the FP-kind hidden registers in use (VH0, VH1, VH2)
-   localparam [IDXB-1:0] XH_IX = 32;                      // ...and the integer-kind one, XH0: SH_IE's
+   localparam integer NHID = 4;                           // the FP-kind hidden registers in use (VH0 .. VH3)
+   localparam [IDXB-1:0] XH_IX = 32;                      // ...and the integer-kind ones, XH0 .. XH4: SH_IE's from
    // THE RESET MAPPING: x0-x31 in SH_IE, f0-f31 in SH_FL and v0-v31 in SH_V at indices 0..31, the
-   // FP-kind hidden registers in use in SH_FF at 0..NHID-1, XH0 (104) in SH_IE at 32, any other
-   // register at physical 0 (never written).
+   // FP-kind hidden registers in use in SH_FF at 0..NHID-1, XH0 .. XH4 (104 .. 108) in SH_IE at 32 .. 36,
+   // any other register at physical 0 (never written).
    // An expression, not a function: Vivado ignores a function's value in an initial block (Synth
    // 8-311), and the maps' initial values are their reset.
 `define RN_MAP0(j) (((j) < 32) ? {SH_IE, j[IDXB-1:0]} : ((j) < 64) ? {SH_FL, {(IDXB-5){1'b0}}, j[4:0]} \
                   : ((j) < 96) ? {SH_V, {(IDXB-5){1'b0}}, j[4:0]} \
                   : ((j) < 96 + NHID) ? {SH_FF, {(IDXB-5){1'b0}}, j[4:0]} \
-                  : ((j) == 104) ? {SH_IE, XH_IX} : {PBITS{1'b0}})
+                  : (((j) >= 104) && ((j) <= 108)) ? {SH_IE, XH_IX + {{(IDXB-3){1'b0}}, j[2:0]}} : {PBITS{1'b0}})
 
    // ---- the map -------------------------------------------------------------------
    // IW COPIES OF THE SPECULATIVE MAP, one write port each: slot k writes copy k (as do the
@@ -473,12 +473,12 @@ module smolrv64_rename
    localparam integer CW   = $clog2(IW + 1);    // a count of 0..IW
    // A shard's size, and the first free index at reset: SH_IE, SH_FL and SH_V hold the reset
    // mappings of x0-x31, f0-f31 and v0-v31 at indices 0..31, so their lists start at 32, SH_IE's
-   // after XH0's (32), and SH_FF after the FP-kind hidden registers'.
+   // after XH0 .. XH4's (32 .. 36), and SH_FF after the FP-kind hidden registers'.
    function automatic integer n_of(input integer sh);
       n_of = (sh < SH_FL) ? N_INT : (sh == SH_FL) ? N_FL : (sh == SH_V) ? N_V : N_FF;
    endfunction
    function automatic integer base_of(input integer sh);
-      base_of = (sh == SH_IE) ? 33 : (sh == SH_FL || sh == SH_V) ? 32 : (sh == SH_FF) ? NHID : 0;
+      base_of = (sh == SH_IE) ? 37 : (sh == SH_FL || sh == SH_V) ? 32 : (sh == SH_FF) ? NHID : 0;
    endfunction
    function automatic fpk(input [`AREG_W-1:0] a);   // an id that lives in an FP shard
       fpk = `AR_FPK(a);

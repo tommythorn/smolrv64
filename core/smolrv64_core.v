@@ -966,7 +966,7 @@ module smolrv64_core
       // (smolrv64_sq's snoop), so the scheduler does not wait on it: the store issues on its address.
       // ...but a unit-stride vector store's rs2 is XH0, its doubleword's bounds: it waits on that, and
       // its data, the queue's operand, is its rs3 (VH0), not a scheduler source
-      wire       vus_st = is_vus(q_insn, 1'b1) & q_is_mem;
+      wire       vus_st = (is_vus(q_insn, 1'b1) | is_vel(q_insn, 1'b1)) & q_is_mem;
       wire [2:0] srdy = {pr3 | ~q_rs3_v, pr2 | ~q_rs2_v | (st_nb & ~vus_st), pr1 | ~q_rs1_v};
       // a VL uop's destination is its version's entry of the VL file, never renamed: rd names it
       wire vlu = ~q_rd_v & ~q_illegal & (q_rd[`AREG_W-1 -: 3] == VL_ID[6:4]);
@@ -1682,7 +1682,7 @@ module smolrv64_core
                    gl, ps1, q_pc, dmem_rvalid_c, dmem_rtag_resp, lq_l_prd, ld_land_fast, u_lsu.r_kill, rob, dead(rob));
          if (sp1 & ~(is_lmem(q_insn) & sv_v))
             $fatal(1, "core: lane %0d issued a speculative op that generates no address, or without a verdict (pc=%h)", gl, q_pc);
-         if (q_rs2_v & ~pnd_q[3*IW + 2*gl + 1] & ~(q_is_store & is_lmem(q_insn) & ~is_vus(q_insn, 1'b1)))
+         if (q_rs2_v & ~pnd_q[3*IW + 2*gl + 1] & ~(q_is_store & is_lmem(q_insn) & ~is_vus(q_insn, 1'b1) & ~is_vel(q_insn, 1'b1)))
             $fatal(1, "core: lane %0d executed with rs2 p%0d still pending (rob=%0d)", gl, ps2, rob);
       end
       wire sys  = is_sysq(q_insn, q_illegal, q_fault);   // a system op or a trap: the SYSQ's, nothing here
@@ -1843,15 +1843,18 @@ module smolrv64_core
       // (8k its immediate): their count (0: none, a null access), the first one's offset in the
       // doubleword, and the element it is in, (first - o) >> EEW (o = the base mod 8), which a fault
       // there writes into vstart. A whole-register chunk is all active, at its address, its element its
-      // offset's.
+      // offset's; an element-wise access's is its own size (15, a fault-only-first load's 14) or none,
+      // its element XH4's.
       wire        vus  = is_vus(q_insn, 1'b0) | is_vus(q_insn, 1'b1);
+      wire        vel  = is_vel(q_insn, 1'b0) | is_vel(q_insn, 1'b1);   // element-wise: rs2 is XH4, {element, active}
       wire [1:0]  vew  = q_insn[14] ? q_insn[13:12] : 2'd0;
       wire [11:0] vdk  = q_imm[11:0];
       wire [11:0] vlo  = (rs2[43:32] > vdk) ? rs2[43:32] : vdk;
       wire [11:0] vhi  = (rs2[11:0] < vdk + 12'd8) ? rs2[11:0] : vdk + 12'd8;
       wire [11:0] vcn  = vhi - vlo;
-      wire [11:0] vel  = (vus ? vlo - {9'd0, rs1[2:0]} : vdk) >> vew;
-      assign l_vx[gl]  = {is_vecins(q_insn), vus ? ((vlo < vhi) ? vcn[3:0] : 4'd0) : 4'd8, vus ? vlo[2:0] : addr[2:0], vel[6:0]};
+      wire [11:0] vlel = (vus ? vlo - {9'd0, rs1[2:0]} : vdk) >> vew;
+      assign l_vx[gl]  = {is_vecins(q_insn), vus ? ((vlo < vhi) ? vcn[3:0] : 4'd0) : vel ? (rs2[0] ? (is_vff(q_insn) ? 4'd14 : 4'd15) : 4'd0) : 4'd8,
+                          vus ? vlo[2:0] : addr[2:0], vel ? rs2[7:1] : vlel[6:0]};
       assign l_addr[gl] = vus ? {addr[63:3], 3'b000} : addr;    assign l_tgt[gl] = target;   assign l_ttgt[gl] = taken_tgt;
       assign l_red[gl] = red;      assign l_taken[gl] = taken;
       assign l_qvv[gl] = qv;  assign l_qprdv[gl*RN_PBITS +: RN_PBITS] = qprd;  assign l_qvalv[gl*64 +: 64] = qval;
@@ -2021,10 +2024,10 @@ module smolrv64_core
    // element (vstart), {offset, element}
    reg  [63:0] fva_l [0:LQ_N-1];
    reg  [63:0] fva_s [0:SQ_N-1];
-   reg  [9:0]  fve_l [0:LQ_N-1];
+   reg  [10:0] fve_l [0:LQ_N-1];   // {fault-only-first, offset, element}
    reg  [9:0]  fve_s [0:SQ_N-1];
    always @(posedge clk) begin
-      if (m_lq_fill) begin fva_l[m_lq_idx] <= m_addr;  fve_l[m_lq_idx] <= m_vacc ? m_vx[9:0] : 10'd0; end
+      if (m_lq_fill) begin fva_l[m_lq_idx] <= m_addr;  fve_l[m_lq_idx] <= m_vacc ? {m_vx[VXW-2 -: 4] == 4'd14, m_vx[9:0]} : 11'd0; end
       // (a vector store's VA is its first active byte's: the store queue's own)
       if (m_sq_fill) begin
          fva_s[m_sq_tag] <= m_vacc ? {m_addr[63:3], m_vx[7 +: 3]} : m_addr;  fve_s[m_sq_tag] <= m_vacc ? m_vx[9:0] : 10'd0;
@@ -2060,7 +2063,7 @@ module smolrv64_core
       .a_v(m_sq_fill), .a_idx(m_sq_tag),
       .a_addr(m_vnull ? VNULL_PA : m_vacc ? {lsu_xo_pa[PABITS-1:3], m_vx[7 +: 3]} : lsu_xo_pa),
       .a_va(m_vacc ? {m_addr[38:3], m_vx[7 +: 3]} : m_addr[38:0]), .a_tv(lsu_xo_tv | lsu_xo_flt | m_vnull),
-      .a_flt(lsu_xo_flt & ~m_vnull), .a_fc(lsu_xo_fc), .a_nb(m_vacc ? m_vx[VXW-2 -: 4] : 4'd1 << m_mem_size),
+      .a_flt(lsu_xo_flt & ~m_vnull), .a_fc(lsu_xo_fc), .a_nb((m_vacc & (m_vx[VXW-2 -: 4] < 4'd14)) ? m_vx[VXW-2 -: 4] : 4'd1 << m_mem_size),
       .a_unc(lsu_xo_unc & ~m_vnull), .a_mem(lsu_xo_mem | m_vnull), .r_v(sq_r_v), .r_preg(sq_r_preg), .r_data(prf_sq),
       .wb_v(wkv), .wb_preg(wkp), .wb_data({wb_fe, wb_ld, l_wbv}), .wb_dq({128'd0, l_qvalv}),
       .c_v(sq_c_v), .c_rob(sq_c_rob), .c_addr(sq_c_addr), .c_data(sq_c_data),
@@ -2952,7 +2955,7 @@ module smolrv64_core
    reg [ROB_IDXB-1:0] qfr_rob;
    reg [3:0]          qfr_fc;
    reg [63:0]         qfr_va;
-   reg [9:0]          qfr_ve;            // ...and a vector access's {offset, element} (fve_*)
+   reg [10:0]         qfr_ve;            // ...and a vector access's {fault-only-first, offset, element} (fve_*)
    reg [38:0]         qfr_pc;
    reg [SEQW-1:0]     qfr_seq;
    initial qfr_v = 1'b0;
@@ -2962,7 +2965,7 @@ module smolrv64_core
       qfr_rob <= qf_sq ? sq_f_rob : lq_f_rob;
       qfr_fc  <= qf_sq ? sq_f_fc  : lq_f_fc;
       qfr_va  <= qf_sq ? fva_s[sq_k_idx] : fva_l[lq_f_idx];   // the faulting load; the faulting store is the first uncommitted
-      qfr_ve  <= qf_sq ? fve_s[sq_k_idx] : fve_l[lq_f_idx];
+      qfr_ve  <= qf_sq ? {1'b0, fve_s[sq_k_idx]} : fve_l[lq_f_idx];
       {qfr_seq, qfr_pc} <= hps_c[rob_head_idx[ROB_CB-1:0]];
    end
    // The faulting entry is the ROB head, so anything else in the SYSQ (a CSR op waiting for the
@@ -2973,6 +2976,13 @@ module smolrv64_core
    // The record loads once: not again while the SYSQ holds it (sy_qf), and over a CSR op, which
    // is younger than the faulting head.
    wire qf_in = qfr_v & ~(sy_v & sy_qf);
+   // A FAULT-ONLY-FIRST load's fault past its element 0 does not trap: it trims vl to the element. The
+   // faulting uop is the head, so everything older has committed and the redirect kills everything
+   // younger: the trim writes the element into the committed version's vl and replays the instruction,
+   // whose element is then past vl.
+   wire qf_ff = ~qfr_rp & qfr_ve[10] & (qfr_ve[6:0] != 7'd0);
+   reg  sy_ff;
+   initial sy_ff = 1'b0;
    // A SYSTEM OP ISSUES IN LANE A (it goes alone, so in slot A), which hands the SYSQ its record and
    // rs1 in its execute cycle (sy_ld): the serialising credits leave the SYSQ free then (a CSR op
    // dispatches after the one before it fires, every other system op into a drained machine), or
@@ -2995,8 +3005,9 @@ module smolrv64_core
    wire sy_xfire   = sy_fire & sy_xt;                    // ...a trap from dispatch: csr_file's xtrap
    // csr_file leaves its xtrap input out of redir_valid/redir_is_trap (a combinational loop
    // otherwise), so a trap from dispatch is its own redirect here, as M's data fault is.
-   wire sy_red     = sy_fire & (csr_redir_v | sy_xt | sy_fi | sy_rp | sy_vs);  // trap, xret, illegal CSR, fence.i, a replay, vsetvl: a redirect
-   wire sy_trap    = sy_fire & (csr_redir_trap | sy_xt | sy_rp);  // ...that is an exception or a replay: kill, no result
+   wire sy_red     = sy_fire & (csr_redir_v | sy_xt | sy_fi | sy_rp | sy_vs | sy_ff);  // trap, xret, illegal CSR, fence.i, a replay, vsetvl, a trim: a redirect
+   wire sy_trap    = sy_fire & (csr_redir_trap | sy_xt | sy_rp | sy_ff);  // ...that is an exception, a replay or a trim: kill, no result
+   wire ff_we      = sy_fire & sy_ff;
    assign rp_fire  = sy_fire & sy_rp;
 `ifndef SYNTHESIS
    reg [31:0] rp_cnt;  initial rp_cnt = 32'd0;      // replays (MEMDEP counters in the bench's report)
@@ -3020,7 +3031,7 @@ module smolrv64_core
          sy_instret <= ya_is_csr & ((ya_imm[11:0] == 12'hC02) | (ya_imm[11:0] == 12'hB02));
          sy_src <= ya_csr_func[2] ? {59'b0, ya_imm[16:12]} : l_xs1[0];
          sy_pc <= ya_pc; sy_seq <= ya_seq; sy_insn <= ya_insn;
-         sy_xt <= ya_trap;  sy_rp <= 1'b0;
+         sy_xt <= ya_trap;  sy_rp <= 1'b0;  sy_ff <= 1'b0;
          sy_vs <= ~ya_trap & is_vsetvl(ya_insn);  sy_src2 <= l_rs2[0];
          sy_fn <= ~ya_trap & (ya_insn[6:2] == 5'b00011);
          sy_fi <= ~ya_trap & (ya_insn[6:2] == 5'b00011) & ya_insn[12];
@@ -3034,7 +3045,7 @@ module smolrv64_core
          sy_instret <= 1'b0;
          sy_pc  <= {{(PCW-39){qfr_pc[38]}}, qfr_pc};
          sy_seq <= qfr_seq;
-         sy_xt <= ~qfr_rp;  sy_rp <= qfr_rp;  sy_fn <= 1'b0;  sy_fi <= 1'b0;  sy_qf <= 1'b1;  sy_vs <= 1'b0;
+         sy_xt <= ~qfr_rp & ~qf_ff;  sy_rp <= qfr_rp;  sy_ff <= qf_ff;  sy_fn <= 1'b0;  sy_fi <= 1'b0;  sy_qf <= 1'b1;  sy_vs <= 1'b0;
          sy_xcause <= qfr_fc;
          sy_xtval  <= {qfr_va[63:3], qfr_va[2:0] | qfr_ve[9:7]};  sy_xve <= qfr_ve[6:0];
       end
@@ -3281,11 +3292,12 @@ module smolrv64_core
    wire [2:0]   fv_f3  = f_insn[14:12];
    wire [1:0]   fv_sew = f_vpos[14:13];
    wire         fv_v   = (f_insn[6:0] == 7'b1010111);                // a move (OP-V)
-   wire         fv_pk  = (f_insn[6:0] == 7'b0000111) & (f_insn[24:20] == 5'b01000);  // a whole-register pack
-   wire         fv_up  = (f_insn[6:0] == 7'b0000111) & (f_insn[24:20] == 5'b00000);  // a unit-stride pack
+   wire         fv_pk  = is_vlr(f_insn);                                          // a whole-register pack
+   wire         fv_up  = is_vus(f_insn, 1'b0);                                    // a unit-stride pack
+   wire         fv_el  = is_vel(f_insn, 1'b0) | is_vel(f_insn, 1'b1);             // an element-wise access's
    wire         fv_en  = is_vend(f_insn);                                         // a unit-stride access's end
-   wire         fv_ex  = (f_insn[6:0] == 7'b0100111) & (f_insn[24:20] == 5'b01000);  // a whole-register extract
-   wire         fv_ux  = (f_insn[6:0] == 7'b0100111) & (f_insn[24:20] == 5'b00000);  // a unit-stride extract
+   wire         fv_ex  = is_vsr(f_insn);                                          // a whole-register extract
+   wire         fv_ux  = is_vus(f_insn, 1'b1);                                    // a unit-stride extract
    wire         fv_h   = f_vpos[4];                                  // ...its chunk
    wire [1:0]   fv_esz = fv_pk ? fv_f3[1:0] : fv_sew;                // an element's log2 bytes
    wire [7:0]   fv_vs  = f_vpos[VP_VZ] ? 8'd0 : {1'b0, csr_vstart};  // vz: vstart is 0
@@ -3308,7 +3320,7 @@ module smolrv64_core
    wire [63:0]  vu_xr;
    wire         vu_xsel, vu_sat;
    smolrv64_vu u_vu
-     (.insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb), .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .vl(f_vl),
+     (.insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb), .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .s2(f_rs2_val), .vl(f_vl),
       .vstart_csr(csr_vstart), .vxrm(csr_vxrm), .res(vu_res), .xr(vu_xr), .xsel(vu_xsel), .sat(vu_sat));
    // ...and its multiplies and divides: started in the uop's first cycle in F (vmd_run: started), dropped
    // with the uop (taken, killed, or a redirect)
@@ -3341,7 +3353,8 @@ module smolrv64_core
    // bytes it holds that are in the access, byte p being the access's byte o + 16r + p.
    wire [1:0]   fv_ew  = f_insn[14] ? f_insn[13:12] : 2'd0;               // a unit-stride access's log2 EEW
    wire [10:0]  fv_s   = {3'd0, fv_vs} << (fv_en ? f_insn[21:20] : fv_ew);  // its first byte, from b
-   wire [10:0]  fv_b   = {3'd0, f_vl} << (fv_en ? f_insn[21:20] : fv_ew);   // ...and its end
+   wire [10:0]  fv_b   = (fv_en ? f_insn[22] : is_vlm(f_insn)) ? ({3'd0, f_vl} + 11'd7) >> 3   // ...and its end (vlm/vsm:
+                       : {3'd0, f_vl} << (fv_en ? f_insn[21:20] : fv_ew);                    // ceil(vl / 8) bytes)
    wire [2:0]   fv_o   = fv_en ? f_rs1_val[2:0] : fv_ux ? f_rs3_val[2:0] : f_rs2_val[2:0];
    // a store's extract of doubleword k: its first active byte, at max(o + vstart * EEW, 8k), is the
    // group's byte 8k + lo - o, which is byte w of {rb, ra} (registers ra and ra + 1 or ra itself); VH0
@@ -3388,7 +3401,7 @@ module smolrv64_core
         4'd8: fi_res = fi_rn[63:0];                                                   // FROUND(NX) -> fp
         4'd9: fi_res = {56'd0, vl_of(f_insn, f_rs1_val)};                             // a VL uop -> the VL file
         4'd10: fi_res = f_vf ? (vfp_xsel ? vfp_xr : vfp_res[63:0]) : f_md ? vmd_res[63:0]
-                      : fv_op ? (vu_xsel ? vu_xr : vu_res[63:0])   // a vector uop (its high half: icr_hi)
+                      : (fv_op | fv_el) ? (vu_xsel ? vu_xr : vu_res[63:0])   // a vector uop (its high half: icr_hi)
                       : fv_xs ? fv_x : fv_ex ? (fv_h ? f_vb[127:64] : f_vb[63:0])
                       : fv_ux ? fv_win[63:0]
                       : fv_en ? {21'd0, fv_s + {8'd0, fv_o}, 21'd0, fv_b + {8'd0, fv_o}}
@@ -3401,7 +3414,7 @@ module smolrv64_core
       if (dead(icr_tag[RN_PBITS +: ROB_IDXB])) icr_v <= 1'b0;   // the kill (before the take: a new one wins)
       if (icr_take) begin
          icr_v <= 1'b1;  icr_data <= fi_res;
-         icr_hi <= f_vf ? vfp_res[127:64] : f_md ? vmd_res[127:64] : fv_op ? vu_res[127:64] : fv_res[127:64];
+         icr_hi <= f_vf ? vfp_res[127:64] : f_md ? vmd_res[127:64] : (fv_op | fv_el) ? vu_res[127:64] : fv_res[127:64];
          icr_tag <= {1'b0, f_rd_v, f_rd, f_rob, f_prd};   // the FPU's tag layout, never re-boxed
          icr_fflags <= {f_md ? vmd_sat : (fv_op & ~f_vf & ~vop_f(f_insn) & vu_sat), f_vf ? vfp_fl : fi_fl};
       end
@@ -4052,9 +4065,11 @@ module smolrv64_core
    integer     vlk;
    initial for (vlk = 0; vlk < 16; vlk = vlk + 1) vlf[vlk] = 8'd0;
    wire        vl_we    = fp_land & ft_vl;
-   // ...and by vsetvl's SYSQ fire, on a drained machine (no VL uop in flight: asserted)
+   // ...and by vsetvl's SYSQ fire, on a drained machine (no VL uop in flight: asserted), and by a
+   // fault-only-first trim, into the committed version (a VL uop landing with it is younger: killed)
    always @(posedge clk)
-      if (vl_we)      vlf[ft_prd[3:0]] <= fl_data[7:0];
+      if (ff_we)      vlf[cmt_vst[3:0]] <= {1'b0, sy_xve};
+      else if (vl_we) vlf[ft_prd[3:0]] <= fl_data[7:0];
       else if (sv_we) vlf[sv_vst[3:0]] <= sv_vl;
    // THE VECTOR FILE (SH_V): 64 registers of 128 bits, written by the vector unit's landing (rule B2),
    // read at j's tags (flops) for rs1, rs2, rs3 (v0) and the old destination
@@ -4395,7 +4410,7 @@ module smolrv64_core
    // a refetch at the head restores vz to 0: vstart is the CSR's then, exact (a trap may have set it)
    wire [VST_W-1:0] hd_vst     = sv_we ? sv_vst : cmt_vst;
    wire [VST_W-1:0] fe_red_vst = (m_red_fire | sy_red) ? {1'b0, hd_vst[VST_W-2:0]} : fr_set ? cf_vst : dr_vst;
-   assign redirect_target  = (sy_fire & sy_rp) ? sy_pc                      // a replay: the load again
+   assign redirect_target  = (sy_fire & (sy_rp | sy_ff)) ? sy_pc            // a replay, a trim: the instruction again
                            : sv_we             ? (sy_pc + PC4)             // vsetvl: refetch after it
                            : (sy_fire & sy_fi) ? (sy_pc + PC4)             // fence.i: refetch after it
                            : (csr_red | sy_red) ? csr_redir_tgt

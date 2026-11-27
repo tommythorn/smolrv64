@@ -1263,7 +1263,7 @@ or, for a multiply or divide, `smolrv64_vmd` (it holds the F stage: a multiply's
 three times, a divide's quotient a bit a cycle). Slides, gathers and vcompress are LMUL² uops, one a
 destination and source register; narrowing is two a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
-uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 7 bits and the place
+uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place
 16. Conformance: Simmerv's vector differential tests under the lockstep (`tools/vtest.sh`).
 
 **Vector floating point** (`docs/PLAN-2026-11-25-vector.md` §10): every OPFVV/OPFVF instruction at
@@ -1273,6 +1273,15 @@ cycle) and fp_divsqrt (one at a time). Widening operations widen exactly first a
 reductions are in element order through VH2; only active elements raise flags, which land with the
 uop like a scalar FP op's.
 
+**Element-wise accesses** (`docs/PLAN-2026-11-25-vector.md` §11): strided, indexed, segment, masked
+unit-stride and fault-only-first loads and stores. After the base's move-in into VH1 (a strided one's
+stride into VH3), every element and field (the fields padded to a power of two) is four uops: ADDR
+(its address into XH1), CTRL ({element, active} into XH4), the scalar LSU's access of one element
+(an inactive one is null), and INSERT into vd or, for a store, EXTRACT into VH0 before the access.
+XH1–XH4 are SH_IE's registers 33–36. At most 514 uops (e8, LMUL 8). A fault-only-first load's fault
+past element 0 is a replay at the SYSQ that first writes the element into the committed version's vl.
+vlm.v/vsm.v are unit-stride accesses of ceil(vl / 8) bytes.
+
 **Unit-stride loads** (`vle<eew>.v`, unmasked; EMUL = EEW/SEW * LMUL registers, one for a
 fractional EMUL; an EMUL above 8 or below 1/8 is illegal, as is the group past v31 or vill) go
 through the LSU an aligned doubleword at a time, so none straddles or crosses a page
@@ -1281,8 +1290,7 @@ through the LSU an aligned doubleword at a time, so none straddles or crosses a 
 OPMVV word) writes those two bounds into XH0, the integer-kind hidden register; then each
 doubleword k = 0 .. 2 * EMUL is a load into VH0 (an FLD of `[(b + 8k) & ~7]`, rs2 = XH0) followed
 by its packs: into one register of the group (k = 0, odd k, k = 2 * EMUL) or two (even k), each
-writing the register's bytes the doubleword holds that are in the access. 5 * EMUL + 3 uops; the
-uop index is 6 bits. The load's lane computes its doubleword's active bytes from rs1's low bits,
+writing the register's bytes the doubleword holds that are in the access. 5 * EMUL + 3 uops. The load's lane computes its doubleword's active bytes from rs1's low bits,
 XH0 and the immediate, and writes them beside the address (`u_lx`, `u_sx`: a vector-access bit,
 the count, the first one's offset, its element); M fills **a null load** (no active byte)
 translated, with no fault, at the DRAM base, whose doubleword the packs ignore, so it touches no

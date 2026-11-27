@@ -19,7 +19,7 @@ module smolrv64_vu
   (input  wire [31:0]  insn,
    input  wire [15:0]  pos,
    input  wire [127:0] va, vb, vm, vd,
-   input  wire [63:0]  s1,
+   input  wire [63:0]  s1, s2,
    input  wire [7:0]   vl,
    input  wire [6:0]   vstart_csr,
    input  wire [1:0]   vxrm,
@@ -50,6 +50,14 @@ module smolrv64_vu
    wire [7:0] vlmax = vlmax_of({2'b00, sew, lmul});
 
    wire c_mask = opi & ((f6[5:3] == 3'b011) | (f6 == 6'b010001) | (f6 == 6'b010011));  // compares, vmadc, vmsbc
+   // an element-wise access's uops (smolrv64_vdec.vh vel_*): role pos[12:11] (ADDR, CTRL, -, INSERT or
+   // EXTRACT), field pos[9:7], element pos[6:0]
+   wire c_vel  = is_vel(insn, 1'b0) | is_vel(insn, 1'b1);
+   wire [1:0] e_rl = pos[12:11];
+   wire [2:0] e_f  = pos[9:7];
+   wire [6:0] e_e  = pos[6:0];
+   wire [1:0] e_w  = vel_ix(insn) ? sew : vus_eew(insn);              // the data's log2 bytes
+   wire [3:0] e_nf = {1'b0, insn[31:29]} + 4'd1;
    wire c_madc = opi & ((f6 == 6'b010001) | (f6 == 6'b010011));
    wire c_mm   = opm & (f3 == 3'b010) & (f6[5:3] == 3'b011);
    wire c_wx   = opm & (f3 == 3'b010) & (f6 == 6'b010000);
@@ -247,7 +255,36 @@ module smolrv64_vu
       r_e = vd;  s_e = 1'b0;  wv = 128'd0;  wx = 128'd0;  act = 1'b0;  body = 1'b0;  found = 1'b0;
       ei = 8'd0;  cnt = 8'd0;  fst = 8'd0;  x = 64'd0;  y = 64'd0;  z = 64'd0;  acc = 64'd0;  a = 65'd0;
       gi = 9'd0;  sh = 7'd0;  nw = 2'd0;  ix = 5'd0;
-      if (c_fmv) begin
+      if (c_vel) begin
+         // ADDR: the base (VH1) + the element's offset; CTRL: {element, active}; INSERT: VH0 into the
+         // element of vd; EXTRACT: the element of vs3 into VH0
+         case (e_rl)
+           2'd0: begin
+              case (insn[27:26])
+                2'b00:   acc = (({57'd0, e_e} * {60'd0, e_nf}) + {61'd0, e_f}) << e_w;      // unit-stride segments
+                2'b10:   begin                                                              // strided
+                            acc = {61'd0, e_f} << e_w;
+                            for (e = 0; e < 7; e = e + 1) if (e_e[e]) acc = acc + (s2 << e);
+                         end
+                default: begin                                                              // indexed
+                            x   = eg(vb, vus_eew(insn), e_e[4:0] & ((5'd16 >> vus_eew(insn)) - 5'd1));
+                            acc = x + ({61'd0, e_f} << e_w);
+                         end
+              endcase
+              xr = s1 + acc;  xsel = 1'b1;
+           end
+           2'd1: begin
+              act = ({1'b0, e_e} >= vst) & ({1'b0, e_e} < vl) & (um | vm[e_e]) & ({1'b0, e_f} < e_nf);
+              xr = {56'd0, e_e, act};  xsel = 1'b1;
+           end
+           default: begin
+              ix = e_e[4:0] & ((5'd16 >> e_w) - 5'd1);
+              if (insn[5]) begin xr = eg(vb, e_w, ix);  xsel = 1'b1; end
+              else if (({1'b0, e_e} >= vst) & ({1'b0, e_e} < vl) & (um | vm[e_e]) & ({1'b0, e_f} < e_nf))
+                 res = ep(vd, e_w, ix, s1);
+           end
+         endcase
+      end else if (c_fmv) begin
          // vfmv.f.s: element 0, NaN-boxed into the f-register; vfmv.s.f: the scalar into element 0
          if (ffv) begin if ((vl != 8'd0) & (vst < vl)) res = ep(vd, sew, 5'd0, fs1); end
          else begin
