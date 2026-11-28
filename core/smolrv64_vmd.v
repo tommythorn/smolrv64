@@ -87,7 +87,7 @@ module smolrv64_vmd
    // ---- the held uop ----
    reg [31:0]  i_q;
    reg [15:0]  p_q;
-   reg [127:0] vd_q, vm_q, m1, m2, a1, dvb, dva;
+   reg [127:0] vd_q, vm_q, m1, m2, a1;
    reg [7:0]   vl_q, vs_q;
    reg [1:0]   rm_q;
    reg         busy;
@@ -118,7 +118,7 @@ module smolrv64_vmd
       if (start) begin
          i_q <= insn;  p_q <= pos;  vd_q <= vd;  vm_q <= vm;  vl_q <= vl;
          vs_q <= pos[15] ? 8'd0 : {1'b0, vstart_csr};  rm_q <= vxrm;
-         m1 <= sgi[0] ? vd : xs;  m2 <= ys;  a1 <= sgi[0] ? vb : vd;  dvb <= vb;  dva <= ys;
+         m1 <= sgi[0] ? vd : xs;  m2 <= ys;  a1 <= sgi[0] ? vb : vd;     // a divide's: vs2, vs1 (or the scalar)
       end
    end
 
@@ -129,7 +129,7 @@ module smolrv64_vmd
    reg  [63:0] mx, my;
    reg  [7:0]  mei;
    always @* begin
-      mx  = eg(m1, sew, mi);  my = eg(m2, sew, mi);
+      mx  = eg(m1, sew, dv ? de : mi);  my = eg(m2, sew, dv ? de : mi);   // a divide's element de, unsigned
       mx  = sg[5] ? sx(mx, sew) : mx;
       my  = sg[4] ? sx(my, sew) : my;
       mei = (wd ? (({5'd0, pr} << (3'd4 - {1'b0, sew})) >> 1) : ({5'd0, pr} << (3'd4 - {1'b0, sew}))) + {3'd0, mi};
@@ -170,11 +170,17 @@ module smolrv64_vmd
       end else if (sg[2]) z = sg[1] ? ac - lo : ac + lo;
       else z = sg[3] ? hi : lo;
    end
+   // THE DESTINATION, vd with the elements placed as they finish (a multiply's or a divide's)
    reg  [127:0] mr;
    reg          msat;
+   wire [7:0]   dei = ({5'd0, pr} << (3'd4 - {1'b0, sew})) + {3'd0, de};
+   wire         dpl = busy & dv & (dc > dw);                 // a divide's element is placed
+   reg  [63:0]  qq, rr;
    always @(posedge clk) begin
       if (start) begin mr <= vd;  msat <= 1'b0;  mfin <= 1'b0; end
-      else if (pv[PIPE-1]) begin
+      else if (dpl) begin
+         if ((dei >= vs_q) & (dei < vl_q) & (um | vm_q[dei[6:0]])) mr <= ep(mr, sew, de, zx(f6[1] ? rr : qq, sew));
+      end else if (pv[PIPE-1]) begin
          if (pa[PIPE-1]) begin mr <= ep(mr, wo, pj[PIPE-1], zx(z, wo));  msat <= msat | s_e; end
          if ({3'd0, pj[PIPE-1]} == neo - 8'd1) mfin <= 1'b1;
       end
@@ -183,16 +189,18 @@ module smolrv64_vmd
    // ---- the division: the magnitudes of element de, a quotient bit a cycle at SEW ----
    reg [63:0]  dq, dr, dd;                                   // the quotient (the dividend shifting out), remainder, divisor
    reg         nq, nr;                                       // the quotient's and the remainder's signs to restore
-   reg [127:0] dres;                                         // the elements placed so far
-   reg [63:0]  x, y, xa, ya, qq, rr;
+   reg [63:0]  x, y, xa, ya;
    reg [64:0]  t;
-   reg [7:0]   dei;
+   always @* begin
+      qq = nq ? -dq : dq;
+      rr = nr ? -dr : dr;
+      if (dd == 64'd0) qq = ~64'd0;                         // by zero: all ones; the remainder the dividend
+   end
    always @(posedge clk) begin
-      if (start) begin de <= 5'd0;  dc <= 7'd0;  dres <= vd; end
+      if (start) begin de <= 5'd0;  dc <= 7'd0; end
       else if (busy & dv) begin
          if (dc == 7'd0) begin
-            x  = eg(dvb, sew, de);
-            y  = eg(dva, sew, de);
+            x  = mx;  y = my;
             xa = sx(x, sew);  ya = sx(y, sew);
             nq <= f6[0] & (xa[63] ^ ya[63]);  nr <= f6[0] & xa[63];          // vdiv, vrem: signed
             if (f6[0] & xa[63]) x = zx(-x, sew);
@@ -205,17 +213,12 @@ module smolrv64_vmd
             else begin dr <= {dr[62:0], dq[63]};  dq <= {dq[62:0], 1'b0}; end
             dc <= dc + 7'd1;
          end else begin
-            dei = ({5'd0, pr} << (3'd4 - {1'b0, sew})) + {3'd0, de};
-            qq  = nq ? -dq : dq;
-            rr  = nr ? -dr : dr;
-            if (dd == 64'd0) qq = ~64'd0;                   // by zero: all ones; the remainder the dividend
-            if ((dei >= vs_q) & (dei < vl_q) & (um | vm_q[dei[6:0]])) dres <= ep(dres, sew, de, zx(f6[1] ? rr : qq, sew));
-            de <= de + 5'd1;  dc <= 7'd0;
+            de <= de + 5'd1;  dc <= 7'd0;                    // placed (dpl)
          end
       end
    end
 
-   always @(posedge clk) if (busy & fin) begin res <= dv ? dres : mr;  sat <= ~dv & msat; end
+   always @(posedge clk) if (busy & fin) begin res <= mr;  sat <= ~dv & msat; end
 endmodule
 
 `default_nettype wire
