@@ -106,7 +106,10 @@ module smolrv64_vu
                     : ((sew == 2'd1) & (s1[63:16] != 48'hffff_ffff_ffff)) ? 64'h7e00 : s1;
    wire [63:0] ss1  = ffv ? fs1 : s1;
    wire [63:0] scal = fvi ? (imu ? {59'd0, f1} : {{59{f1[4]}}, f1}) : ss1;
-   wire [8:0]  offs = (scal > 64'd255) ? 9'h1ff : {1'b0, scal[7:0]};   // a slide's or gather's, past any group at 256
+   // a slide's or gather's offset (the immediate, or the x-register's, past any group at 256), registered
+   reg  [8:0]  offs;
+   always @(posedge clk) if (start)
+      offs <= (insn_in[14:12] == 3'b011) ? {4'd0, insn_in[19:15]} : (s1 > 64'd255) ? 9'h1ff : {1'b0, s1[7:0]};
 
    // the rounding increment of v >> d, by vxrm (the spec's roundoff)
    function automatic rinc(input [63:0] v, input [5:0] d, input [1:0] rm);
@@ -156,64 +159,48 @@ module smolrv64_vu
       begin rev8w = 64'd0; for (b = 0; b < 8; b = b + 1) if (b < (1 << w)) rev8w[8*((1 << w) - 1 - b) +: 8] = v[8*b +: 8]; end
    endfunction
    // {saturated, result} of an element-wise operation at width w (x vs2's element, y the second
-   // operand's, both zero-extended), c v0's bit (a carry or borrow in, vmerge's select)
-   function automatic [64:0] alu(input [5:0] f, input m, input vi, input [1:0] w, input [63:0] x, input [63:0] y,
-                                 input c, input [1:0] rm);
-      reg [63:0]  sxx, syy, mx, mn;
-      reg [64:0]  s;
-      reg [6:0]   n, wb;
-      reg         lt, ltu, ov, hi, lo;
+   // operand's, both zero-extended), c v0's bit (a carry or borrow in, vmerge's select); fsh is the
+   // step's shifter's result for this operation and ri its rounding increment. ONE ADDER, 65 bits:
+   // the operands sign-extended for a signed operation, the second inverted to subtract, swapped for
+   // vrsub; its sign is the compares' (x - y < 0)
+   function automatic [64:0] alu(input [5:0] f, input m, input [1:0] w, input [63:0] x, input [63:0] y,
+                                 input c, input [1:0] rm, input [63:0] fsh, input ri);
+      reg [63:0]  mx, mn, sxx, syy;
+      reg [64:0]  s, xe, ye, p, q;
+      reg [6:0]   wb;
+      reg         sg, sb, ov, hi, lo;
       begin
          wb = 7'd8 << w;
-         sxx = sx(x, w);  syy = sx(y, w);
          mx = zx(~64'd0, w) >> 1;  mn = sx(mx + 64'd1, w);
-         n  = {1'b0, y[5:0]} & (wb - 7'd1);
-         lt = $signed(sxx) < $signed(syy);  ltu = x < y;
+         sg = m ? f[0] : ((f == 6'b000101) | (f == 6'b000111) | (f == 6'b100001) | (f == 6'b100011));
+         sb = m ? f[1] : ((f[5:1] == 5'b00001) | (f[5:2] == 4'b0001) | (f == 6'b010010) | (f[5:1] == 5'b10001));
+         sxx = sx(x, w);  syy = sx(y, w);
+         xe = sg ? {sxx[63], sxx} : {1'b0, x};
+         ye = sg ? {syy[63], syy} : {1'b0, y};
+         p  = (~m & (f == 6'b000011)) ? ye : xe;
+         q  = (~m & (f == 6'b000011)) ? xe : ye;
+         s  = p + (sb ? ~q : q) + {64'd0, (~m & (f == 6'b010000)) ? c : (~m & (f == 6'b010010)) ? ~c : sb};
          alu = 65'd0;
          if (~m) case (f)
-           6'b000000: alu[63:0] = x + y;
+           6'b000000, 6'b000010, 6'b000011, 6'b010000, 6'b010010: alu[63:0] = s[63:0];
            6'b000001: alu[63:0] = x & ~y;
-           6'b000010: alu[63:0] = x - y;
-           6'b000011: alu[63:0] = y - x;
-           6'b000100: alu[63:0] = ltu ? x : y;
-           6'b000101: alu[63:0] = lt ? x : y;
-           6'b000110: alu[63:0] = ltu ? y : x;
-           6'b000111: alu[63:0] = lt ? y : x;
+           6'b000100, 6'b000101, 6'b000110, 6'b000111: alu[63:0] = (s[64] ^ f[1]) ? x : y;   // min(u), max(u)
            6'b001001: alu[63:0] = x & y;
            6'b001010: alu[63:0] = x | y;
            6'b001011: alu[63:0] = x ^ y;
-           6'b010000: alu[63:0] = x + y + {63'd0, c};
-           6'b010010: alu[63:0] = x - y - {63'd0, c};
-           6'b010100, 6'b010101: begin
-              // vror (vror.vi's amount is {funct6[0], imm}), vrol
-              n = vi ? ({1'b0, f[0], y[4:0]} & (wb - 7'd1)) : n;
-              alu[63:0] = (~vi & f[0]) ? ((x << n) | (x >> (wb - n))) : ((x >> n) | (x << (wb - n)));
-              if (n == 7'd0) alu[63:0] = x;
-           end
+           6'b010100, 6'b010101: alu[63:0] = fsh;                                     // vror, vrol
            6'b010111: alu[63:0] = c ? y : x;
-           6'b100000: begin s = {1'b0, x} + {1'b0, y};  ov = (s >> wb) != 65'd0;  alu = {ov, ov ? zx(~64'd0, w) : s[63:0]}; end
-           6'b100001: begin s = {sxx[63], sxx} + {syy[63], syy};
-                         hi = $signed(s) > $signed({1'b0, mx});  lo = $signed(s) < $signed({mn[63], mn});
-                         alu = {hi | lo, hi ? mx : lo ? mn : s[63:0]}; end
-           6'b100010: begin ov = x < y;  alu = {ov, ov ? 64'd0 : x - y}; end
-           6'b100011: begin s = {sxx[63], sxx} - {syy[63], syy};
-                         hi = $signed(s) > $signed({1'b0, mx});  lo = $signed(s) < $signed({mn[63], mn});
-                         alu = {hi | lo, hi ? mx : lo ? mn : s[63:0]}; end
-           6'b100101: alu[63:0] = x << n;
-           6'b101000: alu[63:0] = x >> n;
-           6'b101001: alu[63:0] = $signed(sxx) >>> n;
-           6'b101010: alu[63:0] = (x >> n) + {63'd0, rinc(x, n[5:0], rm)};
-           6'b101011: begin s = {sxx[63], $signed(sxx) >>> n};                       // arithmetic, then the rounding
-                         alu[63:0] = s[63:0] + {63'd0, rinc(sxx, n[5:0], rm)}; end
+           6'b100000: begin ov = (s >> wb) != 65'd0;  alu = {ov, ov ? zx(~64'd0, w) : s[63:0]}; end
+           6'b100001, 6'b100011: begin
+              hi = $signed(s) > $signed({1'b0, mx});  lo = $signed(s) < $signed({mn[63], mn});
+              alu = {hi | lo, hi ? mx : lo ? mn : s[63:0]};
+           end
+           6'b100010: begin ov = s[64];  alu = {ov, ov ? 64'd0 : s[63:0]}; end
+           6'b100101, 6'b101000, 6'b101001: alu[63:0] = fsh;                          // vsll, vsrl, vsra
+           6'b101010, 6'b101011: alu[63:0] = fsh + {63'd0, ri};                       // vssrl, vssra
            default:   alu[63:0] = 64'd0;
          endcase
-         else case (f)
-           6'b001000: begin s = {1'b0, x} + {1'b0, y};  alu[63:0] = s[64:1] + {63'd0, rinc(s[63:0], 6'd1, rm)}; end
-           6'b001001: begin s = {sxx[63], sxx} + {syy[63], syy};  alu[63:0] = s[64:1] + {63'd0, rinc(s[63:0], 6'd1, rm)}; end
-           6'b001010: begin s = {1'b0, x} - {1'b0, y};  alu[63:0] = s[64:1] + {63'd0, rinc(s[63:0], 6'd1, rm)}; end
-           6'b001011: begin s = {sxx[63], sxx} - {syy[63], syy};  alu[63:0] = s[64:1] + {63'd0, rinc(s[63:0], 6'd1, rm)}; end
-           default:   alu[63:0] = 64'd0;
-         endcase
+         else if (f[5:2] == 4'b0010) alu[63:0] = s[64:1] + {63'd0, rinc(s[63:0], 6'd1, rm)};   // the averages
          alu[63:0] = zx(alu[63:0], w);
       end
    endfunction
@@ -279,7 +266,7 @@ module smolrv64_vu
    wire [63:0]  a_0   = (pr == 3'd0) ? eg(va, rw, 5'd0) : s1;
    wire [127:0] blw_b = ~(~128'd0 << base);
    wire [127:0] blw_q = ~(~128'd0 << ({5'd0, pq} << nl));
-   wire [7:0]   n_0   = pop128(c_cmpr ? (va & blw_q & ~(~128'd0 << vl)) : (am & vb & blw_b));
+   wire [7:0]   n_0   = pop128(c_wx ? (vb & am) : c_cmpr ? (va & blw_q & ~(~128'd0 << vl)) : (am & vb & blw_b));   // (and vcpop's)
    wire [63:0]  a_in  = first ? a_0 : a_q;
    reg  [7:0]   n0_q;                                              // ...registered by the operand stage
    wire [7:0]   n_in  = first ? n0_q : n_q;
@@ -308,31 +295,46 @@ module smolrv64_vu
    reg [4:0]   oix;
    reg         oact, obody, ob;
    reg [8:0]   gi;
-   reg [1:0]   nw;
+   reg [1:0]   nw, gw;
+   reg [4:0]   gix;
+   reg [63:0]  gx;
+   wire        c_sl = c_slup | c_sldn | c_s1up | c_s1dn | c_gat | c_gei;
    always @* begin
-      ox = 64'd0;  oy = 64'd0;  oz = 64'd0;  oix = j;  ob = 1'b0;  gi = 9'd0;  nw = 2'd0;
+      ox = 64'd0;  oy = 64'd0;  oz = 64'd0;  oix = j;  ob = 1'b0;  gi = 9'd0;
       oei = (c_wide ? (base >> 1) : base) + {3'd0, j};
       if (c_wide) oix = ({pr[0], 3'd0} >> sew) | j;
       if (c_nar) begin oix = ({ph, 3'd0} >> sew) | j;  oei = base + {3'd0, oix}; end
       if (c_cmpr) oei = ({5'd0, pq} << nl) + {3'd0, j};
       obody = bd[oei[6:0]];
       oact  = am[oei[6:0]];
-      ox    = (c_wide & ~c_wv) ? eg(vb, sew, oix) : eg(vb, (c_wide | c_nar) ? sew + 2'd1 : sew, j);
-      oy    = fvv ? eg(va, sew, oix) : zx(scal, sew);
+      // a slide's or gather's element oei takes the group's element gi (a gather's index from va)
+      oz = c_gei ? eg(va, 2'd1, {2'b00, oei[2:0]}) : eg(va, sew, j);
+      if (c_gei | (c_gat & fvv)) gi = (oz > 64'd255) ? 9'h1ff : {1'b0, oz[7:0]};
+      else if (c_gat) gi = offs;
+      else if (c_slup) gi = {1'b0, oei} - offs;
+      else if (c_s1up) gi = {1'b0, oei} - 9'd1;
+      else if (c_sldn) gi = (offs == 9'h1ff) ? 9'h1ff : {1'b0, oei} + offs;
+      else gi = {1'b0, oei} + 9'd1;
+      // vzext/vsext.vf8 (vs1 0001x), vf4 (0010x), vf2 (0011x): the narrow width
+      nw = sew - ((f1[2:1] == 2'b01) ? 2'd3 : (f1[2:1] == 2'b10) ? 2'd2 : 2'd1);
+      // THE ONE ELEMENT OF vb the uop reads, at its class's width and index: vs2's element j (a
+      // widening's oix of SEW, a narrowing's j of 2 * SEW), a slide's or gather's gi, vzext/vsext's
+      // oei at the narrow width, an element-wise access's indexed offset or extracted element
+      gw  = (c_wide & ~c_wv) ? sew : (c_wide | c_nar) ? sew + 2'd1 : sew;
+      gix = (c_wide & ~c_wv) ? oix : j;
+      if (c_sl) begin gw = sew;  gix = gi[4:0] & ((5'd16 >> sew) - 5'd1); end
+      else if (c_ext) begin gw = nw;  gix = oei[4:0] & ((5'd16 >> nw) - 5'd1); end
+      else if (c_vel) begin gw = (e_rl == 2'd0) ? vus_eew(insn) : e_w;  gix = e_e[4:0] & ((5'd16 >> gw) - 5'd1); end
+      gx  = eg(vb, gw, gix);
+      ox  = gx;
+      oy  = fvv ? eg(va, sew, oix) : zx(scal, sew);
       if (c_mask) begin
          oact = obody & (um | vm[oei[6:0]] | c_madc);  ob = vm[oei[6:0]];
       end else if (c_wide & ~c_wsll) begin
          if (~c_wv) ox = f6[0] ? sx(ox, sew) : ox;
          oy = f6[0] ? sx(oy, sew) : oy;
-      end else if (c_slup | c_sldn | c_s1up | c_s1dn | c_gat | c_gei) begin
-         // element oei takes the group's element gi: from vb when register pq holds it
-         oz = c_gei ? eg(va, 2'd1, {2'b00, oei[2:0]}) : eg(va, sew, j);            // an index
-         if (c_gei | (c_gat & fvv)) gi = (oz > 64'd255) ? 9'h1ff : {1'b0, oz[7:0]};
-         else if (c_gat) gi = offs;
-         else if (c_slup) gi = {1'b0, oei} - offs;
-         else if (c_s1up) gi = {1'b0, oei} - 9'd1;
-         else if (c_sldn) gi = (offs == 9'h1ff) ? 9'h1ff : {1'b0, oei} + offs;
-         else gi = {1'b0, oei} + 9'd1;
+      end else if (c_sl) begin
+         // element gi comes from vb when register pq holds it
          // a vrgatherei16 at SEW 8 holds a register's indices in two: uop ph takes elements ph * 8 ..
          if (oact & ~(c_gei & (sew == 2'd0) & (j[3] != ph))) begin
             if ((c_slup & ({1'b0, oei} < offs)) | (c_s1up & (oei == 8'd0))) begin
@@ -342,17 +344,14 @@ module smolrv64_vu
             end else if (gi >= {1'b0, vlmax}) begin
                ob = ~(c_slup | c_s1up) & (pq == 3'd0);  ox = 64'd0;
             end else if ((gi >> nl) == {6'd0, pq}) begin
-               ob = 1'b1;  ox = eg(vb, sew, gi[4:0] & ((5'd16 >> sew) - 5'd1));
+               ob = 1'b1;
             end
          end
       end else if (c_cmpr) begin
          ob = (oei < vl) & va[oei[6:0]];
       end else if (c_ext) begin
-         // vzext/vsext.vf8 (vs1 0001x), vf4 (0010x), vf2 (0011x): element oei of the group at SEW / f,
-         // in vs2's register oei / (n * f) (vb)
-         nw = sew - ((f1[2:1] == 2'b01) ? 2'd3 : (f1[2:1] == 2'b10) ? 2'd2 : 2'd1);
-         oz = eg(vb, nw, oei[4:0] & ((5'd16 >> nw) - 5'd1));
-         ox = f1[0] ? sx(oz, nw) : oz;
+         // vzext/vsext: element oei of the group at SEW / f, in vs2's register oei / (n * f) (vb)
+         ox = f1[0] ? sx(gx, nw) : gx;
       end else if (c_mun & (f1 == 5'b10000)) begin
          ob = vb[oei[6:0]];                                                       // viota
       end else if (c_cy) begin
@@ -381,15 +380,35 @@ module smolrv64_vu
    reg         s_n, xs_n, act;
    reg [63:0]  x, y, z;
    reg [64:0]  a;
+   reg [63:0]  fz, shh, shl, fsh;
+   reg [127:0] fsw;
+   reg [6:0]   sn, nr, ssa;
+   reg         ri;
    reg [64:0]  w5, hm, sm;
-   reg [6:0]   sh;
    reg [4:0]   ix;
    always @* begin
       pw_v = 1'b0;  pw_w = 2'd0;  pw_i = 5'd0;  pw_z = 64'd0;  pb_v = 1'b0;  pb_i = 7'd0;  pb_b = 1'b0;
       pf_v = 1'b0;  pf_d = vd;
       a_n = a_in;  n_n = n_in;  s_n = s_in;  xr_n = 64'd0;  xs_n = 1'b0;
       act = 1'b0;  x = x_q;  y = y_q;  z = 64'd0;  a = 65'd0;
-      w5 = 65'd0;  hm = 65'd0;  sm = 65'd0;  sh = 7'd0;  ix = 5'd0;
+      w5 = 65'd0;  hm = 65'd0;  sm = 65'd0;  ix = 5'd0;
+      // THE SHIFTER: every shift and rotate at SEW, the narrowing shift and vwsll are one funnel,
+      // {shh, shl} >> ssa (0 .. 64): a left shift by k is {x, 0} >> 64 - k, a rotate right the
+      // element repeated above itself, a rotate left by k one right by SEW - k; the rounding
+      // increment is of x's bits below the amount (a signed source's are the same)
+      fz  = f6[0] ? sx(x, sew + 2'd1) : x;                           // a narrowing's wide source
+      sn  = {1'b0, y[5:0]} & ((7'd8 << sew) - 7'd1);
+      nr  = fvi ? ({1'b0, f6[0], y[4:0]} & ((7'd8 << sew) - 7'd1)) : sn;   // vror.vi's amount is {funct6[0], imm}
+      shh = 64'd0;  shl = x;  ssa = sn;
+      if (c_nar) begin shh = {64{f6[0] & fz[63]}};  shl = fz;  ssa = {1'b0, y[5:0] & ((6'd16 << sew) - 6'd1)}; end
+      else if (c_wsll) begin shh = x;  shl = 64'd0;  ssa = 7'd64 - (y[6:0] & ((7'd16 << sew) - 7'd1)); end
+      else if (f6[5:1] == 5'b01010) begin
+         shh = (sew == 2'd3) ? x : 64'd0;  shl = (sew == 2'd3) ? x : x | (x << (7'd8 << sew));
+         ssa = (~fvi & f6[0]) ? (((7'd8 << sew) - nr) & ((7'd8 << sew) - 7'd1)) : nr;
+      end else if (f6 == 6'b100101) begin shh = x;  shl = 64'd0;  ssa = 7'd64 - sn; end
+      else if ((f6 == 6'b101001) | (f6 == 6'b101011)) begin shl = sx(x, sew);  shh = {64{shl[63]}}; end
+      fsw = {shh, shl} >> ssa;  fsh = fsw[63:0];
+      ri  = rinc(x, ssa[5:0], vxrm);
       if (c_vel) begin
          // ADDR: the base (VH1) + the element's offset; CTRL: {element, active}; INSERT: VH0 into the
          // element of vd; EXTRACT: the element of vs3 into VH0
@@ -398,8 +417,7 @@ module smolrv64_vu
               case (insn[27:26])
                 2'b00:   z = (({57'd0, e_e} * {60'd0, e_nf}) + {61'd0, e_f}) << e_w;        // unit-stride segments
                 2'b10:   z = sp_q + ({61'd0, e_f} << e_w);                                   // strided
-                default: z = eg(vb, vus_eew(insn), e_e[4:0] & ((5'd16 >> vus_eew(insn)) - 5'd1))   // indexed
-                           + ({61'd0, e_f} << e_w);
+                default: z = x + ({61'd0, e_f} << e_w);                                     // indexed
               endcase
               xr_n = s1 + z;  xs_n = 1'b1;
            end
@@ -409,7 +427,7 @@ module smolrv64_vu
            end
            default: begin
               ix = e_e[4:0] & ((5'd16 >> e_w) - 5'd1);
-              if (insn[5]) begin xr_n = eg(vb, e_w, ix);  xs_n = 1'b1; end
+              if (insn[5]) begin xr_n = x;  xs_n = 1'b1; end
               else if (({1'b0, e_e} >= vst) & ({1'b0, e_e} < vl) & (um | vm[e_e]) & ({1'b0, e_f} < e_nf))
                  wput(e_w, ix, s1);
            end
@@ -418,7 +436,6 @@ module smolrv64_vu
          // vfmv.f.s: element 0, NaN-boxed into the f-register; vfmv.s.f: the scalar into element 0
          if (ffv) begin if ((vl != 8'd0) & (vst < vl)) wput(sew, 5'd0, fs1); end
          else begin
-            x    = eg(vb, sew, 5'd0);
             xr_n = (sew == 2'd2) ? {32'hffff_ffff, x[31:0]} : (sew == 2'd1) ? {48'hffff_ffff_ffff, x[15:0]} : x;  xs_n = 1'b1;
          end
       end else if (c_mm) begin
@@ -437,7 +454,7 @@ module smolrv64_vu
                endcase
       end else if (c_wx) begin
          // vcpop.m, vfirst.m (vmv.x.s is smolrv64_core's)
-         xr_n = f1[0] ? ((mb != 128'd0) ? {57'd0, mfi} : ~64'd0) : {56'd0, pop128(mb)};  xs_n = 1'b1;
+         xr_n = f1[0] ? ((mb != 128'd0) ? {57'd0, mfi} : ~64'd0) : {56'd0, n0_q};  xs_n = 1'b1;
       end else if (c_mun & ~f1[4]) begin
          // vmsbf (bits below the first), vmsof (the first), vmsif (both), of the active elements
          pf_v = 1'b1;  pf_d = (vd & ~am) | (am & ((f1[1:0] == 2'b01) ? mbl : (f1[1:0] == 2'b10) ? mf : (mbl | mf)));
@@ -468,20 +485,17 @@ module smolrv64_vu
       end else if (c_wide) begin
          // register pr of the 2 * LMUL group of 2 * SEW: its n / 2 elements are the narrow sources'
          // elements (pr % 2) * n / 2 .. of their register pr / 2 (a .w form's vs2 is register pr)
-         if (c_wsll) z = x << (y[6:0] & ((7'd16 << sew) - 7'd1));
+         if (c_wsll) z = fsh;
          else z = f6[1] ? x - y : x + y;
          if (act_q) wput(sew + 2'd1, jq, zx(z, sew + 2'd1));
       end else if (c_nar) begin
          // register pr's elements ph * n / 2 .. of SEW, from the wide source vs2 + 2 pr + ph (vb); the
          // wide element is at most 64 bits (SEW 32): the shift, the rounding and the clip at 65
-         sh  = {1'b0, y[5:0] & ((6'd16 << sew) - 6'd1)};
-         z   = f6[0] ? sx(x, sew + 2'd1) : x;
-         w5  = {f6[0] & z[63], z};
-         if (f6[0]) w5 = $signed(w5) >>> sh;          // (a ?: with an unsigned arm would shift logically)
-         else       w5 = w5 >> sh;
+         z   = fz;
+         w5  = {f6[0] & fz[63], fsh};                 // the shifter's: fz >> its amount, at 65 bits
          if (f6[1]) begin
             // clipped: unsigned, any bit at or past SEW; signed, the bits from SEW - 1 up not all its sign
-            w5 = w5 + {64'd0, rinc(z, sh[5:0], vxrm)};
+            w5 = w5 + {64'd0, ri};
             hm = {1'b1, ~zx(~64'd0, sew)};
             sm = {1'b1, ~(zx(~64'd0, sew) >> 1)};
             if (~f6[0]) begin
@@ -522,7 +536,7 @@ module smolrv64_vu
          end else begin
             // one ALU: vmerge, vadc and vsbc (and vfmerge) write every body element, v0's bit (b_q,
             // only theirs is set) the select or the carry; the rest their active elements
-            a = alu(f6, opm, fvi, sew, x, y, b_q, vxrm);
+            a = alu(f6, opm, sew, x, y, b_q, vxrm, fsh, ri);
             if (c_cy ? body_q : act_q) wput(sew, jq, a[63:0]);
             if (act_q & ~c_cy) s_n = s_n | a[64];
          end
