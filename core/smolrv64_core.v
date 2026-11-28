@@ -877,6 +877,7 @@ module smolrv64_core
    // lands by the stage's tag like the FPU's.
    wire d_cls_m = d_gq[GC_M];
    // SYSTEM opcode (the irqop included), FENCE and FENCE.I (MISC-MEM, funct3 00x; CBO is 010),
+   // vsetvl (vtype from a register: it writes the decode state and refetches what follows),
    // and an instruction that traps at dispatch -- a fetch fault or an illegal instruction: every
    // one serialises and fires at the ROB head from the SYSQ's flops.
    `include "smolrv64_sysop.vh"

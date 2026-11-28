@@ -1516,7 +1516,8 @@ module tb;
    //   2 amo/lr/sc   3 fence   4 fence.i   5 cbo: waiting for older loads' and stores' addresses
    //   6 sfence.vma  7 another system op (xret, ecall, ebreak, wfi, the interrupt pseudo-op)
    //   8 an op that traps at dispatch (illegal, or a fetch fault)
-   localparam integer SER_N = 9;
+   //   9 vsetvl: it computes vtype and vl in the SYSQ and refetches what follows
+   localparam integer SER_N = 10;
    reg [63:0] ser_c [0:SER_N-1];
    reg [3:0]  ser_k_q, ser_kp, sp_k;          // the op in flight; the last classified cycle's; last cycle's in flight
    reg        sp_v, sp_rf, sp_inf, sp_m;      // last cycle: be:serialize, a refill, an op in flight, measured
@@ -1530,6 +1531,7 @@ module tb;
          else if (csr)                  ser_cls = ((i[13:12] == 2'b01) || (i[19:15] != 5'd0)) ? 4'd1 : 4'd0;
          else if (i[6:2] == 5'b00011)   ser_cls = fi ? 4'd4 : (i[14:12] == 3'b010) ? 4'd5 : 4'd3;
          else if (i[6:2] == 5'b11100)   ser_cls = ((i[14:12] == 3'b000) && (i[31:25] == 7'h09)) ? 4'd6 : 4'd7;
+         else if ((i[6:0] == 7'b1010111) && (i[14:12] == 3'b111) && (i[31:25] == 7'b1000000)) ser_cls = 4'd9;
          else                           ser_cls = 4'd15;   // not a serialising, CSR or CBO op
       end
    endfunction
@@ -1874,8 +1876,8 @@ module tb;
       $display("DISP-SIM queue head held with pops allowed (a serialise, CSR or CBO gate, the ROB or a room credit), cycles=%0d", ds_hd);
       $display("DISP-SIM lane schedulers: ready-not-picked entry-cycles=%0d (another lane picking nothing %0d) picks-past-an-older-ready=%0d | M-started accesses=%0d back-to-back=%0d",
                al_wait, al_wait_idle, al_young, ls_st, ls_b2b);
-      $display("SER-SIM be:serialize cycles by class: csr-read=%0d csr-write=%0d amo=%0d fence=%0d fence.i=%0d cbo=%0d sfence=%0d xret/ecall/ebreak/wfi/irq=%0d trap=%0d",
-               ser_c[0], ser_c[1], ser_c[2], ser_c[3], ser_c[4], ser_c[5], ser_c[6], ser_c[7], ser_c[8]);
+      $display("SER-SIM be:serialize cycles by class: csr-read=%0d csr-write=%0d amo=%0d fence=%0d fence.i=%0d cbo=%0d sfence=%0d xret/ecall/ebreak/wfi/irq=%0d trap=%0d vsetvl=%0d",
+               ser_c[0], ser_c[1], ser_c[2], ser_c[3], ser_c[4], ser_c[5], ser_c[6], ser_c[7], ser_c[8], ser_c[9]);
       $display("IQFULL-SIM be:iq-full cycles by the head's missing credit (a cycle can miss two): its-lane=%0d head-op=%0d fp-queue=%0d divide=%0d | its lane's alone=%0d, of them another lane with room=%0d",
                iq_c[0], iq_c[1], iq_c[2], iq_c[3], iq_c[4], iq_c[5]);
       $write("ROT-SIM instructions dispatched by lane:");
