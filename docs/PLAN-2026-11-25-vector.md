@@ -497,9 +497,10 @@ from binary32) and the 16-bit integers' to and from binary32; the rest at SEW 16
 The table's FP rows reuse the classes (element-wise, mask destination, widening, narrowing,
 reductions, slides); an FP scalar is an f-register source, so no move-in, and vfmv.f.s writes an
 f-register. `smolrv64_vfp` (it holds the F stage) uses the FPU's fp_fma and fp_divsqrt (§12): a register's
-elements (four at most) go through fp_fma an element a cycle, collected by tag, or fp_divsqrt one at
-a time; the compares, min/max, sign injection, classification and the 7-bit estimates (the spec's
-tables, case ROMs) are its own logic. A widening operation widens its narrow operands exactly first,
+elements (four at most) go through fp_fma an element a cycle or fp_divsqrt one at a time, each
+result placed into the destination as it returns (by its tag); the compares and min/max (one
+comparator, one min/max, the operands swapped for vmfgt/vmfge), sign injection, classification and the
+7-bit estimates (the spec's tables, case ROMs) are its own logic. A widening operation widens its narrow operands exactly first,
 then works at 2 * SEW, and a reduction is element by element in order through VH2, both as Simmerv;
 round-to-odd is RTZ with the sticky into the LSB; F2I to a 16-bit integer saturates the 32-bit one.
 Only active elements raise flags, which land with the uop as a scalar FP op's do. vfmerge, vfmv.v.f,

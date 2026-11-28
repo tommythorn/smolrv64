@@ -1283,7 +1283,9 @@ its requests take `u_fpu`'s port in `fp_unit`'s encoding with the tag's vector b
 results return to it, not to a register. It starts only when none of its elements is still in the
 FPU (a killed uop's), so every vector result is the running uop's. An element's operands (extracted,
 a widening one's widened) are registered before its operation, and its requests are registered and
-held until the FPU takes them. Widening operations
+held until the FPU takes them; a result is placed into the destination as it returns, one a cycle.
+Its compares and min/max are one comparator and one min/max. Out of context at 6.0 ns: 4.2 K LUTs
+(+0.686 ns). Widening operations
 widen exactly first and work at 2 * SEW;
 reductions are in element order through VH2; only active elements raise flags, which land with the
 uop like a scalar FP op's.

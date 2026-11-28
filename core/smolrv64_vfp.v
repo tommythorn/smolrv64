@@ -225,7 +225,7 @@ module smolrv64_vfp
 
    // ---- the element sequence ----
    reg [2:0]   ie;                      // the next element to issue
-   reg [63:0]  rv [0:3];                // the elements' results
+   reg [127:0] racc;                    // vd with the results placed as they come back
    reg [3:0]   rdy;
    reg [4:0]   fl;
    reg [63:0]  acc;                     // a reduction's running value
@@ -268,19 +268,25 @@ module smolrv64_vfp
    reg  [4:0]  cf;
    reg  [1:0]  cmpr;
    reg  [64:0] mm;
+   reg  [63:0] ca, cb;                  // the one compare's operands...
+   reg  [2:0]  cop;                     // ...and fcmp's op
    always @* begin
       ea = ea_q;  eb_ = eb_q;  ed = ed_q;  wfl = wfl_q;
       fop = 4'd4;  fsf = (wop == 2'd3) ? 2'd1 : (wop == 2'd2) ? 2'd0 : 2'd2;  fdf = fsf;  fil = 1'b0;  fiu = 1'b0;
       frtz = 1'b0;  frod = 1'b0;  uf = 1'b0;  ud = 1'b0;  sc = 1'b0;
-      fa = bx(ea, wop);  fb = bx(eb_, wop);  fc = bx(eb_, wop);  cr = 64'd0;  cf = 5'd0;  cmpr = 2'd0;  mm = 65'd0;
+      fa = bx(ea, wop);  fb = bx(eb_, wop);  fc = bx(eb_, wop);  cr = 64'd0;  cf = 5'd0;
+      // ONE compare and one min/max serve a reduction's min/max (acc, e), vfmin/vfmax (vs2, vs1) and
+      // the mask compares: vmfeq/vmfne FEQ, vmfle FLE, vmflt FLT, vmfgt FLT and vmfge FLE swapped
+      ca   = c_red ? acc : (c_cmp & f6[2] & f6[0]) ? eb_ : ea;
+      cb   = c_red ? ea  : (c_cmp & f6[2] & f6[0]) ? ea  : eb_;
+      cop  = ~c_cmp ? {2'b00, f6[1]} : ~f6[0] ? 3'b010 : (f6[1] ^ f6[2]) ? 3'b001 : 3'b000;
+      cmpr = (wop == 2'd3) ? fcmp_d(cop, ca, cb) : fcmp_s(cop, ca[31:0], cb[31:0]);
+      mm   = (wop == 2'd3) ? fminmax_d(f6[1], 1'b0, ca, cb, cmpr[0]) : fminmax_s(f6[1], 1'b0, ca[31:0], cb[31:0], cmpr[0]);
       if (c_red) begin
          // acc op element: a sum through fp_fma, min/max here
          if (~f6[2] | c_wred) begin uf = 1'b1;  fop = 4'd4;  fa = bx(acc, wop);  fc = bx(ea, wop); end
          else begin
-            sc = 1'b1;                                                     // min(acc, e), max(acc, e)
-            if (wop == 2'd3) begin cmpr = fcmp_d({2'b00, f6[1]}, acc, ea);  mm = fminmax_d(f6[1], 1'b0, acc, ea, cmpr[0]); end
-            else begin cmpr = fcmp_s({2'b00, f6[1]}, acc[31:0], ea[31:0]);  mm = fminmax_s(f6[1], 1'b0, acc[31:0], ea[31:0], cmpr[0]); end
-            cr = mm[63:0];  cf = {mm[64], 4'd0};
+            sc = 1'b1;  cr = mm[63:0];  cf = {mm[64], 4'd0};                // min(acc, e), max(acc, e)
          end
       end else if (c_cvt) begin
          uf = 1'b1;
@@ -318,26 +324,12 @@ module smolrv64_vfp
            6'b100100, 6'b111000: begin uf = 1'b1;  fop = 4'd6;  fa = bx(ea, wop);  fb = bx(eb_, wop); end  // vfmul, vfwmul
            6'b100000: begin ud = 1'b1;  fa = bx(ea, wop);  fb = bx(eb_, wop); end                         // vfdiv
            6'b100001: begin ud = 1'b1;  fa = bx(eb_, wop);  fb = bx(ea, wop); end                         // vfrdiv
-           6'b000100, 6'b000110: begin
-              sc = 1'b1;
-              if (wop == 2'd3) begin cmpr = fcmp_d({2'b00, f6[1]}, ea, eb_);  mm = fminmax_d(f6[1], 1'b0, ea, eb_, cmpr[0]); end
-              else begin cmpr = fcmp_s({2'b00, f6[1]}, ea[31:0], eb_[31:0]);  mm = fminmax_s(f6[1], 1'b0, ea[31:0], eb_[31:0], cmpr[0]); end
-              cr = mm[63:0];  cf = {mm[64], 4'd0};
-           end
+           6'b000100, 6'b000110: begin sc = 1'b1;  cr = mm[63:0];  cf = {mm[64], 4'd0}; end        // vfmin, vfmax
            6'b001000: begin sc = 1'b1;  cr = (wop == 2'd3) ? {eb_[63], ea[62:0]} : {32'd0, eb_[31], ea[30:0]}; end
            6'b001001: begin sc = 1'b1;  cr = (wop == 2'd3) ? {~eb_[63], ea[62:0]} : {32'd0, ~eb_[31], ea[30:0]}; end
            6'b001010: begin sc = 1'b1;  cr = (wop == 2'd3) ? {eb_[63] ^ ea[63], ea[62:0]} : {32'd0, eb_[31] ^ ea[31], ea[30:0]}; end
            6'b011000, 6'b011001, 6'b011011, 6'b011100, 6'b011101, 6'b011111: begin
-              // vmfeq (FEQ), vmfle (FLE), vmflt (FLT), vmfne (not FEQ), vmfgt (FLT, swapped), vmfge (FLE, swapped)
-              sc = 1'b1;
-              case (f6[2:0])
-                3'b000, 3'b100: cmpr = (wop == 2'd3) ? fcmp_d(3'b010, ea, eb_) : fcmp_s(3'b010, ea[31:0], eb_[31:0]);
-                3'b001:         cmpr = (wop == 2'd3) ? fcmp_d(3'b000, ea, eb_) : fcmp_s(3'b000, ea[31:0], eb_[31:0]);
-                3'b011:         cmpr = (wop == 2'd3) ? fcmp_d(3'b001, ea, eb_) : fcmp_s(3'b001, ea[31:0], eb_[31:0]);
-                3'b101:         cmpr = (wop == 2'd3) ? fcmp_d(3'b001, eb_, ea) : fcmp_s(3'b001, eb_[31:0], ea[31:0]);
-                default:        cmpr = (wop == 2'd3) ? fcmp_d(3'b000, eb_, ea) : fcmp_s(3'b000, eb_[31:0], ea[31:0]);
-              endcase
-              cr = {63'd0, cmpr[0] ^ (f6[2:0] == 3'b100)};  cf = {cmpr[1], 4'd0};
+              sc = 1'b1;  cr = {63'd0, cmpr[0] ^ (f6[2:0] == 3'b100)};  cf = {cmpr[1], 4'd0};   // vmfne: not FEQ
            end
            default: begin                                                                                 // the FMAs
               uf = 1'b1;  fop = 4'd0;
@@ -410,7 +402,6 @@ module smolrv64_vfp
    reg  [68:0] n16r;
    reg  [63:0] fma_rr;
    reg  [4:0]  fma_rf, fl_n;
-   integer     k;
    // the control: clear first (a kill or a redirect drops the uop)
    always @(posedge clk) begin
       if (clear | reset) begin busy <= 1'b0;  done <= 1'b0; end
@@ -444,6 +435,22 @@ module smolrv64_vfp
          busy <= 1'b0;  done <= 1'b1;
       end
    end
+   // AN ELEMENT'S RESULT IS PLACED AS IT COMES BACK: one a cycle, as a uop's elements take one path
+   // (computed here as they leave the issue stage, from fp_fma, or from fp_divsqrt), and only an
+   // active element issues; a reduction's results go to acc instead
+   reg         pw;
+   reg  [1:0]  pk;
+   reg  [63:0] pv;
+   wire [7:0]  pg = gidx({1'b0, pk});
+   always @* begin
+      pw = 1'b0;  pk = iq[1:0];  pv = cr;
+      if (ev & act_q & sc) pw = ~c_red;
+      else if (fma_ov) begin pw = ~c_red;  pk = fma_t;  pv = fma_rr; end
+      else if (ds_ov) begin pw = 1'b1;  pk = ds_t;  pv = ds_r; end
+   end
+   always @(posedge clk)
+      if (~reset & busy & ~fin & ((ev & act_q & sc) + fma_ov + ds_ov > 2'd1))
+         $fatal(1, "smolrv64_vfp: two element results in one cycle (sc %b fma %b ds %b)", ev & act_q & sc, fma_ov, ds_ov);
    // an fp_fma result: round to odd's sticky into the LSB, an F2I to 16 bits saturated
    always @* begin
       fma_rr = fma_r;  fma_rf = fma_f;  n16r = 69'd0;
@@ -454,20 +461,21 @@ module smolrv64_vfp
    always @(posedge clk) begin
       if (start) begin
          i_q <= insn;  p_q <= pos;  va_q <= va;  vb_q <= vb;  vm_q <= vm;  vd_q <= vd;  s1_q <= s1;  vl_q <= vl;
+         racc <= vd;
          vs_q <= pos[15] ? 8'd0 : {1'b0, vstart_csr};  rm_q <= frm;
          // a reduction's running value: vs1's element 0 at register 0, else VH2's (s1)
          acc  <= (pos[2:0] == 3'd0) ? eg(va, ((insn[31:28] == 4'b1100) ? pos[14:13] + 2'd1 : pos[14:13]), 5'd0) : s1;
       end else if (busy & ~fin) begin
          if (ev) begin
-            if (~act_q) rv[iq[1:0]] <= 64'd0;
-            else if (sc) begin rv[iq[1:0]] <= cr;  if (c_red) acc <= cr; end
-            else if (fma_iv) begin fop_q <= fop;  iu_q <= fiu;  rod_q <= frod; end
+            if (act_q & sc & c_red) acc <= cr;
+            else if (act_q & ~sc & fma_iv) begin fop_q <= fop;  iu_q <= fiu;  rod_q <= frod; end
          end
          if ((ie < ne) & (~ev | i_go)) begin
             iq <= ie;  act_q <= act;  ea_q <= xa;  eb_q <= xb;  ed_q <= xd;  wfl_q <= xfl;
          end
-         if (fma_ov) begin rv[fma_t[1:0]] <= fma_rr;  if (c_red) acc <= fma_rr; end
-         if (ds_ov) rv[ds_t[1:0]] <= ds_r;
+         if (fma_ov & c_red) acc <= fma_rr;
+         if (pw) racc <= c_cmp ? (racc | ({127'd0, pv[0]} << pg[6:0])) & ~({127'd0, ~pv[0]} << pg[6:0])
+                               : ep(racc, wdst, c_nar ? ({2'd0, ph, 2'd0} >> (sew - 2'd1)) + {2'd0, pk} : {3'd0, pk}, pv);
       end
    end
 
@@ -475,21 +483,14 @@ module smolrv64_vfp
    reg [127:0] r_e;
    reg [63:0]  xr_n;
    reg         xs_n;
-   reg [7:0]   g;
    always @* begin
-      r_e = vd_q;  g = 8'd0;  xr_n = 64'd0;  xs_n = 1'b0;
+      r_e = racc;  xr_n = 64'd0;  xs_n = 1'b0;
       if (c_red & px) begin
+         r_e = vd_q;
          if ((vl_q != 8'd0) & (vs_q == 8'd0)) r_e = ep(vd_q, c_wred ? sew + 2'd1 : sew, 5'd0, s1_q);
       end else if (c_red) begin
          xr_n = (c_wred ? sew + 2'd1 : sew) == 2'd2 ? {32'hffff_ffff, acc[31:0]} : acc;  xs_n = 1'b1;
-      end else
-         for (k = 0; k < 4; k = k + 1) if (k < ne) begin
-            g = gidx(k[2:0]);
-            if ((g >= vs_q) & (g < vl_q) & (um | vm_q[g[6:0]])) begin
-               if (c_cmp) r_e[g[6:0]] = rv[k][0];
-               else r_e = ep(r_e, wdst, c_nar ? ({2'd0, ph, 2'd0} >> (sew - 2'd1)) + k[4:0] : k[4:0], rv[k]);
-            end
-         end
+      end
    end
    always @(posedge clk) if (busy & fin) begin res <= r_e;  xr <= xr_n;  xsel <= xs_n;  flags <= fl; end
 endmodule
