@@ -16,6 +16,7 @@
 #      element 6 (tval the page, vstart 6, elements 0..5 loaded); the handler maps it, the retry loads
 #      the rest
 #  12  ...and with vl 6, the same access touches nothing in the unmapped page: no fault
+#  13  ...and vle8ff.v with vl 16 trims vl to 6 instead: no trap, and the hart stays in S-mode
 #
 # A trap is counted in s5 (mcause in s3, mtval in s4); with s6 nonzero the handler records vstart in
 # s9, writes s6 to the PTE at s7 and retries, else returns past the instruction. An ecall from S ends
@@ -273,6 +274,27 @@ s_start:
 	li	a1, 0xffffffffffffffff
 	call	chk
 	bnez	a0, fail12s
+	# 13: vle8ff.v, vl 16 from 6 bytes before the unmapped page: no trap, vl trimmed to 6, elements
+	# 0..5 loaded, and the hart still in S-mode (an mscratch read is illegal there: one trap)
+	li	t0, -1
+	vsetvli	t1, x0, e8, m1, ta, ma
+	vmv.v.x	v22, t0
+	vsetivli	t0, 16, e8, m1, ta, ma
+	li	a4, 0x40000ffa
+	vle8ff.v	v22, (a4)
+	bnez	s5, fail13
+	csrr	t1, vl
+	li	t2, 6
+	bne	t1, t2, fail13
+	vmv1r.v	v31, v22
+	li	a0, 0xffff241d160f0801
+	li	a1, 0xffffffffffffffff
+	call	chk
+	bnez	a0, fail13
+	csrr	t1, mscratch
+	li	t2, 1
+	bne	s5, t2, fail13
+	li	s5, 0
 	# 11: vl 16 faults at element 6
 	la	s7, pt0
 	addi	s7, s7, 8
@@ -326,6 +348,8 @@ fail11s:	li	a0, 23
 fail12:	li	a0, 25
 	ecall
 fail12s:	li	a0, 25
+	ecall
+fail13:	li	a0, 27
 	ecall
 
 	# a0 = 0 when v31 holds {a1, a0}

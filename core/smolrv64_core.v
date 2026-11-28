@@ -2931,8 +2931,10 @@ module smolrv64_core
    reg [6:0]          sy_xve;            // a vector access's fault: the element vstart takes
    reg                sy_qf;     // the trap is a queue entry's translation fault (the op is a load or store)
    reg                sy_vs;     // a vsetvl: it computes vtype and vl here, writes the VL file and refetches
+   reg                sy_sop;    // a system or CSR instruction: the one kind csr_file executes (a trap from dispatch,
+                                 // a fence, a vsetvl and a queue entry's record each leave it alone)
    reg [63:0]         sy_src2;   // ...from rs2 (its vtype) and rs1 (sy_src)
-   initial begin sy_vs = 1'b0; sy_v = 1'b0; sy_head_q = 1'b0; sy_xt = 1'b0; sy_fn = 1'b0; sy_fi = 1'b0; sy_rp = 1'b0; sy_qf = 1'b0; sy_instret = 1'b0; end
+   initial begin sy_vs = 1'b0; sy_v = 1'b0; sy_head_q = 1'b0; sy_xt = 1'b0; sy_fn = 1'b0; sy_fi = 1'b0; sy_rp = 1'b0; sy_qf = 1'b0; sy_sop = 1'b0; sy_instret = 1'b0; end
    // A QUEUE ENTRY WHOSE TRANSLATION FAULTED TRAPS FROM HERE. It never completes (a load is never
    // sent, a store never commits), so its op reaches the ROB head and stays; its record then loads
    // the SYSQ as a trap from dispatch does, and fires through sy_fire, the one trap gate. The SYSQ
@@ -3034,6 +3036,7 @@ module smolrv64_core
          sy_pc <= ya_pc; sy_seq <= ya_seq; sy_insn <= ya_insn;
          sy_xt <= ya_trap;  sy_rp <= 1'b0;  sy_ff <= 1'b0;
          sy_vs <= ~ya_trap & is_vsetvl(ya_insn);  sy_src2 <= l_rs2[0];
+         sy_sop <= ~ya_trap & ~is_vsetvl(ya_insn) & (ya_insn[6:2] != 5'b00011);
          sy_fn <= ~ya_trap & (ya_insn[6:2] == 5'b00011);
          sy_fi <= ~ya_trap & (ya_insn[6:2] == 5'b00011) & ya_insn[12];
          sy_xcause <= ya_fault ? ya_fault_cause : 4'd2;
@@ -3047,6 +3050,7 @@ module smolrv64_core
          sy_pc  <= {{(PCW-39){qfr_pc[38]}}, qfr_pc};
          sy_seq <= qfr_seq;
          sy_xt <= ~qfr_rp & ~qf_ff;  sy_rp <= qfr_rp;  sy_ff <= qf_ff;  sy_fn <= 1'b0;  sy_fi <= 1'b0;  sy_qf <= 1'b1;  sy_vs <= 1'b0;
+         sy_sop <= 1'b0;
          sy_xcause <= qfr_fc;
          sy_xtval  <= {qfr_va[63:3], qfr_va[2:0] | qfr_ve[9:7]};  sy_xve <= qfr_ve[6:0];
       end
@@ -3060,6 +3064,9 @@ module smolrv64_core
          $fatal(1, "smolrv64_core: a system op dropped behind a queue entry's record is that entry (rob %0d)", sy_rob);
       if (qf_in & sy_v & ~sy_is_csr)      $fatal(1, "smolrv64_core: a queue entry's fault displaces a SYSQ op that is not a younger CSR op");
       if (qf_sq & qf_lq)                 $fatal(1, "smolrv64_core: a load and a store both fault as the ROB head");
+      if (sy_fire & sy_sop & (sy_xt | sy_fn | sy_rp | sy_ff | sy_vs | sy_qf))
+         $fatal(1, "smolrv64_core: csr_file executes a SYSQ op of another kind (pc %h: trap %b fence %b replay %b trim %b vsetvl %b record %b)",
+                sy_pc, sy_xt, sy_fn, sy_rp, sy_ff, sy_vs, sy_qf);
       // (a queue entry's trap is a load's or store's: younger work may be in flight, and dies)
       // (a CSR op does not drain: younger work may be in flight; M yields to it, see m_done)
       if (sy_fire & ~sy_qf & ~sy_is_csr & m_valid) $fatal(1, "smolrv64_core: a system op fires with M busy (pc %h): the drain is broken", sy_pc);
@@ -4038,7 +4045,7 @@ module smolrv64_core
       // unit's redirect and trap-target logic -- with the full m_done, build D of 2026-09-04
       // had 1357 near-critical endpoints starting at m_addr: dTLB compare -> lsu_done ->
       // m_done -> upd_valid -> mepc/priv -> the vectored trap-target adder -> fe_red_tgt_q.
-      .upd_valid(sy_fire & ~sy_xt & ~sy_fn & ~sy_rp & ~sy_vs), .upd_is_csr(sy_is_csr), .upd_func(sy_func),   // the SYSQ's flops (C3 step 3)
+      .upd_valid(sy_fire & sy_sop), .upd_is_csr(sy_is_csr), .upd_func(sy_func),   // the SYSQ's flops (C3 step 3)
       .upd_addr(sy_addr),
       .upd_src(sy_src),
       .upd_pc(sy_pc));

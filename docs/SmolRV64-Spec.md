@@ -1301,7 +1301,8 @@ stride into VH3), every element and field (the fields padded to a power of two) 
 (its address into XH1), CTRL ({element, active} into XH4), the scalar LSU's access of one element
 (an inactive one is null), and INSERT into vd or, for a store, EXTRACT into VH0 before the access.
 XH1–XH4 are SH_IE's registers 33–36. At most 514 uops (e8, LMUL 8). A fault-only-first load's fault
-past element 0 is a replay at the SYSQ that first writes the element into the committed version's vl.
+past element 0 is a replay at the SYSQ that first writes the element into the committed version's vl;
+like every SYSQ kind but a system or CSR instruction, it leaves `csr_file` alone (`sy_sop`, asserted).
 vlm.v/vsm.v are unit-stride accesses of ceil(vl / 8) bytes.
 
 **Unit-stride loads** (`vle<eew>.v`, unmasked; EMUL = EEW/SEW * LMUL registers, one for a
@@ -1321,7 +1322,8 @@ byte and tval with that byte's address (`fve_l`, `fve_s` beside `fva_*`); every 
 is loaded, as elements start on doubleword boundaries for an element-aligned base (a misaligned
 one is loaded as well, the straddling element at vstart). The retry cracks the whole instruction
 again: doublewords before vstart are null and the packs keep the prestart bytes. Directed test:
-`core/directed/vle.S` (a tail ending at an unmapped page, a page fault mid-register retried).
+`core/directed/vle.S` (a tail ending at an unmapped page, a page fault mid-register retried, a
+fault-only-first load trimmed there in S-mode).
 
 **Unit-stride stores** (`vse<eew>.v`, unmasked, the same legality) are the base's move-in and the
 end, then each doubleword k = 0 .. 2 * EMUL an extract and a store: 4 * EMUL + 4 uops. The extract
