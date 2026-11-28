@@ -2,8 +2,9 @@
 ![SmolRV64 running QHD X11, Quake, mp3s, ...](docs/images/desktop.jpg)
 
 SmolRV64 is a 64-bit RISC-V application processor, written from scratch in Verilog, that
-boots stock Ubuntu on a Kintex UltraScale+ FPGA at 166.67 MHz and runs Geekbench on it.
-It is a four-wide out-of-order machine with register renaming, a decoupled fetch stream
+implements RVA23U64, boots stock Ubuntu 26.10 on a Kintex UltraScale+ FPGA at 166.67 MHz and
+runs Geekbench on it.
+It is a four-wide out-of-order machine with register renaming, a vector unit (VLEN 128), a decoupled fetch stream
 over a virtually tagged 128 KiB instruction cache, a scheduler per lane, a load queue and a senior
 store queue, non-blocking tagged loads into a non-blocking 128 KiB data cache, a tagged
 four-deep FPU pipeline, a 2 MiB second-level cache in UltraRAM, and coherent DMA: every
@@ -24,15 +25,15 @@ change has to boot Ubuntu to a login prompt on the board with zero faults before
 | CoreMark 1.0, the RTL in lockstep simulation, 2026-10-31 | **5.51** CoreMark/MHz: 181,341 cycles an iteration, the standard 2K performance run's CRCs (`-O2` with the full `-march`; `make run B=coremark`); with an ideal frontend 6.96 (143,756 cycles): 79% |
 | `sha256sum` of a 30 MB file, board, 2026-11-07 | IPC 3.07 to 3.10 over three runs, 23 cycles per byte (`perf stat` on a tmpfs file; 1.56 to 1.63 and 43 on 2026-09-25) |
 | Clock | 166.67 MHz on the XCKU5P (a 6.000 ns cycle), closed four-wide; DDR4 at 333 MHz |
-| Software | OpenSBI and mainline Linux; Ubuntu 25.04 boots over an NFS root through the core's own virtio-net |
+| ISA | RVA23U64: RV64IMAFDCV, VLEN 128, with Zvbb, Zvfhmin and Zvkt and RVA23's scalar extensions (the device tree's `riscv,isa` lists them all) |
+| Software | OpenSBI and mainline Linux; Ubuntu 26.10, built for RVA23, boots over an NFS root through the core's own virtio-net, and so does 25.04 |
 
 **Why three bars are so short.** Gaussian Blur, Structure from Motion and Machine Learning
 score 2, 4 and 1. They are SIMD-shaped kernels: Machine Learning executes about six billion
-scalar instructions per image, where Geekbench's reference machine uses SIMD, and this core has
-no vector extension. Its hot loop, a naive SGEMM, walks a column of a matrix at a 2048- or
-4096-byte stride, which puts every element of a column in one set of the data cache, whose 32
-ways hold 32 of them; the 2048-entry dTLB keeps the walk out of the page walker. A vector unit is the larger lever on all three,
-and whether one fits without giving up the clock is an open question.
+scalar instructions per image, where Geekbench's reference machine uses SIMD. Its hot loop, a
+naive SGEMM, walks a column of a matrix at a 2048- or 4096-byte stride, which puts every
+element of a column in one set of the data cache, whose 32 ways hold 32 of them; the
+2048-entry dTLB keeps the walk out of the page walker. These scores predate the vector unit.
 
 ## Why it is interesting
 
