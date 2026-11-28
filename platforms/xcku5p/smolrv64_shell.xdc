@@ -75,6 +75,15 @@ set_multicycle_path -setup 2 -end -from [get_clocks probe_clk] \
     -to [get_cells -hier -filter {NAME =~ *probe_sync/c_*_reg* || NAME =~ *probe_sync/m_tf_reg}]
 set_multicycle_path -hold 1 -end -from [get_clocks probe_clk] \
     -to [get_cells -hier -filter {NAME =~ *probe_sync/c_*_reg* || NAME =~ *probe_sync/m_tf_reg}]
+# The request's ready (probe_sync/promise) changes only at the other edges, a ui_clk cycle after a
+# probe_clk edge, so its hold is against the probe_clk edge 3 ns before its launch. Vivado's default
+# hold check of a ui_clk -> probe_clk path takes a launch at the ui_clk edge on probe_clk's own
+# instead: requirement 0 against probe_clk's ~2 ns of extra insertion delay. The promise enables the
+# L2's 512-bit write-back data (rv_l2 d_q_wdata), and at that requirement the router pads all 512
+# loads by ~1.5 ns (5bb3beae's draw: THS -786 ns into rip-up, setup -0.25 -> -0.70 ns across
+# routing). Multicycle hold 1 from the launch clock moves the check to the edge it launches at.
+set_multicycle_path -hold 1 -start -from [get_cells -hier -filter {NAME =~ *probe_sync/promise_reg*}] \
+    -to [get_clocks -of_objects [get_pins -hier -filter {NAME =~ *probe_clk_buf/O}]]
 
 # The pixel clock is an MMCM output fed from ui_clk, so Vivado would time ui_clk <-> pixel clock
 # as RELATED clocks at an off-integer ratio (and DRP retunes it at run time anyway). Every

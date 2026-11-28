@@ -14,8 +14,10 @@
 // edge (timed as a multicycle path of 2: the XDC's ddr_port_sync constraints).
 // clk_m -> clk_p: everything the port sees (the request's ready, the read beats, the write dones)
 // changes only at the other edges, one ui cycle after a clk_p edge, so the next clk_p edge samples
-// it with Vivado's default analysis (setup 3 ns plus the skew, hold the skew's margin). The read
-// beats and write dones land in a clk_p register first, by the core: the route from their launch
+// it with setup 3 ns plus the skew and hold 3 ns less the skew. Vivado's default setup check is
+// that; its default hold check takes a launch at a CAP edge, which none of them has, so the promise
+// (a 512-load enable) carries a multicycle hold in the XDC that moves the check to its own edge.
+// The read beats and write dones land in a clk_p register first, by the core: the route from their launch
 // registers, by the controller, is register to register.
 //
 // THE HANDSHAKE. The request's ready is a promise made at the edge before a CAP: the capture register
