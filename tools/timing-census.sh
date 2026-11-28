@@ -14,8 +14,8 @@ VIVADO_DIR=${VIVADO_DIR:-$HOME/Xilinx/2025.1/Vivado}
 VIV="env LD_LIBRARY_PATH=$VIVADO_DIR/lib/lnx64.o/Ubuntu/24 $VIVADO_DIR/bin/vivado -mode batch -nojournal -nolog"
 txts=()
 for d in "${dcps[@]}"; do
-   n=$(basename "$(dirname "$(readlink -f "$d")")")
-   (cd "$out" && $VIV -source "$here/timing-census.tcl" -tclargs "$(readlink -f "$d")" "$n.txt" > "$n.log" 2>&1) \
+   a=$(readlink -f "$d"); n=$(basename "$(dirname "$a")")
+   (cd "$out" && $VIV -source "$here/timing-census.tcl" -tclargs "$a" "$n.txt" > "$n.log" 2>&1) \
       || { echo "timing-census: Vivado failed on $d (log: $out/$n.log)"; exit 1; }
    txts+=("$out/$n.txt")
 done
