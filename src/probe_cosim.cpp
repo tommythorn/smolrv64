@@ -373,7 +373,13 @@ void step_compare(const SimmervRetire& dut, uint64_t mtimecmp, bool seip) {
     const bool irq_op_sync_trap = dut.insn == 0x7f000073u && dut.trapped &&
                                   ref.trapped && dut.trap_cause == ref.trap_cause &&
                                   (dut.trap_cause >> 63) == 0;
-    const bool insn_ok = ref_compressed || irq_op_sync_trap ||
+    // csrr rd, vl (csrrs/csrrc with rs1 x0, csrrsi/csrrci with uimm 0) is one in-core uop, and the
+    // probe reports its word, the OPMVV VWXUNARY0 with vs1 11110 (smolrv64_vdec.vh vrdvl_word): it
+    // stands for that read of vl into the same rd.
+    const bool rdvl_ok = (dut.insn & 0xfffff07fu) == 0x420f2057u &&
+                         (ref.insn & 0xfff8207fu) == 0xc2002073u &&
+                         ((dut.insn ^ ref.insn) & 0xf80u) == 0;
+    const bool insn_ok = ref_compressed || irq_op_sync_trap || rdvl_ok ||
                          (canon_insn(dut.insn) == canon_insn(ref.insn));
     const bool rdval_ok = dut.rd_kind == 0 || dut.rd_val == ref.rd_val;
 

@@ -17,6 +17,8 @@
 #      the rest
 #  12  ...and with vl 6, the same access touches nothing in the unmapped page: no fault
 #  13  ...and vle8ff.v with vl 16 trims vl to 6 instead: no trap, and the hart stays in S-mode
+#  14  vle64ff.v with vl 2 from 8 bytes before the page trims vl to 1
+#  15  vle8ff.v from the unmapped page faults at element 0: a load page fault, vl kept
 #
 # A trap is counted in s5 (mcause in s3, mtval in s4); with s6 nonzero the handler records vstart in
 # s9, writes s6 to the PTE at s7 and retries, else returns past the instruction. An ecall from S ends
@@ -295,6 +297,41 @@ s_start:
 	li	t2, 1
 	bne	s5, t2, fail13
 	li	s5, 0
+	# 14: vle64ff.v, vl 2 from 8 bytes before the unmapped page: element 1 is there, so vl is trimmed
+	# to 1, element 0 loaded, element 1 kept
+	li	a4, 0x40000ff8
+	li	t0, 0xaa
+	sb	t0, 0(a4)
+	li	t0, 0xbb
+	sb	t0, 1(a4)
+	li	t0, -1
+	vsetvli	t1, x0, e8, m1, ta, ma
+	vmv.v.x	v23, t0
+	vsetivli	t0, 2, e64, m1, ta, ma
+	vle64ff.v	v23, (a4)
+	bnez	s5, fail14
+	csrr	t1, vl
+	li	t2, 1
+	bne	t1, t2, fail14
+	vmv1r.v	v31, v23
+	li	a0, 0x241d160f0801bbaa
+	li	a1, 0xffffffffffffffff
+	call	chk
+	bnez	a0, fail14
+	# 15: vle8ff.v from the unmapped page itself: element 0 faults, a load page fault (tval the page)
+	# that returns past it, vl kept
+	vsetivli	t0, 16, e8, m1, ta, ma
+	li	a4, 0x40001000
+	vle8ff.v	v24, (a4)
+	li	t1, 1
+	bne	s5, t1, fail15
+	li	t1, 13
+	bne	s3, t1, fail15
+	bne	s4, a4, fail15
+	csrr	t1, vl
+	li	t2, 16
+	bne	t1, t2, fail15
+	li	s5, 0
 	# 11: vl 16 faults at element 6
 	la	s7, pt0
 	addi	s7, s7, 8
@@ -350,6 +387,10 @@ fail12:	li	a0, 25
 fail12s:	li	a0, 25
 	ecall
 fail13:	li	a0, 27
+	ecall
+fail14:	li	a0, 29
+	ecall
+fail15:	li	a0, 31
 	ecall
 
 	# a0 = 0 when v31 holds {a1, a0}

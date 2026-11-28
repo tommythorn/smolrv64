@@ -158,16 +158,19 @@ function automatic [UX_W:0] vwr_s0(input [31:0] i, input [6:0] vs);
    end
 endfunction
 
-// THE UNIT-STRIDE LOADS AND STORES, vle<eew>.v and vse<eew>.v (vm = 1, nf = 1, lumop 0, mew 0), of
-// EMUL = EEW / SEW * LMUL registers (one for a fractional EMUL), through the scalar LSU a doubleword
-// at a time (docs/PLAN-2026-11-25-vector.md §8): the base b moves into VH1, then the end uop writes
-// XH0 = {o + vstart * EEW, o + vl * EEW} (o = b mod 8, bytes from b - o), and doubleword k of the
-// access, [b - o + 8k, + 8), aligned, k = 0 .. 2 * EMUL, takes the active bytes of that range.
+// THE UNIT-STRIDE LOADS AND STORES, vle<eew>.v, vle<eew>ff.v and vse<eew>.v (vm = 1, nf = 1, lumop 0
+// or a load's 10000, mew 0), of EMUL = EEW / SEW * LMUL registers (one for a fractional EMUL), through
+// the scalar LSU a doubleword at a time (docs/PLAN-2026-11-25-vector.md §8): the base b moves into VH1,
+// then the end uop writes XH0 = {o + vstart * EEW, o + vl * EEW} (o = b mod 8, bytes from b - o), and
+// doubleword k of the access, [b - o + 8k, + 8), aligned, k = 0 .. 2 * EMUL, takes the active bytes of
+// that range. An aligned doubleword lies in one page, so a fault-only-first load's fault in one is at
+// the element of its first active byte; past element 0 it is the trim (smolrv64_core's sy_ff).
 function automatic is_vus(input [31:0] i, input st);
    is_vus = (i[6:0] == (st ? 7'b0100111 : 7'b0000111))
           & ((i[14:12] == 3'b000) | (i[14] & (i[13:12] != 2'b00)))           // a vector width
           & (i[31:25] == 7'b0000001)                                         // nf 1, mew 0, unit-stride, vm 1
-          & ((i[24:20] == 5'd0) | ((i[24:20] == 5'b01011) & (i[14:12] == 3'b000)));   // or vlm.v / vsm.v
+          & ((i[24:20] == 5'd0) | (~st & (i[24:20] == 5'b10000))             // or fault-only-first
+             | ((i[24:20] == 5'b01011) & (i[14:12] == 3'b000)));             // or vlm.v / vsm.v
 endfunction
 function automatic is_vlm(input [31:0] i);           // vlm.v, vsm.v: ceil(vl / 8) bytes, one register
    is_vlm = (i[24:20] == 5'b01011);
@@ -226,8 +229,8 @@ function automatic [12:0] vse_at(input [UX_W-1:0] ux, input [3:0] e);
    end
 endfunction
 
-// THE ELEMENT-WISE ACCESSES: strided (mop 10), indexed (01, 11), the segments (nf > 1), a masked
-// unit-stride one and fault-only-first (lumop 10000). Each element and field of the group is four uops
+// THE ELEMENT-WISE ACCESSES: strided (mop 10), indexed (01, 11), the segments (nf > 1) and a masked
+// unit-stride one, fault-only-first (lumop 10000) or not. Each element and field of the group is four uops
 // through the scalar LSU after the base's move-in into VH1 (a strided one's stride into VH3 too): ADDR
 // (the vector unit: its address into XH1), CTRL (the vector unit: {the element, it is active} into
 // XH4: at or past vstart, below vl, its mask bit, a field below nf), then a load's access (rs1 XH1, rs2
@@ -241,8 +244,7 @@ function automatic is_vel(input [31:0] i, input st);
       is_vel = (i[6:0] == (st ? 7'b0100111 : 7'b0000111))
              & ((i[14:12] == 3'b000) | (i[14] & (i[13:12] != 2'b00))) & ~i[28]
              & ((i[27:26] != 2'b00)                                                        // strided, indexed
-                | ((lu == 5'd0) & ((i[31:29] != 3'd0) | ~i[25]))                           // segments, masked
-                | (~st & (lu == 5'b10000)));                                               // fault-only-first
+                | (((lu == 5'd0) | (~st & (lu == 5'b10000))) & ((i[31:29] != 3'd0) | ~i[25])));   // segments, masked
    end
 endfunction
 function automatic is_vff(input [31:0] i);           // a fault-only-first load
@@ -368,6 +370,19 @@ function automatic [31:0] vend_word(input [31:0] i);
 endfunction
 function automatic is_vend(input [31:0] i);
    is_vend = (i[6:0] == 7'b1010111) & (i[14:12] == 3'b010) & (i[31:26] == 6'b010000) & (i[19:15] == 5'b11111);
+endfunction
+// csrr rd, vl (csrrs or csrrc with rs1 x0, csrrsi or csrrci with uimm 0) is one in-core uop, not the
+// SYSQ's: an OPMVV op with vs1 11110, which no instruction is (VWXUNARY0). Like every vector uop it
+// reads its version's entry of the VL file, so it waits on that version's VL uop and no other, and the
+// F stage returns vl into rd. A trim rewrites the entry and refetches what follows it.
+function automatic is_rdvl(input [31:0] i);
+   is_rdvl = (i[6:0] == 7'b1110011) & i[13] & (i[19:15] == 5'd0) & (i[31:20] == 12'hC20);
+endfunction
+function automatic [31:0] vrdvl_word(input [31:0] i);
+   vrdvl_word = {6'b010000, 1'b1, 5'd0, 5'b11110, 3'b010, i[11:7], 7'b1010111};
+endfunction
+function automatic is_vrdvl(input [31:0] i);
+   is_vrdvl = (i[6:0] == 7'b1010111) & (i[14:12] == 3'b010) & (i[31:26] == 6'b010000) & (i[19:15] == 5'b11110);
 endfunction
 
 // A VECTOR UOP keeps its instruction's word (the last retires it); what else the F stage needs rides

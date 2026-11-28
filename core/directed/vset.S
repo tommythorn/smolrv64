@@ -1,7 +1,7 @@
 # vset.S -- directed test: vsetvli and vsetivli (the cracker's first instructions: a vl uop into the
 # VL file, then rd), at VLEN 128.
 #
-#   1  VS Off: vsetvli is an illegal instruction
+#   1  VS Off: vsetvli is an illegal instruction, and so are csrr and csrrsi of vl
 #   2  vsetvli rd, rs1: vl = min(AVL, VLMAX) across SEW and LMUL, and csrr vl / vtype agree
 #   3  vsetivli: AVL is the immediate; a fractional LMUL
 #   4  rs1 = x0, rd != x0: vl = VLMAX; rd = rs1 = x0: vtype changes and vl stays
@@ -29,6 +29,10 @@ _start:
 	li	a0, 4
 	vsetvli	t0, a0, e8, m1, ta, ma
 	li	t2, 1
+	bne	s5, t2, fail1
+	csrr	t1, VL			# ...and so is a read of vl, in either form
+	csrrsi	t1, VL, 0
+	li	t2, 3
 	bne	s5, t2, fail1
 	li	t0, 1 << 9		# VS Initial
 	csrw	mstatus, t0

@@ -697,7 +697,8 @@ module smolrv64_core
    // a vector access in M, and one that touches no byte (a null access): it fills translated, no fault,
    // at the DRAM base, and starts nothing in M; its load reads that doubleword, which its packs ignore
    wire m_vacc  = m_vx[VXW-1];
-   wire m_vnull = m_vacc & (m_vx[VXW-2 -: 4] == 4'd0);
+   wire [3:0] m_vnb = m_vx[VXW-3 -: 4];          // its bytes (15: an element-wise access's own size)
+   wire m_vnull = m_vacc & (m_vnb == 4'd0);
    localparam [PABITS-1:0] VNULL_PA = 'h8000_0000;
    always @(posedge clk) if (!reset && (m_sq_fill | m_lq_fill) && (m_bare != m_bare_c))
       $fatal(1, "smolrv64_core: an access fills a queue in M the cycle the translation regime changes (bare %b -> %b)",
@@ -1522,9 +1523,10 @@ module smolrv64_core
    wire                  l_v [0:NL-1], l_iss [0:NL-1], l_late [0:NL-1], l_m1 [0:NL-1], l_m2 [0:NL-1];
    wire [ROB_IDXB-1:0]   l_rob [0:NL-1], l_mrob2 [0:NL-1], l_wix [0:NL-1];
    wire [RN_PBITS-1:0]   l_ps1 [0:NL-1], l_ps2 [0:NL-1], l_wa [0:NL-1], l_qprd [0:NL-1], l_blk_pr [0:NL-1];
-   // a vector access's side, beside its address: {a vector access, its bytes, the first one's offset,
-   // its element} (M's record of a plain load or store has no instruction word to tell it by)
-   localparam integer VXW = 15;
+   // a vector access's side, beside its address: {a vector access, fault-only-first, its bytes, the
+   // first one's offset, its element} (M's record of a plain load or store has no instruction word to
+   // tell it by)
+   localparam integer VXW = 16;
    wire [63:0]           l_wb [0:NL-1], l_qval [0:NL-1], l_res [0:NL-1], l_mres [0:NL-1], l_rs2 [0:NL-1];
    wire                  l_we [0:NL-1], l_qv [0:NL-1], l_wv [0:NL-1], l_cti [0:NL-1], l_mis [0:NL-1];
    wire [NL-1:0]         l_wk;
@@ -1844,8 +1846,9 @@ module smolrv64_core
       // (8k its immediate): their count (0: none, a null access), the first one's offset in the
       // doubleword, and the element it is in, (first - o) >> EEW (o = the base mod 8), which a fault
       // there writes into vstart. A whole-register chunk is all active, at its address, its element its
-      // offset's; an element-wise access's is its own size (15, a fault-only-first load's 14) or none,
-      // its element XH4's.
+      // offset's; an element-wise access's is its own size (15) or none, its element XH4's. A
+      // fault-only-first load's access, unit-stride or element-wise, says so: its fault past element 0
+      // is the trim.
       wire        vus  = is_vus(q_insn, 1'b0) | is_vus(q_insn, 1'b1);
       wire        vel  = is_vel(q_insn, 1'b0) | is_vel(q_insn, 1'b1);   // element-wise: rs2 is XH4, {element, active}
       wire [1:0]  vew  = q_insn[14] ? q_insn[13:12] : 2'd0;
@@ -1854,7 +1857,8 @@ module smolrv64_core
       wire [11:0] vhi  = (rs2[11:0] < vdk + 12'd8) ? rs2[11:0] : vdk + 12'd8;
       wire [11:0] vcn  = vhi - vlo;
       wire [11:0] vlel = (vus ? vlo - {9'd0, rs1[2:0]} : vdk) >> vew;
-      assign l_vx[gl]  = {is_vecins(q_insn), vus ? ((vlo < vhi) ? vcn[3:0] : 4'd0) : vel ? (rs2[0] ? (is_vff(q_insn) ? 4'd14 : 4'd15) : 4'd0) : 4'd8,
+      assign l_vx[gl]  = {is_vecins(q_insn), is_vff(q_insn),
+                          vus ? ((vlo < vhi) ? vcn[3:0] : 4'd0) : vel ? (rs2[0] ? 4'd15 : 4'd0) : 4'd8,
                           vus ? vlo[2:0] : addr[2:0], vel ? rs2[7:1] : vlel[6:0]};
       assign l_addr[gl] = vus ? {addr[63:3], 3'b000} : addr;    assign l_tgt[gl] = target;   assign l_ttgt[gl] = taken_tgt;
       assign l_red[gl] = red;      assign l_taken[gl] = taken;
@@ -2028,7 +2032,7 @@ module smolrv64_core
    reg  [10:0] fve_l [0:LQ_N-1];   // {fault-only-first, offset, element}
    reg  [9:0]  fve_s [0:SQ_N-1];
    always @(posedge clk) begin
-      if (m_lq_fill) begin fva_l[m_lq_idx] <= m_addr;  fve_l[m_lq_idx] <= m_vacc ? {m_vx[VXW-2 -: 4] == 4'd14, m_vx[9:0]} : 11'd0; end
+      if (m_lq_fill) begin fva_l[m_lq_idx] <= m_addr;  fve_l[m_lq_idx] <= m_vacc ? {m_vx[VXW-2], m_vx[9:0]} : 11'd0; end
       // (a vector store's VA is its first active byte's: the store queue's own)
       if (m_sq_fill) begin
          fva_s[m_sq_tag] <= m_vacc ? {m_addr[63:3], m_vx[7 +: 3]} : m_addr;  fve_s[m_sq_tag] <= m_vacc ? m_vx[9:0] : 10'd0;
@@ -2064,7 +2068,7 @@ module smolrv64_core
       .a_v(m_sq_fill), .a_idx(m_sq_tag),
       .a_addr(m_vnull ? VNULL_PA : m_vacc ? {lsu_xo_pa[PABITS-1:3], m_vx[7 +: 3]} : lsu_xo_pa),
       .a_va(m_vacc ? {m_addr[38:3], m_vx[7 +: 3]} : m_addr[38:0]), .a_tv(lsu_xo_tv | lsu_xo_flt | m_vnull),
-      .a_flt(lsu_xo_flt & ~m_vnull), .a_fc(lsu_xo_fc), .a_nb((m_vacc & (m_vx[VXW-2 -: 4] < 4'd14)) ? m_vx[VXW-2 -: 4] : 4'd1 << m_mem_size),
+      .a_flt(lsu_xo_flt & ~m_vnull), .a_fc(lsu_xo_fc), .a_nb((m_vacc & (m_vnb != 4'd15)) ? m_vnb : 4'd1 << m_mem_size),
       .a_unc(lsu_xo_unc & ~m_vnull), .a_mem(lsu_xo_mem | m_vnull), .r_v(sq_r_v), .r_preg(sq_r_preg), .r_data(prf_sq),
       .wb_v(wkv), .wb_preg(wkp), .wb_data({wb_fe, wb_ld, l_wbv}), .wb_dq({128'd0, l_qvalv}),
       .c_v(sq_c_v), .c_rob(sq_c_rob), .c_addr(sq_c_addr), .c_data(sq_c_data),
@@ -3323,6 +3327,7 @@ module smolrv64_core
    wire         fv_up  = is_vus(f_insn, 1'b0);                                    // a unit-stride pack
    wire         fv_el  = is_vel(f_insn, 1'b0) | is_vel(f_insn, 1'b1);             // an element-wise access's
    wire         fv_en  = is_vend(f_insn);                                         // a unit-stride access's end
+   wire         fv_rv  = is_vrdvl(f_insn);                                        // csrr rd, vl: its version's vl
    wire         fv_ex  = is_vsr(f_insn);                                          // a whole-register extract
    wire         fv_ux  = is_vus(f_insn, 1'b1);                                    // a unit-stride extract
    wire         fv_h   = f_vpos[4];                                  // ...its chunk
@@ -3439,7 +3444,7 @@ module smolrv64_core
         4'd9: fi_res = {56'd0, vl_of(f_insn, f_rs1_val)};                             // a VL uop -> the VL file
         4'd10: fi_res = f_vf ? (vfp_xsel ? vfp_xr : vfp_res[63:0]) : f_md ? vmd_res[63:0]
                       : (fv_op | fv_el) ? (vu_xsel ? vu_xr : vu_res[63:0])   // a vector uop (its high half: icr_hi)
-                      : fv_xs ? fv_x : fv_ex ? (fv_h ? f_vb[127:64] : f_vb[63:0])
+                      : fv_xs ? fv_x : fv_rv ? {56'd0, f_vl} : fv_ex ? (fv_h ? f_vb[127:64] : f_vb[63:0])
                       : fv_ux ? fv_win[63:0]
                       : fv_en ? {21'd0, fv_s + {8'd0, fv_o}, 21'd0, fv_b + {8'd0, fv_o}}
                       : fv_res[63:0];

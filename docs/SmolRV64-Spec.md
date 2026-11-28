@@ -1223,8 +1223,12 @@ in-core op writes min(AVL, VLMAX) into the version its rd names) and then rd = v
 (`minu rd, rs1, VLMAX`, or the constant). `vsetvli x0, x0` with a legal vtype is one uop and keeps
 the version. An unsupported vtype is vill with vl 0, as Simmerv legalizes it. `vsetvl` is a SYSQ
 op: at the head, on a drained machine, it computes vtype from rs2 and vl from rs1, writes the
-next version and rd, and refetches with the new state. `csrr vl` reads the VL file at the
-committed version, `csrr vtype` the committed vtype. Directed test: `core/directed/vset.S`.
+next version and rd, and refetches with the new state. `csrr vl` (csrrs or csrrc with rs1 x0,
+csrrsi or csrrci with uimm 0) is no CSR op: one in-core uop, an internal OPMVV word (VWXUNARY0, vs1
+11110), that reads its version's entry of the VL file as every vector uop does and returns it into
+rd, so it waits on that version's VL uop alone; with VS Off it is illegal at decode. A
+fault-only-first trim rewrites the entry and refetches what follows. `csrr vtype` reads the
+committed vtype at the SYSQ. Directed test: `core/directed/vset.S`.
 
 **The vector file and the moves.** The vector registers rename into SH_V, 64 registers of 128 bits
 (`vrf`, a LUTRAM read at the F port's tags). The vector unit is the F stage's: one uop a cycle,
@@ -1295,8 +1299,8 @@ widen exactly first and work at 2 * SEW;
 reductions are in element order through VH2; only active elements raise flags, which land with the
 uop like a scalar FP op's.
 
-**Element-wise accesses** (`docs/PLAN-2026-11-25-vector.md` §11): strided, indexed, segment, masked
-unit-stride and fault-only-first loads and stores. After the base's move-in into VH1 (a strided one's
+**Element-wise accesses** (`docs/PLAN-2026-11-25-vector.md` §11): strided, indexed, segment and
+masked unit-stride loads and stores, fault-only-first or not. After the base's move-in into VH1 (a strided one's
 stride into VH3), every element and field (the fields padded to a power of two) is four uops: ADDR
 (its address into XH1), CTRL ({element, active} into XH4), the scalar LSU's access of one element
 (an inactive one is null), and INSERT into vd or, for a store, EXTRACT into VH0 before the access.
@@ -1305,7 +1309,7 @@ past element 0 is a replay at the SYSQ that first writes the element into the co
 like every SYSQ kind but a system or CSR instruction, it leaves `csr_file` alone (`sy_sop`, asserted).
 vlm.v/vsm.v are unit-stride accesses of ceil(vl / 8) bytes.
 
-**Unit-stride loads** (`vle<eew>.v`, unmasked; EMUL = EEW/SEW * LMUL registers, one for a
+**Unit-stride loads** (`vle<eew>.v` and `vle<eew>ff.v`, unmasked; EMUL = EEW/SEW * LMUL registers, one for a
 fractional EMUL; an EMUL above 8 or below 1/8 is illegal, as is the group past v31 or vill) go
 through the LSU an aligned doubleword at a time, so none straddles or crosses a page
 (`docs/PLAN-2026-11-25-vector.md` §8). With b the base and o = b mod 8, the access is bytes
@@ -1321,9 +1325,11 @@ page of the access. A fault at doubleword k writes vstart with the element of it
 byte and tval with that byte's address (`fve_l`, `fve_s` beside `fva_*`); every element before it
 is loaded, as elements start on doubleword boundaries for an element-aligned base (a misaligned
 one is loaded as well, the straddling element at vstart). The retry cracks the whole instruction
-again: doublewords before vstart are null and the packs keep the prestart bytes. Directed test:
-`core/directed/vle.S` (a tail ending at an unmapped page, a page fault mid-register retried, a
-fault-only-first load trimmed there in S-mode).
+again: doublewords before vstart are null and the packs keep the prestart bytes. A
+fault-only-first load's access carries that it is (`u_lx`'s ff bit): its fault at an element past 0,
+the first touching the faulting doubleword's page, is the trim, as an element-wise one's is. Directed
+test: `core/directed/vle.S` (a tail ending at an unmapped page, a page fault mid-register retried,
+fault-only-first loads trimmed there in S-mode at elements 6 and 1, and one faulting at element 0).
 
 **Unit-stride stores** (`vse<eew>.v`, unmasked, the same legality) are the base's move-in and the
 end, then each doubleword k = 0 .. 2 * EMUL an extract and a store: 4 * EMUL + 4 uops. The extract
