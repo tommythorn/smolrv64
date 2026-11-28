@@ -519,13 +519,12 @@ module smolrv64_vu
          end else if (c_mun & (f1 == 5'b10000)) begin
             if (act_q) wput(sew, jq, {56'd0, n_in});                    // viota
             n_n = n_in + {7'd0, act_q & b_q};
-         end else if (c_cy) begin
-            // vmerge, vadc, vsbc (and vfmerge): every body element, v0's bit the select or the carry
-            a = alu(f6, 1'b0, fvi, sew, x, y, b_q, vxrm);
-            if (body_q) wput(sew, jq, a[63:0]);
          end else begin
-            a = alu(f6, opm, fvi, sew, x, y, 1'b0, vxrm);
-            if (act_q) begin wput(sew, jq, a[63:0]);  s_n = s_n | a[64]; end
+            // one ALU: vmerge, vadc and vsbc (and vfmerge) write every body element, v0's bit (b_q,
+            // only theirs is set) the select or the carry; the rest their active elements
+            a = alu(f6, opm, fvi, sew, x, y, b_q, vxrm);
+            if (c_cy ? body_q : act_q) wput(sew, jq, a[63:0]);
+            if (act_q & ~c_cy) s_n = s_n | a[64];
          end
       end
    end
