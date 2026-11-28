@@ -1267,9 +1267,9 @@ place stage that writes the step's element, bit or register into the destination
 elements holds F n + 4 cycles; a uop whose result is the register at once (the moves to and from
 element 0, an element-wise access's uops, the mask-logical operations, vcpop, vfirst and
 vmsbf/vmsof/vmsif) 5. `smolrv64_vmd` walks a multiply's elements a cycle through one signed 65 x 65
-multiplier, registered three times, and divides an element at a time, a quotient bit a cycle. Out of
+multiplier, registered five times, and divides an element at a time, a quotient bit a cycle. Out of
 context at 6.0 ns: `smolrv64_vu` 14.0 K LUTs (+0.437 ns), `smolrv64_vmd` 3.7 K LUTs and 16 DSPs
-(+0.459 ns). Slides, gathers and vcompress are LMUL² uops, one a
+(+1.422 ns). Slides, gathers and vcompress are LMUL² uops, one a
 destination and source register; narrowing is two a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place

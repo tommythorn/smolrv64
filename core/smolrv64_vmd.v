@@ -29,7 +29,7 @@ module smolrv64_vmd
    output reg          sat);
 `include "smolrv64_vdec.vh"
 `include "smolrv64_velem.vh"
-   localparam integer PIPE = 3;
+   localparam integer PIPE = 5;
 
    // the rounding increment of v >> d (d < 64), by vxrm
    function automatic rinc(input [63:0] v, input [5:0] d, input [1:0] rm);
