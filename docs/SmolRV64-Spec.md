@@ -1191,7 +1191,12 @@ as one that changes FS does. Directed test: `core/directed/vcsr.S`.
 
 **Cracking.** An instruction of several uops is cracked where the frontend's bundle register feeds
 the queue (`smolrv64_frontend`): each slot's uop count and the vector decode state before it are
-predecoded as the register loads (`core/smolrv64_vdec.vh`), and the bundle pushes its uops in
+predecoded as the register loads (`core/smolrv64_vdec.vh`), from the fetch register (`fb`): fetch
+hands its bundle to that register, and the bundle register takes it from there the cycle after, so
+the ring read, the aligner and the predecode's chain of decode states through the slots are two
+paths, not one into the push state (the frontend OOC at 6.0 ns +0.158 -> +0.332 ns, 10,159 -> 9,787
+LUTs; a cycle of fetch-to-queue latency after every redirect, the tiny128 boot's 60 M cycles
+retiring 0.90% fewer instructions). The bundle pushes its uops in
 program order, in as many cycles as they need. A push is either the run of one-uop slots from a
 cursor slot or up to FW uops of the cracked slot at it, so each queue bank's slot and uop are one
 pick by flops; a run stops before a cracked slot. A bundle of one-uop instructions is one push, and

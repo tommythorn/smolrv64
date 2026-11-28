@@ -189,7 +189,7 @@ module smolrv64_frontend
       .pred_npc(), .pnpc_kind(dq_pk), .adv_hw(f_adv_hw),
       .imem_addr(imem_addr), .imem_ipc(imem_ipc), .imem_data(imem_data),
       .imem_avail(imem_avail), .imem_lvl(imem_lvl), .imem_ok(imem_ok),
-      .err(f_err), .ready(pb_ready), .valid(fv_valid),
+      .err(f_err), .ready(fb_ready), .valid(fv_valid),
       .slot_valid(fv_sv), .inst(fv_inst), .pc(fv_pc), .seq(fv_seq), .cur_seq(fv_cur_seq));
 `ifdef SMOLRV64_ORACLE_FE
    // the ideal-frontend study: the bundle register's source is the recorded correct path, each slot
@@ -199,7 +199,7 @@ module smolrv64_frontend
    wire [FW*PCW-1:0]  or_tgt;
    smolrv64_oracle_fe #(.FW(FW), .PCW(PCW), .SEQW(SEQW), .BASE(64'h8000_0000)) u_or
      (.clk(clk), .reset(reset), .redirect(redirect), .redirect_pc(redirect_pc), .redirect_seq(redirect_seq),
-      .irq_inject(irq_inject), .ready(pb_ready), .valid(dq_valid), .sv(dq_sv), .inst(dq_inst), .pc(dq_pc),
+      .irq_inject(irq_inject), .ready(fb_ready), .valid(dq_valid), .sv(dq_sv), .inst(dq_inst), .pc(dq_pc),
       .seq(dq_seq), .tk(or_tk), .tgt(or_tgt), .cur_seq(cur_seq));
 `else
    assign dq_valid = fv_valid;  assign dq_sv = fv_sv;  assign dq_inst = fv_inst;  assign dq_pc = fv_pc;
@@ -221,7 +221,15 @@ module smolrv64_frontend
    reg            pb_fin;                                // the bundle's uops left fit one push
    wire           pb_go;                                 // the bundle's push may go (the vl ring has room)
    wire           pb_ready = ~pb_v | (q_room & pb_fin & pb_go);   // empty, or pushing its last part now
-   wire fire = pb_ready & dq_valid;    // fetch handshake: a bundle enters the register
+   // THE FETCH REGISTER (fb) holds fetch's bundle as fetch hands it over, ahead of the bundle register:
+   // the cracker's predecode (below) reads it, not fetch's outputs. Without it the ring read, the
+   // aligner and the predecode's chain of decode states through the slots are one path into the
+   // bundle register's push state (fe/u_ring rg_head -> pb_fin, pb_cr, pb_mul, pb_n: 22-24 levels, the
+   // worst probe_clk paths on 5bb3beae's and 30dd5c43's draws). Cost: a cycle of fetch-to-queue
+   // latency, visible after every redirect and whenever the queue is empty.
+   reg            fb_v;
+   wire           fb_ready = ~fb_v | pb_ready;          // empty, or moving into the bundle register now
+   wire fire = fb_ready & dq_valid;    // fetch handshake: a bundle enters the fetch register
 
    // The interrupt pseudo-op is consumed by fetch HERE, on the queue push -- not by
    // `accept`, which is the queue POP. Those were the same edge until this module grew a
@@ -281,7 +289,8 @@ module smolrv64_frontend
 `else
    wire           dq_fault = imem_fault & ~dq_valid;    // fetch-fault pseudo-op, pushed like a bundle
 `endif
-   wire           pb_load  = pb_ready & (dq_valid | dq_fault);   // the register takes a bundle or the fault op
+   wire           fb_load  = fb_ready & (dq_valid | dq_fault);   // the fetch register takes a bundle or the fault op
+   wire           pb_load  = pb_ready & fb_v;                    // ...and the bundle register what it holds
    // UP TO FW ENTRIES PER CYCLE INTO A LUTRAM: QNB = next_pow2(FW) banks (smolrv64_bankq), so a
    // bundle's slots land in distinct banks. `q_room` asks for a whole bundle's room, so a bundle
    // never splits.
@@ -302,6 +311,17 @@ module smolrv64_frontend
    reg  [3:0]     pb_cause;
    reg            pb_fhi;
    reg  [FW-1:0]  pb_sv;                                 // the bundle's slots (slot 0: whenever pb_v)
+   // the fetch register: each slot's record as the queue takes it, the bundle's valid slots (none for
+   // the fault op), the fault op, and the bundle's own fields
+   reg  [QW-1:0]  fb_q [0:FW-1];
+   reg  [FW-1:0]  fb_sv;
+   reg            fb_fault;
+   reg  [PCW-1:0] fb_tgt;
+   reg  [3:0]     fb_cause;
+   reg            fb_fhi;
+`ifdef SMOLRV64_ORACLE_FE
+   reg  [PCW-1:0] fb_otgt [0:FW-1];
+`endif
    // THE CRACKER. Each slot's uop count and the vector decode state before it are predecoded as the
    // register loads (smolrv64_vdec.vh), the state chained through the bundle in program order from
    // the predecode's own (vsp); the slot's decoder makes the state after it, which its record
@@ -338,23 +358,25 @@ module smolrv64_frontend
    reg  [UX_W:0]    pd_sw;
    reg  [FW-1:0]    pd_al;
    reg  [FW-1:0]    pd_mul;                              // the valid slots of more than one uop
+   reg  [31:0]      pd_i;                                // the slot's instruction
    integer          pk;
    always @* begin
       pd_vs[0] = vsp;
       for (pk = 0; pk < FW; pk = pk + 1) begin
+         pd_i = fb_q[pk][SEQW+3 +: 32];
          // a fetch-fault pseudo-op (slot 0), an RVC instruction, and any while VS is Off (a vector one
          // traps then) are one uop and change nothing
          pd_vt = pd_vs[pk][VS_VZ] ? 7'd0 : vstart;
-         pd_sw = vwr_s0(dq_inst[pk*32 +: 32], pd_vt);
+         pd_sw = vwr_s0(pd_i, pd_vt);
          pd_s0[pk] = {UX_W{1'b0}};
-         if (((pk == 0) & dq_fault) | ~dq_sv[pk] | (dq_inst[pk*32 +: 2] != 2'b11) | vs_off) begin
+         if (((pk == 0) & fb_fault) | ~fb_sv[pk] | (pd_i[1:0] != 2'b11) | vs_off) begin
             pd_n[pk] = 1;  pd_al[pk] = 1'b0;  pd_vs[pk+1] = pd_vs[pk];
          end else begin
-            if (is_vlr(dq_inst[pk*32 +: 32]) | is_vsr(dq_inst[pk*32 +: 32])) pd_s0[pk] = pd_sw[UX_W-1:0];
-            pd_n[pk] = uop_count(dq_inst[pk*32 +: 32], pd_vs[pk], pd_vt);  pd_al[pk] = vset_alloc(dq_inst[pk*32 +: 32]);
-            pd_vs[pk+1] = vst_after(dq_inst[pk*32 +: 32], pd_vs[pk]);
+            if (is_vlr(pd_i) | is_vsr(pd_i)) pd_s0[pk] = pd_sw[UX_W-1:0];
+            pd_n[pk] = uop_count(pd_i, pd_vs[pk], pd_vt);  pd_al[pk] = vset_alloc(pd_i);
+            pd_vs[pk+1] = vst_after(pd_i, pd_vs[pk]);
          end
-         pd_mul[pk] = ((pk == 0) | (dq_sv[pk] & dq_valid)) & (pd_n[pk] != 1);
+         pd_mul[pk] = ((pk == 0) | fb_sv[pk]) & (pd_n[pk] != 1);
       end
    end
    // the push from the cursor: the positions it takes (pv), the slot after it (p_ns), and the cursor
@@ -426,7 +448,24 @@ module smolrv64_frontend
    end endgenerate
    integer k;
    initial for (k = 0; k < QNB; k = k + 1) pb_in[k] = {QW{1'b0}};
-   always @(posedge clk) if (!reset & pb_load & dq_fault & (imem_addr != imem_ipc) & (imem_addr != imem_ipc + 2))
+   initial for (k = 0; k < FW; k = k + 1) fb_q[k] = {QW{1'b0}};
+   always @(posedge clk) begin
+      if (reset | redirect)  fb_v <= 1'b0;
+      else if (fb_load)       fb_v <= 1'b1;
+      else if (pb_load)       fb_v <= 1'b0;
+      // the data load whenever the register is free, as the bundle register's
+      if (fb_ready) begin
+         for (k = 0; k < FW; k = k + 1) fb_q[k] <= q_in[k];
+         fb_sv <= dq_sv & {FW{dq_valid}};  fb_fault <= dq_fault;
+         // a fetch fault's address is its instruction's pc, or pc+2 for a straddler's high halfword
+         // (src/fetch.v: imem_addr is pc_q, which is ipc_q but while it fetches that halfword)
+         fb_tgt <= bp_tgt;  fb_cause <= imem_cause;  fb_fhi <= imem_addr != imem_ipc;
+`ifdef SMOLRV64_ORACLE_FE
+         for (k = 0; k < FW; k = k + 1) fb_otgt[k] <= or_tgt[k*PCW +: PCW];
+`endif
+      end
+   end
+   always @(posedge clk) if (!reset & fb_load & dq_fault & (imem_addr != imem_ipc) & (imem_addr != imem_ipc + 2))
       $fatal(1, "smolrv64_frontend: a fetch fault at %h for the instruction at %h, neither it nor its high halfword",
              imem_addr, imem_ipc);
    always @(posedge clk) begin
@@ -440,7 +479,7 @@ module smolrv64_frontend
          for (k = 0; k < FW; k = k + 1) begin pb_n[k] <= pd_n[k];  pb_vst[k] <= pd_vs[k];  pb_s0[k] <= pd_s0[k]; end
          for (k = FW; k < QNB; k = k + 1) begin pb_n[k] <= 1;  pb_vst[k] <= {VST_W{1'b0}};  pb_s0[k] <= {UX_W{1'b0}}; end
          pb_cs <= {SLB{1'b0}};  pb_cr <= pd_mul[0];  pb_cu <= pd_s0[0];  pb_rm <= pd_n[0];  pb_mul <= pd_mul;
-         pb_fin <= pd_mul[0] ? ((pd_n[0] <= FWU) & ~|(dq_sv[FW-1:1] & {(FW-1){dq_valid}})) : ~|pd_mul;
+         pb_fin <= pd_mul[0] ? ((pd_n[0] <= FWU) & ~|fb_sv[FW-1:1]) : ~|pd_mul;
          pb_al <= |pd_al;  pb_lv <= pd_vs[FW][4:0];
       end else if (q_push) begin
          if (pb_cr & (pb_rm > FWU)) begin
@@ -452,14 +491,12 @@ module smolrv64_frontend
       // The data load whenever the register is free: pb_v alone says it holds a bundle, so its
       // enable waits on no fetch verdict (dq_valid fanned out to ~1,100 flops' enables).
       if (pb_ready) begin
-         for (k = 0; k < FW; k = k + 1) pb_in[k] <= q_in[k];
-         // a fetch fault's address is its instruction's pc, or pc+2 for a straddler's high halfword
-         // (src/fetch.v: imem_addr is pc_q, which is ipc_q but while it fetches that halfword)
-         pb_tgt <= bp_tgt;  pb_cause <= imem_cause;  pb_fhi <= imem_addr != imem_ipc;
+         for (k = 0; k < FW; k = k + 1) pb_in[k] <= fb_q[k];
+         pb_tgt <= fb_tgt;  pb_cause <= fb_cause;  pb_fhi <= fb_fhi;
 `ifdef SMOLRV64_ORACLE_FE
-         for (k = 0; k < FW; k = k + 1) pb_otgt[k] <= or_tgt[k*PCW +: PCW];
+         for (k = 0; k < FW; k = k + 1) pb_otgt[k] <= fb_otgt[k];
 `endif
-         pb_sv <= {dq_sv[FW-1:1] & {(FW-1){dq_valid}}, 1'b1};
+         pb_sv <= {fb_sv[FW-1:1], 1'b1};
       end
    end
    // ---- the storage: QNB banks, a slot's record at q_wp + its slot, the heads read from q_rp ----
