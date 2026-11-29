@@ -16,11 +16,12 @@ IP=${1:?board ip}
 # byte load through the device path returns lane 0 replicated ('LLLLLLLL' for the magic,
 # 2026-09-21), and python's struct/mmap read is byte loads on this strict-align userland. So
 # the reader is a 20-line C program, tools/rdwin.c, that does `volatile uint64_t` loads:
-# `rdwin <phys> <nwords>`. Every read sends the source; the board rebuilds the binary in
-# ~/.cache/rdwin (the shared home, which nothing ages out) when the source differs from the
-# one it was built from.
+# `rdwin <phys> <nwords>`. Every read sends the source; the board rebuilds the binary (with
+# the board root's gcc) in /var/tmp/rdwin when the source differs from the one it was built
+# from. The binary lives on the board's own root, not in the home: sudo runs it, and the home
+# is an NFS export that squashes root.
 W=$(timeout 120 ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no "tommy@$IP" \
-      'd=~/.cache/rdwin; mkdir -p $d && cd $d && cat > new.c &&
+      'd=/var/tmp/rdwin; mkdir -p $d && cd $d && cat > new.c &&
        { { cmp -s new.c rdwin.c && [ -x rdwin ]; } || { mv new.c rdwin.c && gcc -O1 -o rdwin rdwin.c; }; } &&
        sudo ./rdwin 0x1000e000 3' < "$(dirname "$0")/rdwin.c" 2>/dev/null
 ) || { echo "errlog: unreadable (no ssh/gcc//dev/mem on $IP)"; exit 2; }
