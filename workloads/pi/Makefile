@@ -5,7 +5,7 @@
 # (CKPT=<dir> core/run-linux.sh +measure_from=...; +kanata=... for the pipe trace).
 #
 #   make            # tiny128-pi.cpio + ../tiny128/tiny128-cosim-pi.dtb
-R    ?= /srv/ubuntu-root-4g
+R    ?= /srv/ubuntu-26.10/ubuntu-root-4g
 LIBD  = usr/lib/riscv64-linux-gnu
 LIBS  = libc.so.6 ld-linux-riscv64-lp64d.so.1 libm.so.6 libgcc_s.so.1 libstdc++.so.6 libgmp.so.10 libcln.so.6
 START = 0x9f000000

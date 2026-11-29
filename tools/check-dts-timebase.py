@@ -59,7 +59,7 @@ def rtl_id():
 # from the DHCP reply's next-server, as the monitor's TFTP does (the release's trees). The default
 # is the development server's, one root per board so two boards never write one tree.
 # NFS 4.2 with 1 MiB transfers: the nfsroot default is 4.0 and 4 KiB, an RPC per 4 KiB read.
-NFSROOT  = "192.168.1.145:/srv/ubuntu-root-%s"
+NFSROOT  = "192.168.1.145:/srv/ubuntu-26.10/ubuntu-root-%s"
 ROOT_NFS = "root=/dev/nfs nfsroot=%s,vers=4.2,tcp,rsize=1048576,wsize=1048576 ip=dhcp"
 ROOT_SD  = "root=/dev/vda1 rootwait"
 

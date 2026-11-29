@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A measured Geekbench 5 run: tools/gb5-measure.sh <2g|4g> <bit> <tag> [<gate dir>]
 # Boots the bitstream fresh (tools/board-gate.sh, no stress), starts tools/board/gb5-run.sh <tag> with
-# ONE ssh, then watches only its files over NFS (/srv/ubuntu-root-<board>/var/tmp): no ssh, no logger,
+# ONE ssh, then watches only its files over NFS (/srv/ubuntu-26.10/ubuntu-root-<board>/var/tmp): no ssh, no logger,
 # nothing else on the board while it runs -- a login a minute cost 3.4% of every subtest's time
 # (2026-10-30). Prints the result and claim URLs and the perf counts; exits 2 if Geekbench prints
 # nothing for 25 minutes (its longest subtest is about 13 silent). IP=<address> overrides the board's.
@@ -10,7 +10,7 @@ B=${1:?usage: tools/gb5-measure.sh <2g|4g> <bit> <tag> [<gate dir>]}; BIT=${2:?b
 here=$(cd "$(dirname "$0")/.." && pwd)
 case $B in 2g|4g) ;; *) echo "board: 2g or 4g"; exit 2;; esac
 MAIN=$(git -C "$here" worktree list | head -1 | awk '{print $1}'); BOARD=$B . "$here/tools/boards.sh"
-V=/srv/ubuntu-root-$B/var/tmp; G=$(realpath -m "${4:-/var/tmp/gb5-measure-$B-$TAG}"); BIT=$(realpath "$BIT")
+V=/srv/ubuntu-26.10/ubuntu-root-$B/var/tmp; G=$(realpath -m "${4:-/var/tmp/gb5-measure-$B-$TAG}"); BIT=$(realpath "$BIT")
 O="-o ControlMaster=no -o BatchMode=yes -o ConnectTimeout=10"
 mkdir -p "$G"
 (cd "$here" && BOARD=$B STRESS_S=0 LAT=0 BIT=$BIT tools/board-gate.sh "$G" > "$G/gate.log" 2>&1)

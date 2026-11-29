@@ -65,7 +65,7 @@ else
 fi
 say "gb6 on $ip (dmesg lines before: $PRE_D), PASS at $PASS_N subtests, cap ${PASS_S}s"
 RAW=/var/tmp/gb6-$TAG-raw.log
-ROOT=${ROOT:-/srv/ubuntu-root-2g}   # the board's NFS root on coffee, where its /var/tmp lives
+ROOT=${ROOT:-/srv/ubuntu-26.10/ubuntu-root-2g}   # the board's NFS root on coffee, where its /var/tmp lives
 dead=0; last_say=0; n=0; name="-"
 while :; do
    sleep 60

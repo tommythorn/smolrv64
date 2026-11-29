@@ -23,7 +23,7 @@ TMPL  := ubuntu-nfs.dts.in
 	$(DTC) -I dts -O dtb < $^ > $@
 
 .PHONY: dtbs
-dtbs: ubuntu-nfs.dtb ubuntu-nfs-166.dtb ubuntu-nfs-polled.dtb ubuntu-sd.dtb ubuntu-nfs-4g.dtb ubuntu-sd-4g.dtb ubuntu-nfs-hdmi.dtb ubuntu2610-nfs.dtb
+dtbs: ubuntu-nfs.dtb ubuntu-nfs-166.dtb ubuntu-nfs-polled.dtb ubuntu-sd.dtb ubuntu-nfs-4g.dtb ubuntu-sd-4g.dtb ubuntu-nfs-hdmi.dtb
 
 ubuntu-nfs.dts: $(TMPL) $(GEN)          # the one to boot
 	$(GEN) --gen $(GENRTL) $(DIV8) $(TMPL) $@
@@ -39,5 +39,3 @@ ubuntu-sd-4g.dts: $(TMPL) $(GEN)
 	$(GEN) --gen $(GENRTL) $(DIV8) --sd-root --4g $(TMPL) $@
 ubuntu-nfs-hdmi.dts: $(TMPL) $(GEN)     # HDMI-XCKU5P: 1 GiB, the framebuffer under 0xC000_0000, its own NFS root
 	$(GEN) --gen $(GENRTL) $(DIV8) --hdmi $(TMPL) $@
-ubuntu2610-nfs.dts: $(TMPL) $(GEN)      # Ubuntu 26.10 (RVA23), its own NFS root per board
-	$(GEN) --gen $(GENRTL) $(DIV8) --nfsroot=192.168.1.145:/srv/ubuntu2610-root-%s $(TMPL) $@
