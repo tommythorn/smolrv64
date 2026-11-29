@@ -19,7 +19,7 @@ module virtio_net #(
     output wire [31:0] debug_dma_error_count,
 
     // TX frame engine (ui_clk side of eth_tx_engine).  The backend DMAs the
-    // outgoing L2 frame (descriptor payload past the 12-byte virtio_net_hdr)
+    // outgoing L2 frame (its descriptor chain's bytes past the 12-byte virtio_net_hdr)
     // into the engine buffer, then pulses tx_send; the used-ring completion
     // still runs regardless, so virtio TX never regresses even if a frame is
     // mis-sized on first silicon.
@@ -106,6 +106,7 @@ module virtio_net #(
    localparam [5:0] S_TX_FLAGS_WAIT  = 6'd41;
    localparam [5:0] S_RX_FLAGS       = 6'd42;
    localparam [5:0] S_RX_FLAGS_WAIT  = 6'd43;
+   localparam [5:0] S_DESC_END       = 6'd44;  // TX: a descriptor's bytes are in: follow the chain or send
 
    localparam [ 7:0] EMPTY_RETRY_COUNT = 8'hff;
    localparam [15:0] EMPTY_RETRY_DELAY = 16'hffff;
@@ -119,17 +120,25 @@ module virtio_net #(
    reg [15:0] retry_delay;
    reg [31:0] dma_error_count;
 
-   // TX frame-fetch working state
-   reg [63:0] desc_addr;       // guest address of descriptor payload (hdr+frame)
-   reg [10:0] frame_total;     // frame bytes to transmit (= desc len - 12)
+   // TX frame-fetch working state. A frame is the bytes of its descriptor chain past the first
+   // 12 (the virtio_net_hdr_v1): Linux puts the header ahead of the frame in one descriptor when
+   // it can push it into the skb's headroom, and in a descriptor of its own when it cannot (a
+   // cloned skb, e.g. one with a software TX timestamp).
+   reg [15:0] cur_desc;        // the chain's descriptor being read (head_desc names the chain)
+   reg        desc_more;       // its VIRTQ_DESC_F_NEXT
+   reg [15:0] desc_next;       // and its next
+   reg [15:0] chain_left;      // descriptors the chain may still have: a longer one is a loop
+   reg [ 3:0] hdr_left;        // header bytes still to skip
+   reg [10:0] seg_end;         // byte_idx after this descriptor's frame bytes
+   reg [63:0] desc_addr;       // guest address of the next frame word to read
    reg [10:0] byte_idx;        // bytes written into the engine so far
    reg [63:0] cur_word;        // current 64-bit DMA word being unpacked
    reg [ 2:0] word_byte;       // next byte within cur_word
    reg        first_word;      // apply start_off only to the first word read
-   reg [ 2:0] start_off;       // byte offset of frame[0] within its aligned word
+   reg [ 2:0] start_off;       // byte offset of the descriptor's first frame byte in its aligned word
    reg        tx_busy_seen;    // saw eth_tx_engine accept the send
    reg [19:0] tx_timeout;      // guard: complete even if the link/TX never drains
-   reg [20:0] tx_timeouts;     // frames completed to the driver unsent: the engine never freed
+   reg [20:0] tx_unsent;       // frames completed to the driver unsent: the engine never freed, or no frame
 
    // RX delivery working state
    reg [15:0] rx_last_avail_idx;
@@ -182,7 +191,7 @@ module virtio_net #(
    // following it. One outstanding read (the master's limit); rd_end is the last word.
    reg  [63:0] nxt_word;  reg nxt_valid, rd_ahead, rd_err;  reg [63:0] rd_end;
 
-   assign debug_tx_last_len    = {tx_timeouts, 11'd0};
+   assign debug_tx_last_len    = {tx_unsent, 11'd0};
 
    function [15:0] get16;
       input [63:0] word;
@@ -211,6 +220,9 @@ module virtio_net #(
          write_shift = data << ({3'd0, byte_offset} * 6'd8);
       end
    endfunction
+
+   // the avail ring's entry at last_avail_idx, in the word S_WAIT_RING reads: the chain's head
+   wire [15:0] ring_head = get16(dma_rsp_rdata, (tx_queue_driver[2:0] + 3'd4 + {last_avail_idx[1:0], 1'b0}) & 3'h7);
 
    wire driver_ok = device_status[2];
    wire tx_queue_configured = tx_queue_ready && tx_queue_num != 32'd0 &&
@@ -331,7 +343,7 @@ module virtio_net #(
          tx_wr_data <= 8'd0;
          tx_send_len <= 11'd0;
          tx_busy_seen <= 1'b0;
-         tx_timeouts <= 21'd0;
+         tx_unsent <= 21'd0;
          rx_last_avail_idx <= 16'd0;
          rx_avail_idx <= 16'd0;
          rx_used_idx <= 16'd0;
@@ -414,25 +426,23 @@ module virtio_net #(
               if (dma_rsp_valid) begin
                  if (dma_rsp_error)
                     dma_error_count <= dma_error_count + 32'd1;
-                 head_desc <= get16(dma_rsp_rdata,
-                                    (tx_queue_driver[2:0] + 3'd4 +
-                                     {last_avail_idx[1:0], 1'b0}) & 3'h7);
+                 head_desc <= ring_head;
+                 cur_desc  <= ring_head;
+                 chain_left <= QUEUE_SIZE[15:0];
+                 hdr_left  <= 4'd12;
+                 byte_idx  <= 11'd0;
                  // Fetch + transmit the frame, then complete the used ring.
                  state <= dma_rsp_error ? S_IDLE : S_DESC_A;
               end
            end
 
            // ---- TX frame fetch -------------------------------------------
-           // Descriptor entry = {addr[63:0], len[31:0], flags[15:0],
-           // next[15:0]} at tx_queue_desc + head_desc*16.  With VERSION_1 and
-           // can_push, Linux puts the 12-byte virtio_net_hdr_v1 inline ahead
-           // of the frame in one (>=8-byte-aligned) buffer, so the frame is
-           // desc payload bytes [12 .. len).  We read word0 (hdr 0..7), then
-           // stream from desc_addr+8: that word's high 4 bytes are frame[0..3]
-           // (hdr 8..11 in the low 4), and later words are 8 frame bytes each.
+           // Descriptor entry = {addr[63:0], len[31:0], flags[15:0], next[15:0]} at
+           // tx_queue_desc + cur_desc*16. Each descriptor's bytes past the header still to
+           // skip are appended to the engine buffer; S_DESC_END follows the chain or sends.
            S_DESC_A: begin
               if (dma_cmd_ready) begin
-                 start_read32(txq_desc_ok, txq_desc_b + {11'd0, head_desc, 4'd0});
+                 start_read32(txq_desc_ok, txq_desc_b + {11'd0, cur_desc, 4'd0});
                  state <= S_WAIT_DESC_A;
               end
            end
@@ -444,7 +454,7 @@ module virtio_net #(
            end
            S_DESC_B: begin
               if (dma_cmd_ready) begin
-                 start_read32(txq_desc_ok, txq_desc_b + {11'd0, head_desc, 4'd0} + 32'd8);
+                 start_read32(txq_desc_ok, txq_desc_b + {11'd0, cur_desc, 4'd0} + 32'd8);
                  state <= S_WAIT_DESC_B;
               end
            end
@@ -453,25 +463,45 @@ module virtio_net #(
                  // rdata = {next[63:48], flags[47:32], len[31:0]}
                  reg [31:0] dlen;
                  dlen = dma_rsp_rdata[31:0];
-                 if (dma_rsp_error || dlen <= 32'd12 || dlen > 32'd1548) begin
-                    // nothing sensible to send; still complete the used ring
+                 desc_more  <= dma_rsp_rdata[32];
+                 desc_next  <= dma_rsp_rdata[63:48];
+                 chain_left <= chain_left - 16'd1;
+                 if (dma_rsp_error) begin
+                    state <= S_WRITE_USED_ID;
+                 end else if (dlen <= {28'd0, hdr_left}) begin      // header bytes only
+                    hdr_left <= hdr_left - dlen[3:0];
+                    state <= S_DESC_END;
+                 end else if (dlen[31:11] != 21'd0 || {1'b0, byte_idx} + {1'b0, dlen[10:0]} - {8'd0, hdr_left} > 12'd1536) begin
+                    $fatal(1, "virtio_net: TX chain at descriptor %0d holds over 1536 frame bytes", cur_desc);
+                    tx_unsent <= tx_unsent + 21'd1;
                     state <= S_WRITE_USED_ID;
                  end else begin
-                    // The frame starts at desc_addr+12 (after the v1 header),
-                    // at any byte alignment.  The AXI master aligns reads to 8
-                    // bytes (drops addr[2:0]), so read from the aligned word
-                    // containing frame[0] and extract from its byte offset.
-                    frame_total <= dlen[10:0] - 11'd12;
+                    // This descriptor's frame bytes start past the header's rest, at any byte
+                    // alignment. The AXI master aligns reads to 8 bytes (drops addr[2:0]), so
+                    // read from the aligned word holding the first and extract from its offset.
+                    seg_end     <= byte_idx + dlen[10:0] - {7'd0, hdr_left};
                     rd_end      <= (desc_addr + {53'd0, dlen[10:0]} - 64'd1) & ~64'd7;   // the word of the last frame byte
                     nxt_valid <= 1'b0; rd_ahead <= 1'b0; rd_err <= 1'b0;
-                    byte_idx    <= 11'd0;
                     first_word  <= 1'b1;
-                    start_off   <= desc_addr[2:0] + 3'd4;            // (desc+12)[2:0]
-                    desc_addr   <= (desc_addr + 64'd12) & ~64'd7;    // aligned word
+                    start_off   <= desc_addr[2:0] + hdr_left[2:0];
+                    desc_addr   <= (desc_addr + {60'd0, hdr_left}) & ~64'd7;
+                    hdr_left    <= 4'd0;
                     tx_timeout  <= 20'hf_ffff;
                     state       <= S_FRAME_RD;
                  end
               end
+           end
+           S_DESC_END: begin                          // a descriptor's bytes are in: the next one, or send
+              if (desc_more && chain_left != 16'd0) begin
+                 cur_desc <= desc_next;
+                 state <= S_DESC_A;
+              end else if (desc_more || byte_idx == 11'd0) begin
+                 if (desc_more) $fatal(1, "virtio_net: TX chain from descriptor %0d is longer than the ring", head_desc);
+                 else           $fatal(1, "virtio_net: TX chain from descriptor %0d holds no frame past the header", head_desc);
+                 tx_unsent <= tx_unsent + 21'd1;
+                 state <= S_WRITE_USED_ID;
+              end else
+                 state <= S_SEND;
            end
            S_FRAME_RD: begin                          // the first word (later ones are read ahead)
               // The engine's buffer is written only while it is free: a frame it still holds
@@ -480,7 +510,7 @@ module virtio_net #(
               if (tx_busy) begin
                  tx_timeout <= tx_timeout - 20'd1;
                  if (tx_timeout == 20'd0) begin
-                    tx_timeouts <= tx_timeouts + 21'd1;
+                    tx_unsent <= tx_unsent + 21'd1;
                     state <= S_WRITE_USED_ID;
                  end
               end else if (dma_cmd_ready) begin
@@ -508,8 +538,8 @@ module virtio_net #(
               tx_wr_addr <= byte_idx;
               tx_wr_data <= cur_word[{word_byte, 3'd0} +: 8];
               byte_idx   <= byte_idx + 11'd1;
-              if (byte_idx == frame_total - 11'd1)
-                 state <= S_SEND;
+              if (byte_idx == seg_end - 11'd1)
+                 state <= S_DESC_END;
               else if (word_byte == 3'd7) begin
                  word_byte <= 3'd0;
                  if (nxt_valid) begin cur_word <= nxt_word; nxt_valid <= 1'b0; end   // landed already: no bubble
@@ -523,7 +553,7 @@ module virtio_net #(
            end
            S_SEND: begin
               tx_send      <= 1'b1;
-              tx_send_len  <= frame_total;
+              tx_send_len  <= byte_idx;
               tx_busy_seen <= 1'b0;
               tx_timeout   <= 20'hf_ffff;   // ~3 ms @ 333 MHz; >> any frame
               state        <= S_WAIT_SEND;
@@ -535,7 +565,7 @@ module virtio_net #(
               if (tx_busy) tx_busy_seen <= 1'b1;
               tx_timeout <= tx_timeout - 20'd1;
               if ((tx_busy_seen && !tx_busy) || tx_timeout == 20'd0) begin
-                 if (!(tx_busy_seen && !tx_busy)) tx_timeouts <= tx_timeouts + 21'd1;
+                 if (!(tx_busy_seen && !tx_busy)) tx_unsent <= tx_unsent + 21'd1;
                  state <= S_WRITE_USED_ID;
               end
            end

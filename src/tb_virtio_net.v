@@ -7,7 +7,7 @@
 // the way Linux does, checks every byte and the used rings, and prints the cycles per
 // frame each way at a DDR-like AXI latency, so the number is a gate, not a guess.
 //
-//   ./core/run-vnet-tb.sh          VNET-TB PASS tx=<cycles/frame> rx=<cycles/frame>
+//   src/run-tb.sh (tb_virtio_net.v)   VNET-TB PASS tx=<cycles/frame> rx=<cycles/frame>
 `timescale 1ns/1ps
 `default_nettype none
 `include "tb_rand.vh"
@@ -115,6 +115,17 @@ module tb;
    function [15:0] get16(input [31:0] a); begin get16 = {get8(a+1), get8(a)}; end endfunction
    function [31:0] get32(input [31:0] a); begin get32 = {get16(a+2), get16(a)}; end endfunction
    function [7:0] pat(input integer i); begin pat = i[7:0] ^ {i[11:8], 4'h5}; end endfunction
+   // the TX chain cases' descriptor lengths, the 12-byte header included
+   function integer chain_len(input integer k, input integer sg);
+      begin
+         case (k)
+            0: chain_len = sg == 0 ? 12 : 60;
+            1: chain_len = sg == 0 ? 12 : 1514;
+            2: chain_len = sg == 0 ? 62 : 150;                    // the frame starts in the header's descriptor
+            default: chain_len = sg == 0 ? 12 : sg == 1 ? 100 : 61;
+         endcase
+      end
+   endfunction
 
    integer errors = 0, i, t0, tx_cyc, rx_cyc, cyc = 0;
    integer stress_len [0:3]; integer stress_key [0:3];
@@ -162,6 +173,41 @@ module tb;
          chk(get32(txu[31:0] + 4 + n*8) == n, "TX: used.ring[n].id");
          repeat (4) step;
       end
+      // ================= TX chains: the header in a descriptor of its own (what Linux sends
+      // when it cannot push the header in front of the frame, e.g. a cloned skb), a frame
+      // that starts in the header's descriptor, and one split three ways. =================
+      begin : chains
+         integer k, sg, nsg, pos, dl, di;
+         for (k = 0; k < 4; k = k + 1) begin
+            nsg = k == 3 ? 3 : 2; flen = -12;
+            for (sg = 0; sg < nsg; sg = sg + 1) flen = flen + chain_len(k, sg);
+            pos = 0;
+            for (sg = 0; sg < nsg; sg = sg + 1) begin
+               dl = chain_len(k, sg); di = 16 + 4*k + sg;
+               buf_tx = 32'h0003_0000 + k * 32'h1000 + sg * 32'h800 + k + 3*sg;
+               for (i = 0; i < dl; i = i + 1) put8(buf_tx + i, pos + i < 12 ? 8'h00 : pat(pos + i - 12 + 40 + k));
+               put64(txd[31:0] + di*16, {32'd1, buf_tx});
+               put32(txd[31:0] + di*16 + 8, dl);
+               put16(txd[31:0] + di*16 + 12, sg < nsg - 1 ? 16'd1 : 16'd0);   // VIRTQ_DESC_F_NEXT
+               put16(txd[31:0] + di*16 + 14, di + 1);
+               pos = pos + dl;
+            end
+            put16(txa[31:0] + 4 + (8 + k)*2, 16 + 4*k);                      // avail.ring: the chain's head
+            put16(txa[31:0] + 2, 9 + k);
+            for (i = 0; i < 2048; i = i + 1) txbuf[i] = 8'hEE;
+            sent = 0; notify = 1; notify_q = 1; step; notify = 0;
+            i = 0; while (!sent && i < 400000) begin step; i = i + 1; end
+            chk(sent, "TX chain: no tx_send");
+            chk(sent_len == flen, "TX chain: send length");
+            for (i = 0; i < flen; i = i + 1) if (txbuf[i] !== pat(i + 40 + k)) begin errors = errors + 1; if (errors < 6) $display("FAIL TX chain %0d byte %0d: %h want %h", k, i, txbuf[i], pat(i + 40 + k)); end
+            chk(txbuf[flen] == 8'hEE, "TX chain: wrote past the frame");
+            tx_busy = 1; repeat (20) step; tx_busy = 0;
+            i = 0; while (get16(txu[31:0] + 2) != 9 + k && i < 4000) begin step; i = i + 1; end
+            chk(get16(txu[31:0] + 2) == 9 + k, "TX chain: used.idx");
+            chk(get32(txu[31:0] + 4 + (8 + k)*8) == 16 + 4*k, "TX chain: used.ring id is the chain's head");
+            repeat (4) step;
+         end
+      end
       // ================= RX =================
       for (n = 0; n < 8; n = n + 1) begin
          flen = rx_len[n]; off = n;
@@ -194,7 +240,7 @@ module tb;
       begin : stress
          integer q, tn, rn, nb, b, dir, want_drop;
          reg [31:0] ba;
-         vrs = `TB_SEED(7); tn = 8; rn = 8;                                 // avail/used indices continue from the directed cases
+         vrs = `TB_SEED(7); tn = 12; rn = 8;                                // avail/used indices continue from the directed cases
          for (q = 0; q < 200; q = q + 1) begin
             dir = vrnd(0) % 2;
             jit = 1;
@@ -289,7 +335,7 @@ module tb;
          chk(!irq_seen, "SUPPRESSION: interrupt raised although the driver suppressed it during delivery");
          put16(rxa[31:0], 16'd0);
       end
-      $display("VNET-TB tx=%0d rx=%0d cycles per %0d-byte frame (8 TX + 8 RX cases, every alignment; RLAT=%0d WLAT=%0d)",
+      $display("VNET-TB tx=%0d rx=%0d cycles per %0d-byte frame (8 TX + 4 TX chains + 8 RX cases, every alignment; RLAT=%0d WLAT=%0d)",
                tx_cyc, rx_cyc, FLEN, RLAT, WLAT);
       if (errors == 0) $display("VNET-TB PASS"); else begin $display("VNET-TB FAIL (%0d errors)", errors); $fatal(1, "tb_virtio_net FAILED"); end
       $finish;

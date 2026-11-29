@@ -2133,6 +2133,16 @@ errors (`0x3F1C`), frames with no receive buffer (`0x3F54`), the receive engine'
 its over-long and bad-FCS frames (`0x3F68`); every other word reads 0. The TX side's reset of
 one end of its handshake left the engine busy for good after 50.6 h on the HDMI-XCKU5P, every
 frame since dropped, receive unaffected.
+**A TX frame is its descriptor chain's bytes past the 12-byte header** (2026-11-29): Linux puts
+the `virtio_net_hdr_v1` ahead of the frame in one descriptor when it can push it into the skb's
+headroom, and in a 12-byte descriptor of its own, chained to the frame, when it cannot: a cloned
+skb, which every packet from a socket with software TX timestamps and no `OPT_TSONLY` is
+(chrony's NTP requests). The device read only the head descriptor and completed such a chain
+unsent and uncounted. It follows `VIRTQ_DESC_F_NEXT` (no indirect descriptors: not offered);
+a chain longer than the ring, one with no frame byte or one with over 1536 asserts, and on the
+board is completed unsent and counted in `0x3F3C[31:11]`. `tb_virtio_net` sends four chains
+(the header alone, then 60 or 1514 bytes; the header and 50 bytes, then 150; the header, 100,
+61): TX 2,660 -> 2,661 cycles per 1500-byte frame, RX 2,501.
 **Each virtio device's DMA port is `dma_master`** (2026-10-24): one command at a time. A
 payload's words (blk's sectors, net's frames) are STREAM accesses through its 64-byte line
 buffer: a read fills it with one 8-beat burst, writes merge into it under their strobes and
@@ -2699,7 +2709,7 @@ from the checkpoint's first instruction.
 | the D$ | `core/run-dcache-tb.sh` | `DCACHE-TB: 48 of 48 runs pass` (6 seeds × in-order/reordering memory × default, slow, fast-with-stores, remap-heavy; every outcome occurs; memory equals gold after every clean) |
 | load/store queues | `core/run-lqsq-tb.sh` | `LQSQ-TB PASS` (85 directed checks) |
 | load/store queues, random | `core/run-lqsq-rand-tb.sh` | `LQSQ-RAND PASS` |
-| virtio-net DMA, both directions | `src/run-tb.sh` (`tb_virtio_net.v`) | `VNET-TB PASS` (8 TX + 8 RX frames at every alignment, cycles per frame printed) |
+| virtio-net DMA, both directions | `src/run-tb.sh` (`tb_virtio_net.v`) | `VNET-TB PASS` (8 TX + 8 RX frames at every alignment, 4 TX descriptor chains, cycles per frame printed) |
 | Ethernet RX engine (MACs + the slot ring, two clocks) | `core/run-ethrx-tb.sh` | `eth_rx_engine: PASS` (a burst, a full ring, an ack landing mid-frame, FCS-bad, over-long, a GMII reset with its clock stopped while frames are held, one arrives and one is released) |
 | Ethernet TX engine (the engine and both MACs, two clocks) | `src/run-tb.sh` (`eth_tx_engine_tb.cpp`) | `eth_tx_engine_loop_top: PASS` (a GMII reset with its clock stopped at each of 140 points of a frame's life: the frame arrives whole, busy clears) |
 | CBO behind and ahead of stores | `make -C workloads/fphammer cbozero.bin && FW=$PWD/workloads/fphammer/cbozero.bin CYC=4000000 core/run-linux.sh` | `cbozero: ok` (the tiny128 boot issues no cbo.zero; the Geekbench image does, at SLUB init) |
