@@ -63,7 +63,7 @@ ls -la "$out"
 if [ "$publish" = --publish ]; then
     notes=$(mktemp)
     {
-        echo "Boot Ubuntu 25.04 on the RK-XCKU5P-F v1.2 or the HDMI-XCKU5P: [Running it on a board](https://github.com/tommythorn/smolrv64#running-it-on-a-board)."
+        echo "Boot Ubuntu 26.10 on the RK-XCKU5P-F v1.2 or the HDMI-XCKU5P: [Running it on a board](https://github.com/tommythorn/smolrv64#running-it-on-a-board)."
         echo; echo '```'; cat "$out/MANIFEST.txt"; echo '```'
     } > "$notes"
     # gh finds the repository from the checkout's remote, so it runs there.

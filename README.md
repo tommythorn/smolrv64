@@ -256,7 +256,7 @@ SPEC results will be added as they are run.
 ## Running it on a board
 
 Each [release](https://github.com/tommythorn/smolrv64/releases) holds what a board needs to boot
-Ubuntu 25.04:
+Ubuntu 26.10:
 
 | File | Contents |
 |---|---|
@@ -269,9 +269,9 @@ Ubuntu 25.04:
 
 You also need:
 
-- **Ubuntu 25.04's riscv64 server image:**
-  [ubuntu-25.04-preinstalled-server-riscv64.img.xz](https://old-releases.ubuntu.com/releases/25.04/ubuntu-25.04-preinstalled-server-riscv64.img.xz)
-  (1.1 GB; SHA-256 `8809989c96c7146748e19fdf64869f6a0f1b47367595cd76367ba5d4597fd0d5`). It is used
+- **Ubuntu 26.10's riscv64 server image:**
+  [ubuntu-26.10-preinstalled-server-riscv64.img.xz](https://cdimage.ubuntu.com/releases/26.10/release/ubuntu-26.10-preinstalled-server-riscv64.img.xz)
+  (1.4 GB; SHA-256 `ea14d57f67d6e3226acb38d93cf9811046a8699e4ed72aa3375343f31d7ea9c6`). It is used
   as it is: the payload carries its own kernel.
 - **[openFPGALoader](https://github.com/trabucayre/openFPGALoader)** to load the bitstream over
   JTAG, on any OS: `openFPGALoader -c ft2232 smolrv64-rk-xcku5p.bit` on the RK-XCKU5P-F, whose JTAG
@@ -291,7 +291,7 @@ You also need:
 Once the bitstream is loaded, the monitor waits at its prompt:
 
 ```
-smolrv64 monitor  rtl=ac4e9592 fw=0020261115210850 err=0000000000000000
+smolrv64 monitor  rtl=bddd926b fw=0020261115210850 err=0000000000000000
 go: boot over TFTP (or key[0]); B: from the SD card; ? for help
 >
 ```
@@ -303,7 +303,7 @@ Either way, the first boot runs cloud-init, which creates the user `ubuntu` with
 
 1. Write the image to an SD card of 8 GB or more:
    ```
-   xzcat ubuntu-25.04-preinstalled-server-riscv64.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+   xzcat ubuntu-26.10-preinstalled-server-riscv64.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
    ```
 2. Put the payload and the board's SD device tree into `/smolrv64` on the card's EFI System
    Partition, partition 15 (labelled `UEFI`, 100 MB free):
@@ -315,9 +315,9 @@ Either way, the first boot runs cloud-init, which creates the user `ubuntu` with
    sudo cp rk-xcku5p-sd.dtb /mnt/smolrv64/smolrv64.dtb     # hdmi-xcku5p-sd.dtb on the HDMI-XCKU5P
    sudo umount /mnt
    ```
-3. Put the card in the board and type `B` at the prompt. The monitor loads the two files from the
-   card and starts Linux, whose root is the card's first partition. On the first boot, cloud-init
-   also grows that partition to fill the card.
+3. Put the card in the board and type `B` and Enter at the prompt. The monitor loads the two files
+   from the card and starts Linux, whose root is the card's first partition. On the first boot,
+   cloud-init also grows that partition to fill the card.
 
 ### NFS root and TFTP: the best
 
@@ -336,7 +336,7 @@ on its network. That is faster than the SD card, an SPI link at 23.8 MHz that mo
    `nfs-root.sh`, which copies its root partition and takes the SD card's mounts out of its
    `/etc/fstab`, and export it. The device tree mounts `/srv/smolrv64`:
    ```
-   sudo ./nfs-root.sh ubuntu-25.04-preinstalled-server-riscv64.img.xz /srv/smolrv64
+   sudo ./nfs-root.sh ubuntu-26.10-preinstalled-server-riscv64.img.xz /srv/smolrv64
    echo '/srv/smolrv64 192.168.1.0/24(rw,sync,no_root_squash,no_subtree_check)' | sudo tee -a /etc/exports
    sudo exportfs -ra
    ```

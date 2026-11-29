@@ -2,7 +2,7 @@
 # Make a SmolRV64 NFS root from Ubuntu's preinstalled riscv64 server image. Run as root on the NFS
 # server:
 #
-#   sudo ./nfs-root.sh ubuntu-25.04-preinstalled-server-riscv64.img.xz /srv/smolrv64
+#   sudo ./nfs-root.sh ubuntu-26.10-preinstalled-server-riscv64.img.xz /srv/smolrv64
 #
 # It copies the image's root partition (partition 1) into the directory and comments out the
 # card's own mounts in its /etc/fstab (the root and the EFI System Partition, which an NFS root
