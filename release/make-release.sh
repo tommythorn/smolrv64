@@ -43,7 +43,8 @@ for p in rk-xcku5p:"$rk":rk_xcku5p: hdmi-xcku5p:"$hdmi":hdmi_xcku5p:--hdmi; do
         dtc -q -I dts -O dtb -o "$out/$name-$root.dtb" "$out/$name-$root.dts"
         rm "$out/$name-$root.dts"
     done
-    { echo; echo "smolrv64-$name.bit:"; sed 's/^/  /' "$dir/meta.txt"; } >> "$out/MANIFEST.txt"
+    # meta.txt less its tree: line, a path on the machine that built it
+    { echo; echo "smolrv64-$name.bit:"; sed '/^tree:/d; s/^/  /' "$dir/meta.txt"; } >> "$out/MANIFEST.txt"
 done
 hb=$(mktemp -d)
 for board in pico pico_w; do
