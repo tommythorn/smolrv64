@@ -1233,11 +1233,17 @@ committed vtype at the SYSQ. Directed test: `core/directed/vset.S`.
 **The vector file and the moves.** The vector registers rename into SH_V, 64 registers of 128 bits
 (`vrf`, a LUTRAM read at the F port's tags). The vector unit is the F stage's: one uop a cycle,
 in-core, single-cycle. Its instructions are the moves: `vmv.v.v`, `vmv.v.x`, `vmv.v.i`,
-`vmv<nr>r.v`, `vmv.s.x` and `vmv.x.s`, and the integer operations: `vadd`, `vsub`, `vrsub`,
-`vand`, `vor`, `vxor`, `vminu`, `vmin`, `vmaxu`, `vmax`, `vsll`, `vsrl` and `vsra` in their `.vv`,
-`.vx` and `.vi` forms, vd = vs2 op (vs1, the scalar, or simm5; uimm5 for the shifts) by element of
-SEW (unmasked; any other vector arithmetic is illegal, as is any of these at vill). One is a uop a
-register it writes (LMUL, or nr), each keeping the instruction's
+`vmv<nr>r.v`, `vmv.s.x` and `vmv.x.s`, and **the quick operations** (`is_vq`), unmasked: `vadd`,
+`vsub`, `vrsub`, `vand`, `vor`, `vxor`, `vminu`, `vmin`, `vmaxu`, `vmax`, the eight integer
+compares (`vmseq` .. `vmsgt`) in their `.vv`, `.vx` and `.vi` forms, and `vrgather.vx` and
+`.vi`, on the whole register at once. One adder serves the arithmetic, the compares and min/max:
+the register's 16 bytes, each followed by a gap bit that propagates the carry inside an element and
+starts the next (adding 0 + 0, or 1 + 1 for a subtract's + 1), in two 72-bit halves; a gap's sum
+bit is the carry out of the element below it, a compare's x >= y (the sign bits flipped when
+signed). A compare writes its register's elements' bits of the mask destination; a gather's uop
+(r, q) writes register r from vs2's register q when q holds the element, zeros from q = 0 past
+VLMAX, and otherwise keeps the old destination. Every other operation is `smolrv64_vu`'s (below). One is a uop a
+register it writes (LMUL, or nr; a compare a uop a source register, a gather LMUL²), each keeping the instruction's
 word (the last retires it) with its place, `{vz, SEW, the register of the group}`, in the record's
 immediate, which the F side's payload carries. A scalar from an x register is moved in first by
 an FMV.D.X uop into VH0, through a lane as any int-to-FP op. A vector uop's sources, the F
@@ -1266,7 +1272,7 @@ stores byte by byte); `+st_corrupt=<n>` covers the chunks too. Directed test:
 `core/directed/vwr.S` (Sv39 page faults at the second register of a load and of a store).
 
 **The vector unit's operations** (`docs/PLAN-2026-11-25-vector.md` §9): every OP-V integer
-instruction and Zvbb, masked or not, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
+instruction and Zvbb, masked or not, but the quick operations, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
 at most five sources each, executed by `smolrv64_vu` or, for a multiply or divide, `smolrv64_vmd`.
 Both hold the F stage, through the one gate
 `smolrv64_vfp` shares (`f_mc`, `mc_run`). `smolrv64_vu` registers the uop (its decode, and the body

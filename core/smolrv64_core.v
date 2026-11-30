@@ -3345,9 +3345,98 @@ module smolrv64_core
       2'd2:    fv_rep = {4{fv_sc[31:0]}};
       default: fv_rep = {2{fv_sc}};
    endcase
-   wire [127:0] fv_new = fv_pk ? {2{f_rs1_val}} : (fv_f3 == 3'b000) ? f_va : fv_nr ? f_vb : fv_rep;
+   // THE QUICK OPERATIONS (is_vq), on the whole register in one cycle: x is vs2's register, y vs1's
+   // or the scalar (VH0's, the immediate) in every element. ONE ADDER serves the arithmetic, the
+   // compares and min/max: the register's 16 bytes, each followed by a gap bit, in two halves (no
+   // element crosses the 64-bit boundary). A gap inside an element propagates the carry (1 + 0); a gap
+   // before an element's first byte starts the element (0 + 0 to add, 1 + 1 for a subtract's + 1),
+   // and its sum bit is the carry out of the element below it, as the half's last gap's (0 + 0) is. A
+   // compare and min/max subtract y from x with each element's sign bit flipped when signed, so an
+   // element's carry out is x >= y. A gather by x[rs1] or the immediate writes register r of the
+   // destination from vs2's register q (the uop's place) when q holds that element, and zeros from
+   // the q = 0 uop when it is past VLMAX; its other uops keep the old destination.
+   wire         fv_q   = fv_v & is_vq(f_insn);
+   wire [3:0]   vq_msk = (4'd1 << fv_sew) - 4'd1;                   // an element's bytes, less one
+   wire         vq_cmp = (fv_op6[5:3] == 3'b011);
+   wire         vq_mm  = (fv_op6[5:2] == 4'b0001);                  // vminu, vmin, vmaxu, vmax
+   wire         vq_rs  = (fv_op6 == 6'b000011);                     // vrsub
+   wire         vq_sb  = (fv_op6 == 6'b000010) | vq_cmp | vq_mm;     // x - y
+   wire         vq_sg  = (vq_cmp | vq_mm) & fv_op6[0];              // signed (vmslt/vmsle/vmsgt, vmin/vmax)
+   wire         vq_ci  = vq_sb | vq_rs;                             // the subtracts' + 1
+   wire [127:0] vq_y   = (fv_f3 == 3'b000) ? f_va : fv_rep;
+   reg  [127:0] vq_sm, vq_p, vq_q;
+   reg  [143:0] vq_a, vq_b;
+   reg  [15:0]  vq_eqb, vq_eqt, vq_ct, vq_lt, vq_ce;
+   integer      vqb, vqk;
+   always @* begin
+      for (vqb = 0; vqb < 16; vqb = vqb + 1)
+         vq_sm[vqb*8 +: 8] = {vq_sg & ((vqb[3:0] & vq_msk) == vq_msk), 7'd0};
+      vq_p = vq_rs ? vq_y : f_vb ^ vq_sm;
+      vq_q = vq_rs ? ~f_vb : vq_sb ? ~(vq_y ^ vq_sm) : vq_y;
+      for (vqb = 0; vqb < 16; vqb = vqb + 1) begin
+         vq_a[vqb*9 +: 8] = vq_p[vqb*8 +: 8];
+         vq_b[vqb*9 +: 8] = vq_q[vqb*8 +: 8];
+         if ((vqb == 7) | (vqb == 15)) begin vq_a[vqb*9+8] = 1'b0;  vq_b[vqb*9+8] = 1'b0; end
+         else if (((vqb[3:0] + 4'd1) & vq_msk) == 4'd0) begin vq_a[vqb*9+8] = vq_ci;  vq_b[vqb*9+8] = vq_ci; end
+         else begin vq_a[vqb*9+8] = 1'b1;  vq_b[vqb*9+8] = 1'b0; end
+      end
+   end
+   wire [71:0]  vq_slo = vq_a[71:0] + vq_b[71:0] + {71'd0, vq_ci};
+   wire [71:0]  vq_shi = vq_a[143:72] + vq_b[143:72] + {71'd0, vq_ci};
+   wire [143:0] vq_s   = {vq_shi, vq_slo};
+   // by byte: x's equals y's; at an element's last byte, the element's equality and carry out (x >= y),
+   // and the compare's bit; at every byte, its element's x < y
+   always @* begin
+      for (vqb = 0; vqb < 16; vqb = vqb + 1) vq_eqb[vqb] = (f_vb[vqb*8 +: 8] == vq_y[vqb*8 +: 8]);
+      for (vqb = 0; vqb < 16; vqb = vqb + 1) begin
+         vq_eqt[vqb] = 1'b1;
+         for (vqk = 0; vqk < 16; vqk = vqk + 1)
+            if ((vqk[3:0] & ~vq_msk) == (vqb[3:0] & ~vq_msk)) vq_eqt[vqb] = vq_eqt[vqb] & vq_eqb[vqk];
+         vq_ct[vqb] = vq_s[vqb*9+8];
+         case (fv_op6[2:0])
+           3'b000:          vq_ce[vqb] = vq_eqt[vqb];                     // vmseq
+           3'b001:          vq_ce[vqb] = ~vq_eqt[vqb];                    // vmsne
+           3'b010, 3'b011:  vq_ce[vqb] = ~vq_ct[vqb];                     // vmsltu, vmslt
+           3'b100, 3'b101:  vq_ce[vqb] = ~vq_ct[vqb] | vq_eqt[vqb];       // vmsleu, vmsle
+           default:         vq_ce[vqb] = vq_ct[vqb] & ~vq_eqt[vqb];       // vmsgtu, vmsgt
+         endcase
+      end
+      for (vqb = 0; vqb < 16; vqb = vqb + 1) vq_lt[vqb] = ~vq_ct[vqb[3:0] | vq_msk];
+   end
+   // the gather: its element (offs), past the group at VLMAX, written when its register is q
+   wire [8:0]   vq_off  = (fv_f3 == 3'b011) ? {4'd0, f_insn[19:15]} : (f_rs1_val > 64'd255) ? 9'h1ff : {1'b0, f_rs1_val[7:0]};
+   wire [7:0]   vq_vlm  = vlmax_of({2'b00, fv_sew, f_vpos[12:10]});
+   wire         vq_past = (vq_off >= {1'b0, vq_vlm});
+   wire [4:0]   vq_nl   = 5'd4 - {3'd0, fv_sew};                     // log2 of a register's elements
+   wire         vq_gw   = vq_past ? (f_vpos[5:3] == 3'd0) : ((vq_off >> vq_nl) == {6'd0, f_vpos[5:3]});
+   wire [6:0]   vq_gb   = {3'd0, vq_off[3:0] & (4'd15 >> fv_sew)} << fv_sew;   // its first byte in vs2's register
+   wire [127:0] vq_gs   = f_vb >> {vq_gb, 3'd0};
+   wire [63:0]  vq_ge   = vq_past ? 64'd0 : vq_gs[63:0];
+   reg  [127:0] vq_new, vq_mres;
+   reg  [7:0]   vq_k;
+   always @* begin
+      for (vqb = 0; vqb < 16; vqb = vqb + 1) begin
+         case (fv_op6)
+           6'b000000, 6'b000010, 6'b000011: vq_new[vqb*8 +: 8] = vq_s[vqb*9 +: 8];
+           6'b000100, 6'b000101:           vq_new[vqb*8 +: 8] = vq_lt[vqb] ? f_vb[vqb*8 +: 8] : vq_y[vqb*8 +: 8];
+           6'b000110, 6'b000111:           vq_new[vqb*8 +: 8] = vq_lt[vqb] ? vq_y[vqb*8 +: 8] : f_vb[vqb*8 +: 8];
+           6'b001001:                      vq_new[vqb*8 +: 8] = f_vb[vqb*8 +: 8] & vq_y[vqb*8 +: 8];
+           6'b001010:                      vq_new[vqb*8 +: 8] = f_vb[vqb*8 +: 8] | vq_y[vqb*8 +: 8];
+           6'b001011:                      vq_new[vqb*8 +: 8] = f_vb[vqb*8 +: 8] ^ vq_y[vqb*8 +: 8];
+           default:                        vq_new[vqb*8 +: 8] = vq_gw ? vq_ge[(vqb[3:0] & vq_msk)*8 +: 8] : f_vd[vqb*8 +: 8];
+         endcase
+      end
+      // a compare's mask bits: the instruction's element k is register k >> log2 n's element k mod n,
+      // written when register pr is that register and k is in the body
+      for (vqb = 0; vqb < 128; vqb = vqb + 1) begin
+         vq_k = vqb[7:0];
+         vq_mres[vqb] = (((vq_k >> vq_nl) == {5'd0, f_vpos[2:0]}) & (vq_k >= fv_vs) & (vq_k < f_vl))
+                      ? vq_ce[((vq_k[3:0] << fv_sew) | vq_msk) & 4'd15] : f_vd[vqb];
+      end
+   end
+   wire [127:0] fv_new = fv_q ? vq_new : fv_pk ? {2{f_rs1_val}} : (fv_f3 == 3'b000) ? f_va : fv_nr ? f_vb : fv_rep;
    // the vector unit's other operations
-   wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0);
+   wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0) & ~fv_q;
    assign       f_vu   = f_valid & (fv_op | fv_el) & ~f_md & ~f_vf;
    reg          mc_run;
    initial      mc_run = 1'b0;
@@ -3420,6 +3509,7 @@ module smolrv64_core
          fv_res[fvb*8 +: 8] = ((fv_ei >= fv_vs) & ({1'b0, fv_ei} < fv_evl) & (~fv_pk | (fvb[3] == fv_h)))
                             ? fv_new[fvb*8 +: 8] : f_vd[fvb*8 +: 8];
    end
+   wire [127:0] fv_out = (fv_q & vq_cmp) ? vq_mres : fv_res;     // a compare's mask bits are its own
    wire [63:0]  fv_x = (fv_sew == 2'd0) ? {{56{f_vb[7]}}, f_vb[7:0]} : (fv_sew == 2'd1) ? {{48{f_vb[15]}}, f_vb[15:0]}
                      : (fv_sew == 2'd2) ? {{32{f_vb[31]}}, f_vb[31:0]} : f_vb[63:0];
    reg  [63:0] fi_res;
@@ -3447,7 +3537,7 @@ module smolrv64_core
                       : fv_xs ? fv_x : fv_rv ? {56'd0, f_vl} : fv_ex ? (fv_h ? f_vb[127:64] : f_vb[63:0])
                       : fv_ux ? fv_win[63:0]
                       : fv_en ? {21'd0, fv_s + {8'd0, fv_o}, 21'd0, fv_b + {8'd0, fv_o}}
-                      : fv_res[63:0];
+                      : fv_out[63:0];
         default: fi_res = 64'd0;
       endcase
    end
@@ -3456,7 +3546,7 @@ module smolrv64_core
       if (dead(icr_tag[RN_PBITS +: ROB_IDXB])) icr_v <= 1'b0;   // the kill (before the take: a new one wins)
       if (icr_take) begin
          icr_v <= 1'b1;  icr_data <= fi_res;
-         icr_hi <= f_vf ? vfp_res[127:64] : f_md ? vmd_res[127:64] : (fv_op | fv_el) ? vu_res[127:64] : fv_res[127:64];
+         icr_hi <= f_vf ? vfp_res[127:64] : f_md ? vmd_res[127:64] : (fv_op | fv_el) ? vu_res[127:64] : fv_out[127:64];
          icr_tag <= {1'b0, f_rd_v, f_rd, f_rob, f_prd};   // the FPU's tag layout, never re-boxed
          icr_fflags <= {f_md ? vmd_sat : (fv_op & ~f_vf & ~vop_f(f_insn) & vu_sat), f_vf ? vfp_fl : fi_fl};
       end

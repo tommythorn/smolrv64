@@ -522,6 +522,19 @@ function automatic vop_md(input [31:0] i);
           & ((((i[14:12] == 3'b010) | (i[14:12] == 3'b110)) & (i[31] & ~i[30] | (i[31:29] == 3'b111)))
              | (((i[14:12] == 3'b000) | (i[14:12] == 3'b100)) & (i[31:26] == 6'b100111)));
 endfunction
+// THE QUICK OPERATIONS, smolrv64_core's F stage's in one cycle as the moves are: unmasked vadd,
+// vsub, vrsub, vminu, vmin, vmaxu, vmax, vand, vor, vxor, the eight integer compares, and
+// vrgather.vx and .vi. Every other operation vop_cls names is smolrv64_vu's.
+function automatic is_vq(input [31:0] i);
+   reg [5:0] f6;
+   begin
+      f6 = i[31:26];
+      is_vq = (vop_cls(i) != 4'd0) & i[25] & ((i[14:12] == 3'b000) | (i[14:12] == 3'b011) | (i[14:12] == 3'b100))
+            & ((f6 == 6'b000000) | (f6 == 6'b000010) | (f6 == 6'b000011) | (f6[5:2] == 4'b0001)
+               | (f6 == 6'b001001) | (f6 == 6'b001010) | (f6 == 6'b001011) | (f6[5:3] == 3'b011)
+               | ((f6 == 6'b001100) & (i[14:12] != 3'b000)));
+   end
+endfunction
 // it moves an x-register in first: the .vx forms (OPIVX, OPMVX)
 function automatic vop_x(input [31:0] i);
    vop_x = (i[6:0] == 7'b1010111) & ((i[14:12] == 3'b100) | (i[14:12] == 3'b110));
