@@ -3337,7 +3337,9 @@ module smolrv64_core
    wire         fv_sx  = fv_v & (fv_op6 == 6'b010000) & (fv_f3 == 3'b110);  // vmv.s.x
    wire         fv_nr  = fv_v & (fv_op6 == 6'b100111);                      // vmv<nr>r.v
    wire [8:0]   fv_evl = (fv_nr | fv_pk) ? 9'd256 : fv_sx ? {8'd0, f_vl != 8'd0} : {1'b0, f_vl};
-   wire [63:0]  fv_sc  = (fv_f3 == 3'b011) ? {{59{f_insn[19]}}, f_insn[19:15]} : f_rs1_val;  // .i's, else VH0's
+   // the scalar: a .i form's immediate, else rs1 (VH0, or VH2 in a gather's last pass, the one OPIVI
+   // uop whose place has x set)
+   wire [63:0]  fv_sc  = ((fv_f3 == 3'b011) & ~f_vpos[8]) ? {{59{f_insn[19]}}, f_insn[19:15]} : f_rs1_val;
    reg  [127:0] fv_rep;                                              // the scalar at SEW, in every element
    always @* case (fv_sew)
       2'd0:    fv_rep = {16{fv_sc[7:0]}};
@@ -3352,9 +3354,10 @@ module smolrv64_core
    // before an element's first byte starts the element (0 + 0 to add, 1 + 1 for a subtract's + 1),
    // and its sum bit is the carry out of the element below it, as the half's last gap's (0 + 0) is. A
    // compare and min/max subtract y from x with each element's sign bit flipped when signed, so an
-   // element's carry out is x >= y. A gather by x[rs1] or the immediate writes register r of the
-   // destination from vs2's register q (the uop's place) when q holds that element, and zeros from
-   // the q = 0 uop when it is past VLMAX; its other uops keep the old destination.
+   // element's carry out is x >= y. A gather by x[rs1] or the immediate is two passes: uop q of the
+   // first returns into VH2 the element from vs2's register q when q holds it, zero from q = 0 when it
+   // is past VLMAX, and VH2's old value (rs3) otherwise; uop r of the last puts VH2's (rs1) in every
+   // element of register r of the destination, as vmv.v.x does.
    wire         fv_q   = fv_v & is_vq(f_insn);
    wire [3:0]   vq_msk = (4'd1 << fv_sew) - 4'd1;                   // an element's bytes, less one
    wire         vq_cmp = (fv_op6[5:3] == 3'b011);
@@ -3403,7 +3406,7 @@ module smolrv64_core
       end
       for (vqb = 0; vqb < 16; vqb = vqb + 1) vq_lt[vqb] = ~vq_ct[vqb[3:0] | vq_msk];
    end
-   // the gather: its element (offs), past the group at VLMAX, written when its register is q
+   // a gather's first pass: its element (offs), past the group at VLMAX, taken when its register is q
    wire [8:0]   vq_off  = (fv_f3 == 3'b011) ? {4'd0, f_insn[19:15]} : (f_rs1_val > 64'd255) ? 9'h1ff : {1'b0, f_rs1_val[7:0]};
    wire [7:0]   vq_vlm  = vlmax_of({2'b00, fv_sew, f_vpos[12:10]});
    wire         vq_past = (vq_off >= {1'b0, vq_vlm});
@@ -3412,6 +3415,7 @@ module smolrv64_core
    wire [6:0]   vq_gb   = {3'd0, vq_off[3:0] & (4'd15 >> fv_sew)} << fv_sew;   // its first byte in vs2's register
    wire [127:0] vq_gs   = f_vb >> {vq_gb, 3'd0};
    wire [63:0]  vq_ge   = vq_past ? 64'd0 : vq_gs[63:0];
+   wire [63:0]  vq_g1   = vq_gw ? vq_ge : f_rs3_val;                 // ...into VH2
    reg  [127:0] vq_new, vq_mres;
    reg  [7:0]   vq_k;
    always @* begin
@@ -3423,7 +3427,7 @@ module smolrv64_core
            6'b001001:                      vq_new[vqb*8 +: 8] = f_vb[vqb*8 +: 8] & vq_y[vqb*8 +: 8];
            6'b001010:                      vq_new[vqb*8 +: 8] = f_vb[vqb*8 +: 8] | vq_y[vqb*8 +: 8];
            6'b001011:                      vq_new[vqb*8 +: 8] = f_vb[vqb*8 +: 8] ^ vq_y[vqb*8 +: 8];
-           default:                        vq_new[vqb*8 +: 8] = vq_gw ? vq_ge[(vqb[3:0] & vq_msk)*8 +: 8] : f_vd[vqb*8 +: 8];
+           default:                        vq_new[vqb*8 +: 8] = fv_rep[vqb*8 +: 8];   // a gather's last pass
          endcase
       end
       // a compare's mask bits: the instruction's element k is register k >> log2 n's element k mod n,
@@ -3537,7 +3541,7 @@ module smolrv64_core
                       : fv_xs ? fv_x : fv_rv ? {56'd0, f_vl} : fv_ex ? (fv_h ? f_vb[127:64] : f_vb[63:0])
                       : fv_ux ? fv_win[63:0]
                       : fv_en ? {21'd0, fv_s + {8'd0, fv_o}, 21'd0, fv_b + {8'd0, fv_o}}
-                      : fv_out[63:0];
+                      : (fv_q & (fv_op6 == 6'b001100) & ~f_vpos[8]) ? vq_g1 : fv_out[63:0];   // a gather's first pass
         default: fi_res = 64'd0;
       endcase
    end

@@ -524,7 +524,8 @@ function automatic vop_md(input [31:0] i);
 endfunction
 // THE QUICK OPERATIONS, smolrv64_core's F stage's in one cycle as the moves are: unmasked vadd,
 // vsub, vrsub, vminu, vmin, vmaxu, vmax, vand, vor, vxor, the eight integer compares, and
-// vrgather.vx and .vi. Every other operation vop_cls names is smolrv64_vu's.
+// vrgather.vx and .vi. Every other operation vop_cls names is smolrv64_vu's. A gather by a scalar
+// index is two passes of LMUL uops (vop_at): the element into VH2, then VH2's into each register.
 function automatic is_vq(input [31:0] i);
    reg [5:0] f6;
    begin
@@ -552,7 +553,7 @@ function automatic [UX_W:0] vop_n(input [31:0] i, input [VST_W-1:0] s);
         4'd4:             n = (l == 4'd8) ? 0 : (s[7] ? 1 : {{(UX_W-3){1'b0}}, l} << 1);
         4'd5:             n = (l == 4'd8) ? 0 : {{(UX_W-3){1'b0}}, l} << 1;
         4'd6:             n = {{(UX_W-3){1'b0}}, l} + 1;
-        4'd7:             n = {{(UX_W-3){1'b0}}, l} << vop_ll(s);
+        4'd7:             n = {{(UX_W-3){1'b0}}, l} << (is_vq(i) ? 2'd1 : vop_ll(s));   // a scalar-index gather: two passes
         4'd8:             n = (s[9:8] == 2'd0) ? ((l == 4'd8) ? 0 : ({{(UX_W-3){1'b0}}, l} << vop_ll(s)) << 1)
                                                : ({{(UX_W-3){1'b0}}, l} << vop_ll(s));
         default:          n = 0;
@@ -563,18 +564,19 @@ function automatic [UX_W:0] vop_n(input [31:0] i, input [VST_W-1:0] s);
       vop_n = (s[13] | (n == 0)) ? 0 : n + {{UX_W{1'b0}}, vop_x(i)};
    end
 endfunction
-function automatic [24:0] vop_at(input [31:0] i, input [VST_W-1:0] s, input [UX_W-1:0] ux);
+function automatic [25:0] vop_at(input [31:0] i, input [VST_W-1:0] s, input [UX_W-1:0] ux);
    reg [3:0] c;
    reg [UX_W-1:0] k;
    reg [2:0] r, q, ro, o1, o2, ll;
-   reg       h, x, mi, r2, r3;
+   reg       h, x, mi, r2, r3, g3;
    reg [1:0] rk;
    reg [2:0] k1;
+   reg [3:0] l;
    begin
-      c = vop_cls(i);  ll = {1'b0, vop_ll(s)};
+      c = vop_cls(i);  ll = {1'b0, vop_ll(s)};  l = vop_l(s);
       mi = vop_x(i) & (ux == {UX_W{1'b0}});
       k = ux - {{(UX_W-1){1'b0}}, vop_x(i)};
-      h = 1'b0;  x = 1'b0;  q = 3'd0;  r = k[2:0];
+      h = 1'b0;  x = 1'b0;  q = 3'd0;  r = k[2:0];  g3 = 1'b0;
       rk = 2'd0;  ro = r;
       k1 = ((i[14:12] == 3'b000) | (i[14:12] == 3'b010) | (i[14:12] == 3'b001)) ? 3'd1 : vop_x(i) ? 3'd2
          : (i[14:12] == 3'b101) ? 3'd4 : 3'd0;
@@ -602,7 +604,16 @@ function automatic [24:0] vop_at(input [31:0] i, input [VST_W-1:0] s, input [UX_
                     if (ll == 3'd2) begin r = k[3:2];  q = k[1:0]; end
                     if (ll == 3'd1) begin r = {2'd0, k[1]};  q = {2'd0, k[0]}; end
                     if (ll == 3'd0) begin r = 3'd0;  q = 3'd0; end
-                    ro = r;  o1 = (i[31:26] == 6'b010111) ? 3'd0 : r;  o2 = q; end   // vcompress's vs1: the mask
+                    ro = r;  o1 = (i[31:26] == 6'b010111) ? 3'd0 : r;  o2 = q;      // vcompress's vs1: the mask
+                    // a scalar-index gather: uop q of the first pass keeps VH2 (rs3) or takes its element
+                    // from vs2's register q; uop r of the last pass writes register r from VH2 (rs1)
+                    if (is_vq(i)) begin
+                       if (k < {{(UX_W-4){1'b0}}, l}) begin
+                          r = 3'd0;  q = k[2:0];  ro = 3'd0;  rk = 2'd2;  o2 = k[2:0];  g3 = 1'b1;
+                       end else begin
+                          r = k[2:0] - l[2:0];  q = 3'd0;  ro = r;  x = 1'b1;  k1 = 3'd3;  r2 = 1'b0;
+                       end
+                    end end
         4'd8: begin h = (s[9:8] == 2'd0) & k[0];
                     if (s[9:8] == 2'd0) begin k = k >> 1; end
                     r = (ll == 3'd0) ? 3'd0 : (ll == 3'd1) ? {2'd0, k[1]} : (ll == 3'd2) ? {1'b0, k[3:2]} : k[5:3];
@@ -619,6 +630,6 @@ function automatic [24:0] vop_at(input [31:0] i, input [VST_W-1:0] s, input [UX_
                     if ((i[31:27] == 5'b01001) & ((i[14:12] == 3'b010) | (i[14:12] == 3'b001))) k1 = 3'd0;   // unary: vs2 alone
                  end
       endcase
-      vop_at = {mi, rk, ro, k1, o1, r2, o2, r3, h, x, q, r};   // 1 2 3 3 3 1 3 1 1 1 3 3
+      vop_at = {g3, mi, rk, ro, k1, o1, r2, o2, r3, h, x, q, r};   // 1 1 2 3 3 3 1 3 1 1 1 3 3
    end
 endfunction

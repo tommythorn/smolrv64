@@ -127,9 +127,10 @@ module smolrv64_dslot
    wire [VP_W-1:0] w_pos = {vst[VS_VZ], 10'd0, ux[1], 1'b0, ux[4:2]};
    // the vector unit's other operations (vop_at): uop 0 of a .vx form moves the x-register into VH0
    // (o_mi); a uop writes vd + its offset, the x-register rd or VH2 (a reduction's running value), reads
-   // vs1 + its offset, VH0 or VH2, vs2 + its offset, and v0 (a mask, a carry, vmerge's select)
+   // vs1 + its offset, VH0 or VH2, vs2 + its offset, and v0 (a mask, a carry, vmerge's select) or VH2
+   // (a scalar-index gather's element, which its first pass keeps or replaces)
    wire            o_op = ~fault_op & (vop_n(s_exp, vst) != {(UX_W+1){1'b0}});
-   wire [24:0]     o_at = vop_at(s_exp, vst, ux);
+   wire [25:0]     o_at = vop_at(s_exp, vst, ux);
    wire            o_mi = o_op & o_at[24];
    wire            o_u  = o_op & ~o_at[24];
    wire [1:0]      o_rk = o_at[23:22];
@@ -227,10 +228,10 @@ module smolrv64_dslot
                             : (w_st | u_ld | u_st) ? 1'b1 : o_op ? (o_u & o_at[12])
                             : e_op ? ((e_ad & ((s_exp[27:26] == 2'b10) | vel_ix(s_exp))) | e_m | (e_u & e_st)) : s_rs2_v;
    wire [`AREG_W-1:0] m_rs3 = (fault_op | v_set | v_mv | w_ld | w_st | u_ld | u_mi | u_en) ? {`AREG_W{1'b0}}
-                            : u_x ? VH1 : u_s ? VH0 : o_op ? ((o_u & o_at[8]) ? {2'b10, 5'd0} : {`AREG_W{1'b0}})
+                            : u_x ? VH1 : u_s ? VH0 : o_op ? ((o_u & o_at[8]) ? {2'b10, 5'd0} : (o_u & o_at[25]) ? VH2 : {`AREG_W{1'b0}})
                             : e_op ? ((e_st & e_m) ? VH0 : ((e_ct | (e_u & e_ld)) & ~s_exp[25]) ? {2'b10, 5'd0} : {`AREG_W{1'b0}}) : s_rs3;
    wire            m_rs3_v = (fault_op | v_set | v_mv | w_ld | w_st | u_ld | u_mi | u_en | u_s | v_rdvl) ? 1'b0 : u_x ? 1'b1
-                            : o_op ? (o_u & o_at[8]) : e_op ? ((e_ct | (e_u & e_ld)) & ~s_exp[25]) : s_rs3_v;
+                            : o_op ? (o_u & (o_at[8] | o_at[25])) : e_op ? ((e_ct | (e_u & e_ld)) & ~s_exp[25]) : s_rs3_v;
    // a whole-register access's chunk is at rs1 + 16 * register + 8 * chunk, a unit-stride load's
    // doubleword k at 8k from the base's doubleword
    wire [63:0]     m_imm = (fault_op | v_rdvl) ? 64'd0 : v_rd ? (v_reg ? {56'd0, v_max} : {56'd0, v_imm})

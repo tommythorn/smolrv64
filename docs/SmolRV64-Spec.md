@@ -1240,10 +1240,12 @@ compares (`vmseq` .. `vmsgt`) in their `.vv`, `.vx` and `.vi` forms, and `vrgath
 the register's 16 bytes, each followed by a gap bit that propagates the carry inside an element and
 starts the next (adding 0 + 0, or 1 + 1 for a subtract's + 1), in two 72-bit halves; a gap's sum
 bit is the carry out of the element below it, a compare's x >= y (the sign bits flipped when
-signed). A compare writes its register's elements' bits of the mask destination; a gather's uop
-(r, q) writes register r from vs2's register q when q holds the element, zeros from q = 0 past
-VLMAX, and otherwise keeps the old destination. Every other operation is `smolrv64_vu`'s (below). One is a uop a
-register it writes (LMUL, or nr; a compare a uop a source register, a gather LMUL²), each keeping the instruction's
+signed). A compare writes its register's elements' bits of the mask destination. A gather is two
+passes: uop q of the first writes VH2 (the reduction's hidden register) with the element from vs2's
+register q when q holds it, zero from q = 0 past VLMAX, and otherwise VH2's old value (its rs3);
+uop r of the last writes VH2's element into every element of register r, as `vmv.v.x` does.
+Every other operation is `smolrv64_vu`'s (below). One is a uop a
+register it writes (LMUL, or nr; a compare a uop a source register, a gather 2 * LMUL), each keeping the instruction's
 word (the last retires it) with its place, `{vz, SEW, the register of the group}`, in the record's
 immediate, which the F side's payload carries. A scalar from an x register is moved in first by
 an FMV.D.X uop into VH0, through a lane as any int-to-FP op. A vector uop's sources, the F
