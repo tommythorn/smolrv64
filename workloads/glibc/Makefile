@@ -7,7 +7,9 @@
 #   ./run-cosim.sh  # boot it under lockstep; expect "GLIBC-TEST PASS ... checksum=..."
 R    ?= /srv/ubuntu-26.10/ubuntu-root-2g
 LIBD  = usr/lib/riscv64-linux-gnu
-BINS  = dash wc sort head cat tr
+# GNU's coreutils (gnu-coreutils, named gnu<tool>), installed under their own names: the root's
+# wc and friends are rust-coreutils' 10 MB multicall binary, too big for the initrd window
+BINS  = dash gnuwc gnusort gnuhead gnucat gnutr
 LIBS  = libc.so.6 ld-linux-riscv64-lp64d.so.1
 START = 0x9f000000
 
@@ -16,7 +18,7 @@ all: tiny128-glibc.cpio ../tiny128/tiny128-cosim-glibc.dtb
 
 tiny128-glibc.cpio: S98glibc glibc-test.sh Makefile $(addprefix $(R)/usr/bin/,$(BINS)) $(addprefix $(R)/$(LIBD)/,$(LIBS))
 	rm -rf ov && mkdir -p ov/usr/bin ov/$(LIBD) ov/lib ov/etc/init.d
-	for b in $(BINS); do cp $(R)/usr/bin/$$b ov/usr/bin/; done
+	for b in $(BINS); do cp $(R)/usr/bin/$$b ov/usr/bin/$${b#gnu}; done
 	for l in $(LIBS); do cp $(R)/$(LIBD)/$$l ov/$(LIBD)/; done
 	# the ELF interpreter path and glibc's default library directory, both under /lib
 	ln -s ../$(LIBD)/ld-linux-riscv64-lp64d.so.1 ov/lib/ld-linux-riscv64-lp64d.so.1
