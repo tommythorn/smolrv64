@@ -60,7 +60,8 @@ fi
 # The board's address is read off ITS console (the kernel's IP-Config line, from byte $1 on),
 # never off the host's NFS peer list, which names every board.
 con_ip() { tail -c +$(( ${1:-0} + 1 )) "$CON" | tr -d '\r' | grep -aoE 'ipaddr=192\.168\.1\.[0-9]+' | tail -1 | cut -d= -f2; }
-RES=${1:?result dir}; BOOT_WAIT=${BOOT_WAIT:-1800}; mkdir -p "$RES"
+# Absolute: the steps that run in another directory (the device trees in workloads/ubuntu) write here too.
+RES=${1:?result dir}; BOOT_WAIT=${BOOT_WAIT:-1800}; mkdir -p "$RES"; RES=$(realpath "$RES")
 # A named board's logs and device tree go in a directory of its own under the result directory.
 LOG=$RES${BOARD:+/$BOARD}; mkdir -p "$LOG"
 # The bitstream: BIT=, else the one banked in the result directory (tools/gate.sh puts it there),
