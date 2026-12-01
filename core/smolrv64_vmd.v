@@ -6,10 +6,11 @@
 //
 // A multiply takes its whole register at once: a bank of multipliers per SEW at its own widths (16
 // of 9 x 9, 8 of 17 x 17, 4 of 33 x 33, 2 of 65 x 65; the operands sign- or zero-extended as the
-// instruction asks) forms every element's product, registered PIPE times (the DSP cascades'
-// registers), then each element's result (the low half, the high half, the accumulation, vsmul's
-// rounding and saturation, a widening product) is placed into vd in one cycle (inactive, tail and
-// prestart elements keep vd's): a uop is PIPE + 3 cycles. A divide is one
+// instruction asks) forms every element's product, registered as deep as its bank's width needs
+// (bdep: the DSP cascades' registers, 2 at SEW 8 and 16, 3 at 32, PIPE at 64), then each element's
+// result (the low half, the high half, the accumulation, vsmul's rounding and saturation, a widening
+// product) is placed into vd as the result, in one cycle (inactive, tail and prestart elements keep
+// vd's): done is up bdep + 2 cycles after start. A divide is one
 // restoring division of the magnitudes at SEW, an element
 // at a time: a cycle to load it, a quotient bit a cycle, a cycle to place its result. start loads a
 // uop (its first cycle in F); done holds its result until clear (the F stage takes it, or drops it:
@@ -31,6 +32,10 @@ module smolrv64_vmd
 `include "smolrv64_vdec.vh"
 `include "smolrv64_velem.vh"
    localparam integer PIPE = 5;
+   // bank b's depth: its products registered bdep(b) times
+   function automatic integer bdep(input integer b);
+      bdep = (b < 2) ? 2 : (b == 2) ? 3 : PIPE;
+   endfunction
 
    // the operands' pairing: {m1 signed, m2 signed, the high half, an accumulation, it subtracts, m1 is vd}
    function automatic [5:0] sgn(input [5:0] f, input oi);
@@ -89,8 +94,9 @@ module smolrv64_vmd
    reg  [4:0]  de;                                           // a divide's element
    reg  [6:0]  dc;                                           // ...and its cycle: 0 load, 1 .. SEW bits, then place
    wire [6:0]  dw  = 7'd8 << sew;
-   reg         mfin;                                         // a multiply's last element placed
-   wire        fin = dv ? ({3'd0, de} == nel) : mfin;        // ...or a divide's
+   reg  [PIPE-1:0] pv;                                       // a multiply's products, a bit a stage
+   wire        mlast = pv[bdep(sew) - 1];                    // ...at its bank's last
+   wire        fin = dv ? ({3'd0, de} == nel) : mlast;       // a divide's last element placed
    // the control: clear first (a kill or a redirect drops the uop) ...
    always @(posedge clk) begin
       if (clear) begin busy <= 1'b0;  done <= 1'b0; end
@@ -106,9 +112,8 @@ module smolrv64_vmd
       end
    end
 
-   // ---- the products: every element at once, a bank per SEW, registered PIPE times ----
+   // ---- the products: every element at once, a bank per SEW, registered bdep times ----
    reg         iss;                                          // the uop's products issued
-   reg  [PIPE-1:0] pv;
    always @(posedge clk) begin
       if (start) begin iss <= 1'b0;  pv <= {PIPE{1'b0}}; end
       else begin
@@ -130,13 +135,13 @@ module smolrv64_vmd
    wire [3:0]   bs;
    genvar gb;
    generate for (gb = 0; gb < 4; gb = gb + 1) begin : bank
-      localparam integer W = 8 << gb, N = 16 >> gb;
-      reg  [255:0] q [0:PIPE-1];
+      localparam integer W = 8 << gb, N = 16 >> gb, P = bdep(gb);
+      reg  [255:0] q [0:P-1];
       integer      e, kk;
       always @(posedge clk) begin
          for (e = 0; e < N; e = e + 1)
             q[0][e*2*W +: 2*W] <= $signed({sg[5] & m1[e*W+W-1], m1[e*W +: W]}) * $signed({sg[4] & m2[e*W+W-1], m2[e*W +: W]});
-         for (kk = 1; kk < PIPE; kk = kk + 1) q[kk] <= q[kk-1];
+         for (kk = 1; kk < P; kk = kk + 1) q[kk] <= q[kk-1];
       end
       reg  [127:0] r;
       reg          s;
@@ -150,7 +155,7 @@ module smolrv64_vmd
          ac = {W{1'b0}};  z = {W{1'b0}};  ps = {(W+1){1'b0}};  ix = 8'd0;  act = 1'b0;  rnd = 1'b0;
          if (wd) begin
             for (e = 0; e < N / 2; e = e + 1) begin
-               p   = q[PIPE-1][e*2*W +: 2*W];
+               p   = q[P-1][e*2*W +: 2*W];
                pa  = a1[e*2*W +: 2*W];
                ix  = ({5'd0, pr} << (3 - gb)) + e[7:0];
                act = (ix >= vs_q) & (ix < vl_q) & (um | vm_q[ix[6:0]]);
@@ -158,7 +163,7 @@ module smolrv64_vmd
             end
          end else begin
             for (e = 0; e < N; e = e + 1) begin
-               p   = q[PIPE-1][e*2*W +: 2*W];
+               p   = q[P-1][e*2*W +: 2*W];
                lo  = p[W-1:0];  hi = p[2*W-1:W];  ac = a1[e*W +: W];
                ix  = ({5'd0, pr} << (4 - gb)) + e[7:0];
                act = (ix >= vs_q) & (ix < vl_q) & (um | vm_q[ix[6:0]]);
@@ -182,19 +187,14 @@ module smolrv64_vmd
       assign br[gb] = r;
       assign bs[gb] = s;
    end endgenerate
-   // THE DESTINATION, vd with the elements placed as they finish (a multiply's or a divide's)
+   // a divide's destination, vd with the elements placed as they finish
    reg  [127:0] mr;
-   reg          msat;
    wire [7:0]   dei = ({5'd0, pr} << (3'd4 - {1'b0, sew})) + {3'd0, de};
    wire         dpl = busy & dv & (dc > dw);                 // a divide's element is placed
    reg  [63:0]  qq, rr;
    always @(posedge clk) begin
-      if (start) begin mr <= vd;  msat <= 1'b0;  mfin <= 1'b0; end
-      else if (dpl) begin
-         if ((dei >= vs_q) & (dei < vl_q) & (um | vm_q[dei[6:0]])) mr <= ep(mr, sew, de, zx(f6[1] ? rr : qq, sew));
-      end else if (pv[PIPE-1]) begin
-         mr <= br[sew];  msat <= bs[sew];  mfin <= 1'b1;
-      end
+      if (start) mr <= vd;
+      else if (dpl & (dei >= vs_q) & (dei < vl_q) & (um | vm_q[dei[6:0]])) mr <= ep(mr, sew, de, zx(f6[1] ? rr : qq, sew));
    end
 
    // ---- the division: the magnitudes of element de, a quotient bit a cycle at SEW ----
@@ -229,7 +229,7 @@ module smolrv64_vmd
       end
    end
 
-   always @(posedge clk) if (busy & fin) begin res <= mr;  sat <= ~dv & msat; end
+   always @(posedge clk) if (busy & fin) begin res <= dv ? mr : br[sew];  sat <= ~dv & bs[sew]; end
 endmodule
 
 `default_nettype wire

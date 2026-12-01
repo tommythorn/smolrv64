@@ -1299,8 +1299,9 @@ place stage that writes the step's element, bit or register into the destination
 elements holds F n + 4 cycles; a uop whose result is the register at once (the moves to and from
 element 0, an element-wise access's uops, the mask-logical operations, vcpop, vfirst and
 vmsbf/vmsof/vmsif) 5. `smolrv64_vmd` multiplies a uop's whole register at once, through a bank of
-signed multipliers per SEW (16 of 9 x 9, 8 of 17 x 17, 4 of 33 x 33, 2 of 65 x 65) registered five
-times, and places every element in one cycle: a multiply uop holds F 8 cycles. It divides an element
+signed multipliers per SEW (16 of 9 x 9, 8 of 17 x 17, 4 of 33 x 33, 2 of 65 x 65) registered as
+deep as the width needs (2, 2, 3 and 5 times), and places every element into the result in one cycle:
+a multiply uop holds F 4 cycles at SEW 8 and 16, 5 at 32 and 7 at 64. It divides an element
 at a time, a quotient bit a cycle. Out of
 context at 6.0 ns: `smolrv64_vu` 8.6 K LUTs and 4 DSPs (+0.247 ns), `smolrv64_vmd` 7.1 K LUTs and 56
 DSPs (+0.159 ns). Narrowing is two uops a destination register; a reduction runs through
