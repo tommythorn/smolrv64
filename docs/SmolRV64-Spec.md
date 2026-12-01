@@ -1303,8 +1303,8 @@ signed multipliers per SEW (16 of 9 x 9, 8 of 17 x 17, 4 of 33 x 33, 2 of 65 x 6
 deep as the width needs (2, 2, 3 and 5 times), and places every element into the result in one cycle:
 a multiply uop holds F 4 cycles at SEW 8 and 16, 5 at 32 and 7 at 64. It divides an element
 at a time, a quotient bit a cycle. Out of
-context at 6.0 ns: `smolrv64_vu` 8.6 K LUTs and 4 DSPs (+0.247 ns), `smolrv64_vmd` 7.1 K LUTs and 56
-DSPs (+0.159 ns). Narrowing is two uops a destination register; a reduction runs through
+context at 6.0 ns: `smolrv64_vu` 8.6 K LUTs and 4 DSPs (+0.247 ns), `smolrv64_vmd` 6.8 K LUTs and 56
+DSPs (+0.345 ns). Narrowing is two uops a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place
 16. Conformance: Simmerv's vector differential tests under the lockstep (`tools/vtest.sh`).

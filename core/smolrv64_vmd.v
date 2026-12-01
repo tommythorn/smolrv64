@@ -87,7 +87,7 @@ module smolrv64_vmd
    wire        opi = (f3 == 3'b000) | (f3 == 3'b100);
    wire        dv  = ~opi & (f6[5:2] == 4'b1000);
    wire        wd  = ~opi & (f6[5:3] == 3'b111);
-   wire [5:0]  sg  = sgn(f6, opi);
+   reg  [5:0]  sg;                                           // sgn's pairing, registered at start
    wire [1:0]  sew = p_q[14:13];
    wire [2:0]  pr  = p_q[2:0];
    wire [7:0]  nel = 8'd16 >> sew;
@@ -106,7 +106,7 @@ module smolrv64_vmd
    // ... and the data, whatever the control does (a kill gates no enable here)
    always @(posedge clk) begin
       if (start) begin
-         i_q <= insn;  p_q <= pos;  vd_q <= vd;  vm_q <= vm;  vl_q <= vl;
+         i_q <= insn;  p_q <= pos;  sg <= sgi;  vd_q <= vd;  vm_q <= vm;  vl_q <= vl;
          vs_q <= pos[15] ? 8'd0 : {1'b0, vstart_csr};  rm_q <= vxrm;
          m1 <= sgi[0] ? vd : xs;  m2 <= ys;  a1 <= sgi[0] ? vb : vd;     // a divide's: vs2, vs1 (or the scalar)
       end
