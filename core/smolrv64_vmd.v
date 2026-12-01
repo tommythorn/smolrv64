@@ -5,9 +5,10 @@
 // vsmul, the widening vwmul(u/su) and vwmacc(u/su/us), and vdiv(u), vrem(u).
 //
 // A multiply takes its whole register at once: a bank of multipliers per SEW at its own widths (16
-// of 9 x 9, 8 of 17 x 17, 4 of 33 x 33, 2 of 65 x 65; the operands sign- or zero-extended as the
-// instruction asks) forms every element's product, registered as deep as its bank's width needs
-// (bdep: the DSP cascades' registers, 1 at SEW 8 and 16, 3 at 32, PIPE at 64), then each element's
+// of 9 x 9, 8 of 17 x 17, 4 of 33 x 33; the operands sign- or zero-extended as the instruction asks;
+// SEW 64's two elements a pass each through the 33 x 33 bank, a half by a half, summed a cycle later)
+// forms every element's product, registered as deep as its bank's width needs (bdep: the DSP
+// cascades' registers, 1 at SEW 8 and 16, 3 at 32; PIPE at 64, its two passes and the sum), then each element's
 // result (the low half, the high half, the accumulation, vsmul's rounding and saturation, a widening
 // product) is placed into vd as the result, in one cycle (inactive, tail and prestart elements keep
 // vd's): done is up bdep + 2 cycles after start. A divide is one
@@ -114,11 +115,12 @@ module smolrv64_vmd
 
    // ---- the products: every element at once, a bank per SEW, registered bdep times ----
    reg         iss;                                          // the uop's products issued
+   reg         ps;                                           // ...its pass: SEW 64 takes two
    always @(posedge clk) begin
-      if (start) begin iss <= 1'b0;  pv <= {PIPE{1'b0}}; end
+      if (start) begin iss <= 1'b0;  ps <= 1'b0;  pv <= {PIPE{1'b0}}; end
       else begin
          pv <= {pv[PIPE-2:0], busy & ~dv & ~iss};
-         if (busy & ~dv) iss <= 1'b1;
+         if (busy & ~dv) begin ps <= 1'b1;  iss <= (sew != 2'd3) | ps; end
       end
    end
    // a divide's element de, extended
@@ -128,20 +130,48 @@ module smolrv64_vmd
       mx = sg[5] ? sx(mx, sew) : mx;
       my = sg[4] ? sx(my, sew) : my;
    end
+   // SEW 64 runs through the 33 x 33 bank in two passes, an element a pass (ea, eb): multiplier k
+   // takes m1's high half when k[1], m2's when k[0] (a low half unsigned), and a pass's four partial
+   // products sum into the element's 128-bit product a cycle behind the bank (bank 3's c1, c0)
+   wire [63:0]  ea = ps ? m1[127:64] : m1[63:0];
+   wire [63:0]  eb = ps ? m2[127:64] : m2[63:0];
    // bank b: n = 16 >> b elements of w = 8 << b bits; element e's 2w-bit product at bits e * 2w of
-   // its last stage, and its result: element e at w (or, widening, element e < n / 2 at 2w, of the
-   // narrow half the uop took), placed when active, with vsmul's saturation
+   // pd[b], and its result: element e at w (or, widening, element e < n / 2 at 2w, of the narrow
+   // half the uop took), placed when active, with vsmul's saturation
+   wire [255:0] pd [0:3];
    wire [127:0] br [0:3];
    wire [3:0]   bs;
    genvar gb;
    generate for (gb = 0; gb < 4; gb = gb + 1) begin : bank
       localparam integer W = 8 << gb, N = 16 >> gb, P = bdep(gb);
-      reg  [255:0] q [0:P-1];
       integer      e, kk;
-      always @(posedge clk) begin
-         for (e = 0; e < N; e = e + 1)
-            q[0][e*2*W +: 2*W] <= $signed({sg[5] & m1[e*W+W-1], m1[e*W +: W]}) * $signed({sg[4] & m2[e*W+W-1], m2[e*W +: W]});
-         for (kk = 1; kk < P; kk = kk + 1) q[kk] <= q[kk-1];
+      if (gb < 3) begin : mul
+         reg  [255:0]       q [0:P-1];
+         reg  [N*(W+1)-1:0] xo, yo;                          // each multiplier's operands, extended
+         always @* begin
+            for (e = 0; e < N; e = e + 1) begin
+               xo[e*(W+1) +: W+1] = {sg[5] & m1[e*W+W-1], m1[e*W +: W]};
+               yo[e*(W+1) +: W+1] = {sg[4] & m2[e*W+W-1], m2[e*W +: W]};
+            end
+            if ((gb == 2) && (sew == 2'd3))
+               for (e = 0; e < 4; e = e + 1) begin
+                  xo[e*33 +: 33] = e[1] ? {sg[5] & ea[63], ea[63:32]} : {1'b0, ea[31:0]};
+                  yo[e*33 +: 33] = e[0] ? {sg[4] & eb[63], eb[63:32]} : {1'b0, eb[31:0]};
+               end
+         end
+         always @(posedge clk) begin
+            for (e = 0; e < N; e = e + 1)
+               q[0][e*2*W +: 2*W] <= $signed(xo[e*(W+1) +: W+1]) * $signed(yo[e*(W+1) +: W+1]);
+            for (kk = 1; kk < P; kk = kk + 1) q[kk] <= q[kk-1];
+         end
+         assign pd[gb] = q[P-1];
+      end else begin : sum
+         // a pass's partials {hh, hl, lh, ll} out of bank 2; a signed half's partial extends its sign
+         wire [63:0]  ll = pd[2][63:0], lh = pd[2][127:64], hl = pd[2][191:128], hh = pd[2][255:192];
+         wire [127:0] cs = {hh, ll} + {{32{sg[4] & lh[63]}}, lh, 32'd0} + {{32{sg[5] & hl[63]}}, hl, 32'd0};
+         reg  [127:0] c0, c1;                                // element 0's, element 1's
+         always @(posedge clk) begin c1 <= cs;  c0 <= c1; end
+         assign pd[gb] = {c1, c0};
       end
       reg  [127:0] r;
       reg          s;
@@ -155,7 +185,7 @@ module smolrv64_vmd
          ac = {W{1'b0}};  z = {W{1'b0}};  ps = {(W+1){1'b0}};  ix = 8'd0;  act = 1'b0;  rnd = 1'b0;
          if (wd) begin
             for (e = 0; e < N / 2; e = e + 1) begin
-               p   = q[P-1][e*2*W +: 2*W];
+               p   = pd[gb][e*2*W +: 2*W];
                pa  = a1[e*2*W +: 2*W];
                ix  = ({5'd0, pr} << (3 - gb)) + e[7:0];
                act = (ix >= vs_q) & (ix < vl_q) & (um | vm_q[ix[6:0]]);
@@ -163,7 +193,7 @@ module smolrv64_vmd
             end
          end else begin
             for (e = 0; e < N; e = e + 1) begin
-               p   = q[P-1][e*2*W +: 2*W];
+               p   = pd[gb][e*2*W +: 2*W];
                lo  = p[W-1:0];  hi = p[2*W-1:W];  ac = a1[e*W +: W];
                ix  = ({5'd0, pr} << (4 - gb)) + e[7:0];
                act = (ix >= vs_q) & (ix < vl_q) & (um | vm_q[ix[6:0]]);
