@@ -196,6 +196,13 @@ module decode_exec
            op2_imm=1; alu_op=`ALU_ADD;          // AGU = rs1 + 0 (addr = rs1)
            mem_size=f3[1:0]; mem_signed=1'b1;   // .W=2/.D=3; rd sign-extends (.W)
            if (f3!=3'b010 && f3!=3'b011) illegal=1;
+           // the A extension's functions only: LR, SC, swap, add, xor, and, or, min, max, minu, maxu
+           // (Zacas's amocas, 00101, and the unassigned ones trap)
+           case (insn[31:27])
+             5'b00010, 5'b00011, 5'b00001, 5'b00000, 5'b00100, 5'b01100, 5'b01000,
+             5'b10000, 5'b10100, 5'b11000, 5'b11100: ;
+             default: illegal=1;
+           endcase
         end
         5'b10100, 5'b10000, 5'b10001, 5'b10010, 5'b10011: begin          // OP-FP, FMADD/FMSUB/FNMSUB/FNMADD
                         is_fp=1; if (!fp_known) illegal=1; end

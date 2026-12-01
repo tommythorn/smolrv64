@@ -126,6 +126,8 @@ void cosim_init() {
     // RVA23's scalar extensions and V. The core does not advertise V (misa is the core's,
     // below), so software that asks never uses it; the directed tests do.
     simmerv_set_isa(g_ctx, true, true);
+    // the core has Zvfhmin, not Zvfh, and neither Zabha nor Zacas: each traps
+    simmerv_set_extensions(g_ctx, false, false, false);
     if (const char* ck = plusarg("ckpt")) {
         if (simmerv_load_ckpt(g_ctx, ck) != 0) std::abort();
         g_in_stub = true;
