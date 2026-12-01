@@ -45,7 +45,8 @@ STALE=""
 [ -x "$BIN" ] && STALE=$(find . ../src -maxdepth 1 \( -name '*.v' -o -name '*.vh' -o -name '*.sv' -o -name '*.cpp' \) \
                              -newer "$BIN" -print -quit 2>/dev/null)
 [ -x "$BIN" ] && [ "$SIMMERV_LIB" -nt "$BIN" ] && STALE="$SIMMERV_LIB"
-[ -n "$STALE" ] && echo "rebuilding: $STALE is newer than the binary"
+# Verilator's make relinks only for its own objects, not for Simmerv's archive: a stale binary goes.
+[ -n "$STALE" ] && { echo "rebuilding: $STALE is newer than the binary"; rm -f "$BIN"; }
 if [ ! -x "$BIN" ] || [ "${BUILD:-0}" = 1 ] || [ -n "$STALE" ]; then
    echo "building obj_dir_smolrv64_cosim/tb_smolrv64_cosim ..."
    verilator --binary --timing -j 0 -sv -Wall \
