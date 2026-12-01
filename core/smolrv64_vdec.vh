@@ -524,7 +524,8 @@ function automatic vop_md(input [31:0] i);
 endfunction
 // THE QUICK OPERATIONS, smolrv64_core's F stage's in one cycle as the moves are: unmasked vadd,
 // vsub, vrsub, vminu, vmin, vmaxu, vmax, vand, vor, vxor, the eight integer compares, and
-// vrgather.vx and .vi. Every other operation vop_cls names is smolrv64_vu's. A gather by a scalar
+// vrgather.vx and .vi. The permutations (vop_cls 7 and 8 but vcompress) are the F stage's too, a uop
+// a cycle; every other operation vop_cls names is smolrv64_vu's. A gather by a scalar
 // index is two passes of LMUL uops (vop_at): the element into VH2, then VH2's into each register.
 function automatic is_vq(input [31:0] i);
    reg [5:0] f6;

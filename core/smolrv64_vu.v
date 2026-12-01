@@ -13,9 +13,9 @@
 //
 // Element e of a group of SEW (1 << sew bytes) is element e mod n of register e / n, n = 16 >> sew;
 // uop r writes register r. An element is ACTIVE when it is at or past vstart, below vl and, for a
-// masked uop (vm = 0), its v0 bit is set. The n x n classes (slides, gathers, vcompress) are a uop
-// per destination register r and source register q (vb is vs2's register q): each writes the
-// elements of r whose source is in q, and the q = 0 uop also the ones whose source is past the group.
+// masked uop (vm = 0), its v0 bit is set. The slides and gathers are smolrv64_core's; vcompress is
+// a uop per destination register r and source register q (vb is vs2's register q), each writing the
+// elements of r whose rank among vs1's set bits below vl falls in r.
 //
 // THE WALK: step j (a cycle) is the register's element j (a widening or narrowing uop's j of n / 2),
 // in two stages: the operand stage extracts element j's operands into registers, and the step
@@ -60,13 +60,11 @@ module smolrv64_vu
    wire       fvi = (f3 == 3'b011);
    wire       vz  = pos[15];
    wire [1:0] sew = pos[14:13];
-   wire [2:0] lmul = pos[12:10];
    wire       ph  = pos[9];
    wire       px  = pos[8];
    wire [2:0] pq  = pos[5:3];
    wire [2:0] pr  = pos[2:0];
    wire [7:0] vst = vz ? 8'd0 : {1'b0, vstart_csr};
-   wire [7:0] vlmax = vlmax_of({2'b00, sew, lmul});
 
    wire c_mask = opi & ((f6[5:3] == 3'b011) | (f6 == 6'b010001) | (f6 == 6'b010011));  // compares, vmadc, vmsbc
    // an element-wise access's uops (smolrv64_vdec.vh vel_*): role pos[12:11] (ADDR, CTRL, -, INSERT or
@@ -89,27 +87,16 @@ module smolrv64_vu
    wire c_wide = (opm & (f6[5:3] == 3'b110)) | c_wsll;
    wire c_wv   = opm & (f6[5:2] == 4'b1101);                       // a .w form: vs2 is wide
    wire c_nar  = opi & (f6[5:2] == 4'b1011);
-   wire c_slup = opi & ~fvv & (f6 == 6'b001110);
-   wire c_sldn = opi & ~fvv & (f6 == 6'b001111);
    wire ffv    = opv & (f3 == 3'b101);                             // OPFVF: an f-register scalar
-   wire c_s1up = (opm & (f3 == 3'b110) | ffv) & (f6 == 6'b001110);
-   wire c_s1dn = (opm & (f3 == 3'b110) | ffv) & (f6 == 6'b001111);
    wire c_fmv  = opv & (f6 == 6'b010000) & ((f3 == 3'b001) | ffv);  // vfmv.f.s, vfmv.s.f
-   wire c_gat  = opi & (f6 == 6'b001100);
-   wire c_gei  = opi & fvv & (f6 == 6'b001110);
    wire c_cmpr = opm & (f6 == 6'b010111);
-   // the immediate is unsigned for the shifts, clips, slides, gathers and rotates
-   wire        imu = (f6[5:3] == 3'b101) | (f6 == 6'b100101) | (f6 == 6'b001110) | (f6 == 6'b001111)
-                   | (f6 == 6'b001100) | (f6[5:1] == 5'b01010) | c_wsll;
+   // the immediate is unsigned for the shifts, clips and rotates
+   wire        imu = (f6[5:3] == 3'b101) | (f6 == 6'b100101) | (f6[5:1] == 5'b01010) | c_wsll;
    // an f-register scalar not NaN-boxed to SEW is the canonical NaN
    wire [63:0] fs1  = ((sew == 2'd2) & (s1[63:32] != 32'hffff_ffff)) ? 64'h7fc0_0000
                     : ((sew == 2'd1) & (s1[63:16] != 48'hffff_ffff_ffff)) ? 64'h7e00 : s1;
    wire [63:0] ss1  = ffv ? fs1 : s1;
    wire [63:0] scal = fvi ? (imu ? {59'd0, f1} : {{59{f1[4]}}, f1}) : ss1;
-   // a slide's or gather's offset (the immediate, or the x-register's, past any group at 256), registered
-   reg  [8:0]  offs;
-   always @(posedge clk) if (start)
-      offs <= (insn_in[14:12] == 3'b011) ? {4'd0, insn_in[19:15]} : (s1 > 64'd255) ? 9'h1ff : {1'b0, s1[7:0]};
 
    // the rounding increment of v >> d, by vxrm (the spec's roundoff)
    function automatic rinc(input [63:0] v, input [5:0] d, input [1:0] rm);
@@ -287,43 +274,31 @@ module smolrv64_vu
    wire         c_cy = (opi & ((f6 == 6'b010111) | (f6 == 6'b010000) | (f6 == 6'b010010))) | (ffv & (f6 == 6'b010111));
 
    // ---- the operand stage: element j's operands at the class's index and width ----
-   // x: vs2's element (a slide's or gather's: the value its destination element takes; vzext/vsext's:
-   // the narrow one, extended); y: the second operand; b: the class's bit (v0's, vs2's for viota,
-   // vcompress's "it moves", a slide's "it is written")
-   reg [63:0]  ox, oy, oz;
+   // x: vs2's element (vzext/vsext's: the narrow one, extended); y: the second operand; b: the
+   // class's bit (v0's, vs2's for viota, vcompress's "it moves")
+   reg [63:0]  ox, oy;
    reg [7:0]   oei;
    reg [4:0]   oix;
    reg         oact, obody, ob;
-   reg [8:0]   gi;
    reg [1:0]   nw, gw;
    reg [4:0]   gix;
    reg [63:0]  gx;
-   wire        c_sl = c_slup | c_sldn | c_s1up | c_s1dn | c_gat | c_gei;
    always @* begin
-      ox = 64'd0;  oy = 64'd0;  oz = 64'd0;  oix = j;  ob = 1'b0;  gi = 9'd0;
+      ox = 64'd0;  oy = 64'd0;  oix = j;  ob = 1'b0;
       oei = (c_wide ? (base >> 1) : base) + {3'd0, j};
       if (c_wide) oix = ({pr[0], 3'd0} >> sew) | j;
       if (c_nar) begin oix = ({ph, 3'd0} >> sew) | j;  oei = base + {3'd0, oix}; end
       if (c_cmpr) oei = ({5'd0, pq} << nl) + {3'd0, j};
       obody = bd[oei[6:0]];
       oact  = am[oei[6:0]];
-      // a slide's or gather's element oei takes the group's element gi (a gather's index from va)
-      oz = c_gei ? eg(va, 2'd1, {2'b00, oei[2:0]}) : eg(va, sew, j);
-      if (c_gei | (c_gat & fvv)) gi = (oz > 64'd255) ? 9'h1ff : {1'b0, oz[7:0]};
-      else if (c_gat) gi = offs;
-      else if (c_slup) gi = {1'b0, oei} - offs;
-      else if (c_s1up) gi = {1'b0, oei} - 9'd1;
-      else if (c_sldn) gi = (offs == 9'h1ff) ? 9'h1ff : {1'b0, oei} + offs;
-      else gi = {1'b0, oei} + 9'd1;
       // vzext/vsext.vf8 (vs1 0001x), vf4 (0010x), vf2 (0011x): the narrow width
       nw = sew - ((f1[2:1] == 2'b01) ? 2'd3 : (f1[2:1] == 2'b10) ? 2'd2 : 2'd1);
       // THE ONE ELEMENT OF vb the uop reads, at its class's width and index: vs2's element j (a
-      // widening's oix of SEW, a narrowing's j of 2 * SEW), a slide's or gather's gi, vzext/vsext's
-      // oei at the narrow width, an element-wise access's indexed offset or extracted element
+      // widening's oix of SEW, a narrowing's j of 2 * SEW), vzext/vsext's oei at the narrow width, an
+      // element-wise access's indexed offset or extracted element
       gw  = (c_wide & ~c_wv) ? sew : (c_wide | c_nar) ? sew + 2'd1 : sew;
       gix = (c_wide & ~c_wv) ? oix : j;
-      if (c_sl) begin gw = sew;  gix = gi[4:0] & ((5'd16 >> sew) - 5'd1); end
-      else if (c_ext) begin gw = nw;  gix = oei[4:0] & ((5'd16 >> nw) - 5'd1); end
+      if (c_ext) begin gw = nw;  gix = oei[4:0] & ((5'd16 >> nw) - 5'd1); end
       else if (c_vel) begin gw = (e_rl == 2'd0) ? vus_eew(insn) : e_w;  gix = e_e[4:0] & ((5'd16 >> gw) - 5'd1); end
       gx  = eg(vb, gw, gix);
       ox  = gx;
@@ -333,20 +308,6 @@ module smolrv64_vu
       end else if (c_wide & ~c_wsll) begin
          if (~c_wv) ox = f6[0] ? sx(ox, sew) : ox;
          oy = f6[0] ? sx(oy, sew) : oy;
-      end else if (c_sl) begin
-         // element gi comes from vb when register pq holds it
-         // a vrgatherei16 at SEW 8 holds a register's indices in two: uop ph takes elements ph * 8 ..
-         if (oact & ~(c_gei & (sew == 2'd0) & (j[3] != ph))) begin
-            if ((c_slup & ({1'b0, oei} < offs)) | (c_s1up & (oei == 8'd0))) begin
-               ob = c_s1up & (pq == 3'd0);  ox = zx(ss1, sew);
-            end else if (c_s1dn & ({1'b0, oei} == {1'b0, vl} - 9'd1)) begin
-               ob = (pq == 3'd0);  ox = zx(ss1, sew);
-            end else if (gi >= {1'b0, vlmax}) begin
-               ob = ~(c_slup | c_s1up) & (pq == 3'd0);  ox = 64'd0;
-            end else if ((gi >> nl) == {6'd0, pq}) begin
-               ob = 1'b1;
-            end
-         end
       end else if (c_cmpr) begin
          ob = (oei < vl) & va[oei[6:0]];
       end else if (c_ext) begin
@@ -505,8 +466,6 @@ module smolrv64_vu
             end
          end
          if (act_q) wput(sew, ix_q, zx(w5[63:0], sew));
-      end else if (c_slup | c_sldn | c_s1up | c_s1dn | c_gat | c_gei) begin
-         if (b_q) wput(sew, jq, x);
       end else if (c_cmpr) begin
          // vcompress, uop (pr, pq): register pq's element jq, when its vs1 bit is set (below vl), goes to
          // its place among the set bits (the count so far); written when that is in register pr

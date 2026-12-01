@@ -3315,8 +3315,9 @@ module smolrv64_core
    // instruction's element r * (16 >> SEW) + (b >> SEW): the new value when that element is at or
    // past vstart and below evl, else the old destination's byte (tail and prestart undisturbed).
    // vmv<nr>r.v writes every element past vstart, vmv.s.x element 0 when vl is not 0, vmv.v.* those
-   // below vl; vmv.x.s returns element 0 sign-extended into an x register. Every other operation is
-   // smolrv64_vu's (fv_op), its uop's sources v0 (f_vm) besides these. A whole-register load's pack merges VH0 into chunk h of its register by element of the encoding's
+   // below vl; vmv.x.s returns element 0 sign-extended into an x register. The quick operations and
+   // the permutations (below) are this stage's too; every other operation is smolrv64_vu's (fv_op),
+   // its uop's sources v0 (f_vm) besides these. A whole-register load's pack merges VH0 into chunk h of its register by element of the encoding's
    // EEW (prestart bytes keep the old), a store's extract returns chunk h into VH0: their place is
    // {vz, h, 0, r}.
    wire [5:0]   fv_op6 = f_insn[31:26];
@@ -3438,9 +3439,101 @@ module smolrv64_core
                       ? vq_ce[((vq_k[3:0] << fv_sew) | vq_msk) & 4'd15] : f_vd[vqb];
       end
    end
+   // THE PERMUTATIONS (vop_cls 7 and 8 but the quick gathers and vcompress, smolrv64_vu's: the slides,
+   // vslide1up/down and vfslide1up/down, vrgather.vv, vrgatherei16, a masked vrgather.vx/.vi), in one
+   // cycle a uop. Uop (r, q) writes each active element of register r of the destination whose source
+   // is element gi of the group when register q of vs2 (vb) holds it; the q = 0 uop also those that
+   // take the scalar (vslide1's) or zero (a source past VLMAX, but a slide up's). A gather's index is
+   // vs1's element (va), vrgatherei16's at 16 bits, past 255 as 0x1ff.
+   wire         fv_p   = fv_v & ~fv_q & ((vop_cls(f_insn) == 4'd7) | (vop_cls(f_insn) == 4'd8)) & (fv_op6 != 6'b010111);
+   wire         vp_vv  = (fv_f3 == 3'b000) | (fv_f3 == 3'b010);
+   wire         vp_one = (fv_f3 == 3'b110) | (fv_f3 == 3'b101);      // vslide1, vfslide1: the scalar
+   wire         vp_up  = ~vp_vv & (fv_op6 == 6'b001110);
+   wire         vp_dn  = (fv_op6 == 6'b001111);
+   wire         vp_ei  = vp_vv & (fv_op6 == 6'b001110);              // vrgatherei16
+   wire         vp_gv  = vp_vv & (fv_op6 == 6'b001100);              // vrgather.vv
+   wire         vp_gx  = ~vp_vv & (fv_op6 == 6'b001100);             // ...by x[rs1] or the immediate
+   wire [2:0]   vp_r   = f_vpos[2:0];
+   wire [2:0]   vp_qq  = f_vpos[5:3];
+   wire [7:0]   vp_rb  = {5'd0, vp_r} << vq_nl;                      // register r's first element
+   wire [7:0]   vp_qb  = {5'd0, vp_qq} << vq_nl;                     // ...and q's
+   // an f-register scalar not NaN-boxed to SEW is the canonical NaN
+   wire [63:0]  vp_s   = (fv_f3 != 3'b101) ? f_rs1_val
+                       : ((fv_sew == 2'd2) & (f_rs1_val[63:32] != 32'hffff_ffff)) ? 64'h7fc0_0000
+                       : ((fv_sew == 2'd1) & (f_rs1_val[63:16] != 48'hffff_ffff_ffff)) ? 64'h7e00 : f_rs1_val;
+   wire [127:0] vp_vm  = f_vm >> vp_rb;                              // register r's v0 bits
+   // per uop, one adder each, relative to register r's first element (a lane compares them with its
+   // own e): the body [lo, hi), a slide's distance d (lane e's source is element e + d of register q
+   // when that is in [0, n)), a slide up's kept lanes (below u), a slide down's lanes past VLMAX (from
+   // p) and vslide1down's scalar lane (hi - 1)
+   wire [8:0]   vp_off = vp_one ? 9'd1 : vq_off;
+   // a lane's source element is (e + d) mod n, and d mod n is the offset's (r's and q's first elements
+   // are multiples of n): its low bits straight from the immediate or rs1 (an offset past 255 leaves
+   // no lane a source)
+   wire [3:0]   vp_o4  = vp_one ? 4'd1 : (fv_f3 == 3'b011) ? f_insn[18:15] : f_rs1_val[3:0];
+   wire [3:0]   vp_d4  = vp_up ? 4'd0 - vp_o4 : vp_o4;
+   wire signed [10:0] vp_rq = $signed({3'd0, vp_rb}) - $signed({3'd0, vp_qb});
+   wire signed [10:0] vp_lo = $signed({3'd0, fv_vs}) - $signed({3'd0, vp_rb});
+   wire signed [10:0] vp_hi = $signed({3'd0, f_vl}) - $signed({3'd0, vp_rb});
+   wire signed [10:0] vp_d  = vp_up ? vp_rq - $signed({2'd0, vp_off}) : vp_rq + $signed({2'd0, vp_off});
+   wire signed [10:0] vp_u  = $signed({2'd0, vp_off}) - $signed({3'd0, vp_rb});
+   wire signed [10:0] vp_p  = $signed({3'd0, vq_vlm}) - $signed({3'd0, vp_rb}) - $signed({2'd0, vp_off});
+   wire signed [10:0] vp_n  = $signed({6'd0, 5'd16 >> fv_sew});      // n
+   reg  [15:0]  vp_w, vp_z, vp_sc;                                   // element e: written, zero, the scalar
+   reg  [3:0]   vp_j   [0:15];                                       // ...its source element in vb
+   reg  [8:0]   vp_gi;
+   reg  signed [10:0] vp_ee;
+   reg  [63:0]  vp_ix;
+   reg  [127:0] vp_res;
+   reg  [3:0]   vp_e, vp_bi, vp_sb;
+   reg          vp_act;
+   integer      vpe;
+   always @* begin
+      vp_gi = 9'd0;  vp_ee = 11'sd0;  vp_ix = 64'd0;  vp_res = f_vd;
+      vp_e = 4'd0;  vp_bi = 4'd0;  vp_sb = 4'd0;  vp_act = 1'b0;
+      for (vpe = 0; vpe < 16; vpe = vpe + 1) begin
+         vp_w[vpe] = 1'b0;  vp_z[vpe] = 1'b0;  vp_sc[vpe] = 1'b0;
+         vp_ee  = $signed({7'd0, vpe[3:0]});
+         // a gather's index: vs1's element e, vrgatherei16's 16-bit element (r * n + e) mod 8
+         vp_ix  = vp_ei ? {48'd0, f_va[(vp_rb[2:0] | vpe[2:0])*16 +: 16]}
+                : (fv_sew == 2'd0) ? {56'd0, f_va[vpe[3:0]*8 +: 8]} : (fv_sew == 2'd1) ? {48'd0, f_va[vpe[2:0]*16 +: 16]}
+                : (fv_sew == 2'd2) ? {32'd0, f_va[vpe[1:0]*32 +: 32]} : (vpe[0] ? f_va[127:64] : f_va[63:0]);
+         vp_gi  = vp_gx ? vq_off : (vp_ix > 64'd255) ? 9'h1ff : {1'b0, vp_ix[7:0]};
+         // active, and at SEW 8 in a vrgatherei16 uop's half (h) of the register
+         vp_act = (vp_ee < vp_n) & (vp_ee >= vp_lo) & (vp_ee < vp_hi) & (f_insn[25] | vp_vm[vpe])
+                & ~(vp_ei & (fv_sew == 2'd0) & (vpe[3] != f_vpos[9]));
+         if (vp_up | vp_dn) begin
+            vp_j[vpe] = (vpe[3:0] + vp_d4) & (4'd15 >> fv_sew);
+            if (~vp_act | (vp_up & ~vp_one & (vp_ee < vp_u))) begin
+               vp_w[vpe] = 1'b0;                                     // inactive, or below a slide up's offset
+            end else if ((vp_up & vp_one & (vp_rb == 8'd0) & (vpe == 0)) | (vp_dn & vp_one & (vp_ee == vp_hi - 11'sd1))) begin
+               vp_w[vpe] = (vp_qq == 3'd0);  vp_sc[vpe] = 1'b1;
+            end else if (vp_dn & (vp_ee >= vp_p)) begin
+               vp_w[vpe] = (vp_qq == 3'd0);  vp_z[vpe] = 1'b1;
+            end else begin
+               vp_w[vpe] = (vp_d >= -vp_ee) & (vp_d < vp_n - vp_ee);
+            end
+         end else begin
+            vp_j[vpe] = (vp_gx ? vp_o4 : vp_ix[3:0]) & (4'd15 >> fv_sew);   // past 255: zero, j unused
+            if (vp_act & (vp_gi >= {1'b0, vq_vlm})) begin
+               vp_w[vpe] = (vp_qq == 3'd0);  vp_z[vpe] = 1'b1;
+            end else begin
+               vp_w[vpe] = vp_act & ((vp_gi >> vq_nl) == {6'd0, vp_qq});
+            end
+         end
+      end
+      // byte b is element e = b >> SEW's byte b mod (1 << SEW): vb's element j's, the scalar's or zero
+      for (vpe = 0; vpe < 16; vpe = vpe + 1) begin
+         vp_e  = vpe[3:0] >> fv_sew;
+         vp_bi = vpe[3:0] & vq_msk;
+         vp_sb = (vp_j[vp_e] << fv_sew) | vp_bi;
+         vp_res[vpe*8 +: 8] = ~vp_w[vp_e] ? f_vd[vpe*8 +: 8] : vp_sc[vp_e] ? vp_s[vp_bi[2:0]*8 +: 8]
+                            : vp_z[vp_e] ? 8'd0 : f_vb[vp_sb*8 +: 8];
+      end
+   end
    wire [127:0] fv_new = fv_q ? vq_new : fv_pk ? {2{f_rs1_val}} : (fv_f3 == 3'b000) ? f_va : fv_nr ? f_vb : fv_rep;
    // the vector unit's other operations
-   wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0) & ~fv_q;
+   wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0) & ~fv_q & ~fv_p;
    assign       f_vu   = f_valid & (fv_op | fv_el) & ~f_md & ~f_vf;
    reg          mc_run;
    initial      mc_run = 1'b0;
@@ -3513,7 +3606,7 @@ module smolrv64_core
          fv_res[fvb*8 +: 8] = ((fv_ei >= fv_vs) & ({1'b0, fv_ei} < fv_evl) & (~fv_pk | (fvb[3] == fv_h)))
                             ? fv_new[fvb*8 +: 8] : f_vd[fvb*8 +: 8];
    end
-   wire [127:0] fv_out = (fv_q & vq_cmp) ? vq_mres : fv_res;     // a compare's mask bits are its own
+   wire [127:0] fv_out = (fv_q & vq_cmp) ? vq_mres : fv_p ? vp_res : fv_res;   // a compare's mask bits, a permutation's whole register
    wire [63:0]  fv_x = (fv_sew == 2'd0) ? {{56{f_vb[7]}}, f_vb[7:0]} : (fv_sew == 2'd1) ? {{48{f_vb[15]}}, f_vb[15:0]}
                      : (fv_sew == 2'd2) ? {{32{f_vb[31]}}, f_vb[31:0]} : f_vb[63:0];
    reg  [63:0] fi_res;

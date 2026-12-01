@@ -1244,8 +1244,20 @@ signed). A compare writes its register's elements' bits of the mask destination.
 passes: uop q of the first writes VH2 (the reduction's hidden register) with the element from vs2's
 register q when q holds it, zero from q = 0 past VLMAX, and otherwise VH2's old value (its rs3);
 uop r of the last writes VH2's element into every element of register r, as `vmv.v.x` does.
+**The permutations** are the F stage's too, a uop a cycle: the slides (`vslideup`, `vslidedown`,
+`vslide1up`, `vslide1down`, `vfslide1up`, `vfslide1down`), `vrgather.vv`, `vrgatherei16.vv` and a
+masked `vrgather.vx`/`.vi`, LMUL² uops, one a destination register r and source register q.
+Its bounds are a few adders a uop, relative to register r's first element (the body, the slide's
+distance between r's elements and q's, the slide up's kept and the slide down's past-VLMAX
+elements), each element comparing them with its own index. Uop (r, q) writes each active element of register r whose source element (its index
+gi: the slide's offset from it, or the gather's index, vs1's element, past 255 as 0x1ff) is in vs2's
+register q, a select among q's elements; the q = 0 uop also those that take the scalar (a
+`vslide1`'s, an f-register one not NaN-boxed to SEW as the canonical NaN) or zero (a source past
+VLMAX, but a slide up's). `vcompress.vm` stays `smolrv64_vu`'s (LMUL² uops): its walk carries the
+count of vs1's set bits, which in one cycle is a 128-bit count before every element's place.
 Every other operation is `smolrv64_vu`'s (below). One is a uop a
-register it writes (LMUL, or nr; a compare a uop a source register, a gather 2 * LMUL), each keeping the instruction's
+register it writes (LMUL, or nr; a compare a uop a source register, a scalar-index gather 2 * LMUL,
+a permutation or `vcompress` LMUL²), each keeping the instruction's
 word (the last retires it) with its place, `{vz, SEW, the register of the group}`, in the record's
 immediate, which the F side's payload carries. A scalar from an x register is moved in first by
 an FMV.D.X uop into VH0, through a lane as any int-to-FP op. A vector uop's sources, the F
@@ -1274,7 +1286,7 @@ stores byte by byte); `+st_corrupt=<n>` covers the chunks too. Directed test:
 `core/directed/vwr.S` (Sv39 page faults at the second register of a load and of a store).
 
 **The vector unit's operations** (`docs/PLAN-2026-11-25-vector.md` §9): every OP-V integer
-instruction and Zvbb, masked or not, but the quick operations, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
+instruction and Zvbb, masked or not, but the quick operations and the permutations but `vcompress`, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
 at most five sources each, executed by `smolrv64_vu` or, for a multiply or divide, `smolrv64_vmd`.
 Both hold the F stage, through the one gate
 `smolrv64_vfp` shares (`f_mc`, `mc_run`). `smolrv64_vu` registers the uop (its decode, and the body
@@ -1285,9 +1297,8 @@ elements holds F n + 4 cycles; a uop whose result is the register at once (the m
 element 0, an element-wise access's uops, the mask-logical operations, vcpop, vfirst and
 vmsbf/vmsof/vmsif) 5. `smolrv64_vmd` walks a multiply's elements a cycle through one signed 65 x 65
 multiplier, registered five times, and divides an element at a time, a quotient bit a cycle. Out of
-context at 6.0 ns: `smolrv64_vu` 8.7 K LUTs and 4 DSPs (+0.257 ns), `smolrv64_vmd` 2.9 K LUTs and 16
-DSPs (+1.103 ns). Slides, gathers and vcompress are LMUL² uops, one a
-destination and source register; narrowing is two a destination register; a reduction runs through
+context at 6.0 ns: `smolrv64_vu` 8.6 K LUTs and 4 DSPs (+0.247 ns), `smolrv64_vmd` 2.9 K LUTs and 16
+DSPs (+1.103 ns). Narrowing is two uops a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place
 16. Conformance: Simmerv's vector differential tests under the lockstep (`tools/vtest.sh`).
