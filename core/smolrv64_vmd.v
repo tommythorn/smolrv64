@@ -7,7 +7,7 @@
 // A multiply takes its whole register at once: a bank of multipliers per SEW at its own widths (16
 // of 9 x 9, 8 of 17 x 17, 4 of 33 x 33, 2 of 65 x 65; the operands sign- or zero-extended as the
 // instruction asks) forms every element's product, registered as deep as its bank's width needs
-// (bdep: the DSP cascades' registers, 2 at SEW 8 and 16, 3 at 32, PIPE at 64), then each element's
+// (bdep: the DSP cascades' registers, 1 at SEW 8 and 16, 3 at 32, PIPE at 64), then each element's
 // result (the low half, the high half, the accumulation, vsmul's rounding and saturation, a widening
 // product) is placed into vd as the result, in one cycle (inactive, tail and prestart elements keep
 // vd's): done is up bdep + 2 cycles after start. A divide is one
@@ -34,7 +34,7 @@ module smolrv64_vmd
    localparam integer PIPE = 5;
    // bank b's depth: its products registered bdep(b) times
    function automatic integer bdep(input integer b);
-      bdep = (b < 2) ? 2 : (b == 2) ? 3 : PIPE;
+      bdep = (b < 2) ? 1 : (b == 2) ? 3 : PIPE;
    endfunction
 
    // the operands' pairing: {m1 signed, m2 signed, the high half, an accumulation, it subtracts, m1 is vd}
