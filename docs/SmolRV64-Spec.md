@@ -1298,10 +1298,12 @@ cycle through one 64-bit element datapath in three stages: the operand stage, th
 place stage that writes the step's element, bit or register into the destination. A uop of n
 elements holds F n + 4 cycles; a uop whose result is the register at once (the moves to and from
 element 0, an element-wise access's uops, the mask-logical operations, vcpop, vfirst and
-vmsbf/vmsof/vmsif) 5. `smolrv64_vmd` walks a multiply's elements a cycle through one signed 65 x 65
-multiplier, registered five times, and divides an element at a time, a quotient bit a cycle. Out of
-context at 6.0 ns: `smolrv64_vu` 8.6 K LUTs and 4 DSPs (+0.247 ns), `smolrv64_vmd` 2.9 K LUTs and 16
-DSPs (+1.103 ns). Narrowing is two uops a destination register; a reduction runs through
+vmsbf/vmsof/vmsif) 5. `smolrv64_vmd` multiplies a uop's whole register at once, through a bank of
+signed multipliers per SEW (16 of 9 x 9, 8 of 17 x 17, 4 of 33 x 33, 2 of 65 x 65) registered five
+times, and places every element in one cycle: a multiply uop holds F 8 cycles. It divides an element
+at a time, a quotient bit a cycle. Out of
+context at 6.0 ns: `smolrv64_vu` 8.6 K LUTs and 4 DSPs (+0.247 ns), `smolrv64_vmd` 7.1 K LUTs and 56
+DSPs (+0.159 ns). Narrowing is two uops a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place
 16. Conformance: Simmerv's vector differential tests under the lockstep (`tools/vtest.sh`).

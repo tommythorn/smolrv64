@@ -4,11 +4,12 @@
 // uop the F stage holds until it is done. vmul, vmulh, vmulhu, vmulhsu, vmacc, vnmsac, vmadd, vnmsub,
 // vsmul, the widening vwmul(u/su) and vwmacc(u/su/us), and vdiv(u), vrem(u).
 //
-// A multiply walks its register an element a cycle through one signed 65 x 65 multiplier (the
-// operands sign- or zero-extended as the instruction asks), registered PIPE times (the DSP cascades'
-// registers) with the element's index, accumulator and activity beside it, then the element's result
-// (the low half, the high half, the accumulation, vsmul's rounding and saturation, a widening
-// product) placed into vd (inactive, tail and prestart elements keep vd's). A divide is one
+// A multiply takes its whole register at once: a bank of multipliers per SEW at its own widths (16
+// of 9 x 9, 8 of 17 x 17, 4 of 33 x 33, 2 of 65 x 65; the operands sign- or zero-extended as the
+// instruction asks) forms every element's product, registered PIPE times (the DSP cascades'
+// registers), then each element's result (the low half, the high half, the accumulation, vsmul's
+// rounding and saturation, a widening product) is placed into vd in one cycle (inactive, tail and
+// prestart elements keep vd's): a uop is PIPE + 3 cycles. A divide is one
 // restoring division of the magnitudes at SEW, an element
 // at a time: a cycle to load it, a quotient bit a cycle, a cycle to place its result. start loads a
 // uop (its first cycle in F); done holds its result until clear (the F stage takes it, or drops it:
@@ -31,23 +32,6 @@ module smolrv64_vmd
 `include "smolrv64_velem.vh"
    localparam integer PIPE = 5;
 
-   // the rounding increment of v >> d (d < 64), by vxrm
-   function automatic rinc(input [63:0] v, input [5:0] d, input [1:0] rm);
-      reg       lsb, half, rest;
-      reg [5:0] d1;
-      begin
-         d1   = d - 6'd1;
-         lsb  = v[d];
-         half = (d == 6'd0) ? 1'b0 : v[d1];
-         rest = (d <= 6'd1) ? 1'b0 : |(v & ~(~64'd0 << d1));
-         case (rm)
-           2'd0:    rinc = half;
-           2'd1:    rinc = half & (rest | lsb);
-           2'd2:    rinc = 1'b0;
-           default: rinc = ~lsb & (half | rest);
-         endcase
-      end
-   endfunction
    // the operands' pairing: {m1 signed, m2 signed, the high half, an accumulation, it subtracts, m1 is vd}
    function automatic [5:0] sgn(input [5:0] f, input oi);
       if (oi) sgn = 6'b110000;                               // vsmul
@@ -122,54 +106,82 @@ module smolrv64_vmd
       end
    end
 
-   // ---- the products: element mi a cycle, its product registered PIPE times ----
-   wire [7:0]  neo = wd ? nel >> 1 : nel;                    // the elements a uop writes
-   wire [1:0]  wo  = wd ? sew + 2'd1 : sew;                  // ...at this width
-   reg  [4:0]  mi;
-   reg  [63:0] mx, my;
-   reg  [7:0]  mei;
-   always @* begin
-      mx  = eg(m1, sew, dv ? de : mi);  my = eg(m2, sew, dv ? de : mi);   // a divide's element de, unsigned
-      mx  = sg[5] ? sx(mx, sew) : mx;
-      my  = sg[4] ? sx(my, sew) : my;
-      mei = (wd ? (({5'd0, pr} << (3'd4 - {1'b0, sew})) >> 1) : ({5'd0, pr} << (3'd4 - {1'b0, sew}))) + {3'd0, mi};
-   end
-   reg  [127:0] pp  [0:PIPE-1];
-   reg  [63:0]  pac [0:PIPE-1];
-   reg  [4:0]   pj  [0:PIPE-1];
-   reg  [PIPE-1:0] pv, pa;
-   integer k;
+   // ---- the products: every element at once, a bank per SEW, registered PIPE times ----
+   reg         iss;                                          // the uop's products issued
+   reg  [PIPE-1:0] pv;
    always @(posedge clk) begin
-      if (start) begin mi <= 5'd0;  pv <= {PIPE{1'b0}}; end
+      if (start) begin iss <= 1'b0;  pv <= {PIPE{1'b0}}; end
       else begin
-         pv <= {pv[PIPE-2:0], busy & ~dv & ({3'd0, mi} < neo)};
-         if (busy & ~dv & ({3'd0, mi} < neo)) mi <= mi + 5'd1;
+         pv <= {pv[PIPE-2:0], busy & ~dv & ~iss};
+         if (busy & ~dv) iss <= 1'b1;
       end
-      pp[0]  <= $signed({sg[5] & mx[63], mx}) * $signed({sg[4] & my[63], my});
-      pac[0] <= eg(a1, wo, mi);  pj[0] <= mi;
-      pa[0]  <= (mei >= vs_q) & (mei < vl_q) & (um | vm_q[mei[6:0]]);
-      for (k = 1; k < PIPE; k = k + 1) begin pp[k] <= pp[k-1];  pac[k] <= pac[k-1];  pj[k] <= pj[k-1];  pa[k] <= pa[k-1]; end
    end
-
-   // ---- the element's result, placed: the last stage's product pw, 2 * SEW bits ----
-   wire [127:0] pw = pp[PIPE-1];
-   wire [6:0]   wb = 7'd8 << sew;
-   reg  [127:0] ph;
-   reg  [63:0]  lo, hi, ac, z, ps;
-   reg  [6:0]   tb;
-   reg          s_e;
+   // a divide's element de, extended
+   reg  [63:0] mx, my;
    always @* begin
-      lo = zx(pw[63:0], sew);  ph = pw >> wb;  hi = zx(ph[63:0], sew);  ac = pac[PIPE-1];  s_e = 1'b0;
-      ps = 64'd0;  tb = {wb[5:0], 1'b0} - 7'd2;
-      if (wd) z = sg[2] ? pw[63:0] + ac : pw[63:0];
-      else if (opi) begin
-         // vsmul: (x * y + round) >> (SEW - 1); only the most negative squared saturates
-         ps = (pw[63:0] >> (wb - 7'd1)) | (pw[127:64] << (7'd65 - wb));
-         z  = zx(ps + {63'd0, rinc(pw[63:0], wb[5:0] - 6'd1, rm_q)}, sew);
-         if (pw[tb] & ~pw[tb + 7'd1]) begin z = zx(~64'd0, sew) >> 1;  s_e = 1'b1; end
-      end else if (sg[2]) z = sg[1] ? ac - lo : ac + lo;
-      else z = sg[3] ? hi : lo;
+      mx = eg(m1, sew, de);  my = eg(m2, sew, de);
+      mx = sg[5] ? sx(mx, sew) : mx;
+      my = sg[4] ? sx(my, sew) : my;
    end
+   // bank b: n = 16 >> b elements of w = 8 << b bits; element e's 2w-bit product at bits e * 2w of
+   // its last stage, and its result: element e at w (or, widening, element e < n / 2 at 2w, of the
+   // narrow half the uop took), placed when active, with vsmul's saturation
+   wire [127:0] br [0:3];
+   wire [3:0]   bs;
+   genvar gb;
+   generate for (gb = 0; gb < 4; gb = gb + 1) begin : bank
+      localparam integer W = 8 << gb, N = 16 >> gb;
+      reg  [255:0] q [0:PIPE-1];
+      integer      e, kk;
+      always @(posedge clk) begin
+         for (e = 0; e < N; e = e + 1)
+            q[0][e*2*W +: 2*W] <= $signed({sg[5] & m1[e*W+W-1], m1[e*W +: W]}) * $signed({sg[4] & m2[e*W+W-1], m2[e*W +: W]});
+         for (kk = 1; kk < PIPE; kk = kk + 1) q[kk] <= q[kk-1];
+      end
+      reg  [127:0] r;
+      reg          s;
+      reg  [2*W-1:0] p, pa;
+      reg  [W-1:0] lo, hi, ac, z;
+      reg  [W:0]   ps;
+      reg  [7:0]   ix;
+      reg          act, rnd;
+      always @* begin
+         r = vd_q;  s = 1'b0;  p = {2*W{1'b0}};  pa = {2*W{1'b0}};  lo = {W{1'b0}};  hi = {W{1'b0}};
+         ac = {W{1'b0}};  z = {W{1'b0}};  ps = {(W+1){1'b0}};  ix = 8'd0;  act = 1'b0;  rnd = 1'b0;
+         if (wd) begin
+            for (e = 0; e < N / 2; e = e + 1) begin
+               p   = q[PIPE-1][e*2*W +: 2*W];
+               pa  = a1[e*2*W +: 2*W];
+               ix  = ({5'd0, pr} << (3 - gb)) + e[7:0];
+               act = (ix >= vs_q) & (ix < vl_q) & (um | vm_q[ix[6:0]]);
+               if (act) r[e*2*W +: 2*W] = sg[2] ? p + pa : p;
+            end
+         end else begin
+            for (e = 0; e < N; e = e + 1) begin
+               p   = q[PIPE-1][e*2*W +: 2*W];
+               lo  = p[W-1:0];  hi = p[2*W-1:W];  ac = a1[e*W +: W];
+               ix  = ({5'd0, pr} << (4 - gb)) + e[7:0];
+               act = (ix >= vs_q) & (ix < vl_q) & (um | vm_q[ix[6:0]]);
+               if (opi) begin
+                  // vsmul: (x * y + round) >> (SEW - 1); only the most negative squared saturates
+                  ps  = p[2*W-1:W-1];
+                  case (rm_q)
+                    2'd0:    rnd = p[W-2];
+                    2'd1:    rnd = p[W-2] & ((|p[W-3:0]) | p[W-1]);
+                    2'd2:    rnd = 1'b0;
+                    default: rnd = ~p[W-1] & (p[W-2] | (|p[W-3:0]));
+                  endcase
+                  z = ps[W-1:0] + {{(W-1){1'b0}}, rnd};
+                  if (p[2*W-2] & ~p[2*W-1]) begin z = {1'b0, {(W-1){1'b1}}};  s = s | act; end
+               end else if (sg[2]) z = sg[1] ? ac - lo : ac + lo;
+               else z = sg[3] ? hi : lo;
+               if (act) r[e*W +: W] = z;
+            end
+         end
+      end
+      assign br[gb] = r;
+      assign bs[gb] = s;
+   end endgenerate
    // THE DESTINATION, vd with the elements placed as they finish (a multiply's or a divide's)
    reg  [127:0] mr;
    reg          msat;
@@ -181,8 +193,7 @@ module smolrv64_vmd
       else if (dpl) begin
          if ((dei >= vs_q) & (dei < vl_q) & (um | vm_q[dei[6:0]])) mr <= ep(mr, sew, de, zx(f6[1] ? rr : qq, sew));
       end else if (pv[PIPE-1]) begin
-         if (pa[PIPE-1]) begin mr <= ep(mr, wo, pj[PIPE-1], zx(z, wo));  msat <= msat | s_e; end
-         if ({3'd0, pj[PIPE-1]} == neo - 8'd1) mfin <= 1'b1;
+         mr <= br[sew];  msat <= bs[sew];  mfin <= 1'b1;
       end
    end
 
