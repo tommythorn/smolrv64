@@ -140,7 +140,9 @@ module smolrv64_dslot
    wire [`AREG_W-1:0] o_rs1 = (o_k1 == 3'd1) ? {2'b10, s_exp[19:15] + {2'b00, o_at[15:13]}} : (o_k1 == 3'd2) ? VH0
                             : (o_k1 == 3'd4) ? {2'b01, s_exp[19:15]} : VH2;
    wire [`AREG_W-1:0] o_rs2 = {2'b10, s_exp[24:20] + {2'b00, o_at[11:9]}};
-   wire [VP_W-1:0] o_pos = vp(vst, o_at[7], o_at[6], {2'b00, o_at[5:3]}, o_at[2:0]);
+   // a quick widening uop's place carries the destination's SEW (2 SEW)
+   wire [VST_W-1:0] o_vst = is_vqw(s_exp) ? {vst[VST_W-1:10], vst[9:8] + 2'd1, vst[7:0]} : vst;
+   wire [VP_W-1:0] o_pos = vp(o_vst, o_at[7], o_at[6], {2'b00, o_at[5:3]}, o_at[2:0]);
    // a unit-stride load: uop ux is {kind, k, r} (vle_at): the base's move-in into VH1 (u_mi), the end
    // into XH0 (u_en), doubleword k's load into VH0 (u_m: rs1 the base, rs2 XH0, at 8k) and its pack
    // into register r of the group (u_u: VH0, VH1, at its place {vz, 0, k, r}). A store's (vse_at):

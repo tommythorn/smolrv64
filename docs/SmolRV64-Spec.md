@@ -1235,8 +1235,11 @@ committed vtype at the SYSQ. Directed test: `core/directed/vset.S`.
 in-core, single-cycle. Its instructions are the moves: `vmv.v.v`, `vmv.v.x`, `vmv.v.i`,
 `vmv<nr>r.v`, `vmv.s.x` and `vmv.x.s`, and **the quick operations** (`is_vq`), unmasked: `vadd`,
 `vsub`, `vrsub`, `vand`, `vor`, `vxor`, `vminu`, `vmin`, `vmaxu`, `vmax`, the eight integer
-compares (`vmseq` .. `vmsgt`) in their `.vv`, `.vx` and `.vi` forms, and `vrgather.vx` and
-`.vi`, on the whole register at once. One adder serves the arithmetic, the compares and min/max:
+compares (`vmseq` .. `vmsgt`) in their `.vv`, `.vx` and `.vi` forms, `vrgather.vx` and
+`.vi`, and the widening adds and subtracts (`vwaddu`, `vwadd`, `vwsubu`, `vwsub`: `.vv`, `.vx`, `.wv`,
+`.wx`), on the whole register at once. A widening uop r writes destination register r at 2 SEW (its
+place carries that SEW, so the adder's elements and the body are the destination's) from the narrow
+sources' half r mod 2, each element sign- or zero-extended, a `.w` form's vs2 being wide already. One adder serves the arithmetic, the compares and min/max:
 the register's 16 bytes, each followed by a gap bit that propagates the carry inside an element and
 starts the next (adding 0 + 0, or 1 + 1 for a subtract's + 1), in two 72-bit halves; a gap's sum
 bit is the carry out of the element below it, a compare's x >= y (the sign bits flipped when

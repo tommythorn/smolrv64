@@ -524,17 +524,23 @@ function automatic vop_md(input [31:0] i);
 endfunction
 // THE QUICK OPERATIONS, smolrv64_core's F stage's in one cycle as the moves are: unmasked vadd,
 // vsub, vrsub, vminu, vmin, vmaxu, vmax, vand, vor, vxor, the eight integer compares, and
-// vrgather.vx and .vi. The permutations (vop_cls 7 and 8 but vcompress) are the F stage's too, a uop
-// a cycle; every other operation vop_cls names is smolrv64_vu's. A gather by a scalar
-// index is two passes of LMUL uops (vop_at): the element into VH2, then VH2's into each register.
+// vrgather.vx and .vi, and the widening adds and subtracts (vwaddu, vwadd, vwsubu, vwsub, their .vv,
+// .vx, .wv and .wx forms). The permutations (vop_cls 7 and 8 but vcompress) are the F stage's too, a
+// uop a cycle; every other operation vop_cls names is smolrv64_vu's. A gather by a scalar index is two
+// passes of LMUL uops (vop_at): the element into VH2, then VH2's into each register. A widening uop's
+// place carries the destination's SEW (2 SEW, is_vqw).
+function automatic is_vqw(input [31:0] i);
+   is_vqw = (vop_cls(i) == 4'd4) & i[25] & ((i[14:12] == 3'b010) | (i[14:12] == 3'b110)) & (i[31:29] == 3'b110);
+endfunction
 function automatic is_vq(input [31:0] i);
    reg [5:0] f6;
    begin
       f6 = i[31:26];
-      is_vq = (vop_cls(i) != 4'd0) & i[25] & ((i[14:12] == 3'b000) | (i[14:12] == 3'b011) | (i[14:12] == 3'b100))
-            & ((f6 == 6'b000000) | (f6 == 6'b000010) | (f6 == 6'b000011) | (f6[5:2] == 4'b0001)
-               | (f6 == 6'b001001) | (f6 == 6'b001010) | (f6 == 6'b001011) | (f6[5:3] == 3'b011)
-               | ((f6 == 6'b001100) & (i[14:12] != 3'b000)));
+      is_vq = ((vop_cls(i) != 4'd0) & i[25] & ((i[14:12] == 3'b000) | (i[14:12] == 3'b011) | (i[14:12] == 3'b100))
+               & ((f6 == 6'b000000) | (f6 == 6'b000010) | (f6 == 6'b000011) | (f6[5:2] == 4'b0001)
+                  | (f6 == 6'b001001) | (f6 == 6'b001010) | (f6 == 6'b001011) | (f6[5:3] == 3'b011)
+                  | ((f6 == 6'b001100) & (i[14:12] != 3'b000))))
+            | is_vqw(i);
    end
 endfunction
 // it moves an x-register in first: the .vx forms (OPIVX, OPMVX)

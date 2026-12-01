@@ -3341,12 +3341,33 @@ module smolrv64_core
    // the scalar: a .i form's immediate, else rs1 (VH0, or VH2 in a gather's last pass, the one OPIVI
    // uop whose place has x set)
    wire [63:0]  fv_sc  = ((fv_f3 == 3'b011) & ~f_vpos[8]) ? {{59{f_insn[19]}}, f_insn[19:15]} : f_rs1_val;
+   // a widening add's or subtract's uop (is_vqw; its place's SEW is the destination's): signed, its
+   // narrow operands' SEW, and the half of a narrow register its uop r takes (r's low bit)
+   wire         vq_wd  = (fv_f3[1:0] == 2'b10) & (fv_op6[5:3] == 3'b110);
+   wire         vq_ws  = fv_op6[0];
+   wire [1:0]   vq_ns  = fv_sew - 2'd1;
+   // a narrow register's half h, each element extended to the wide SEW w
+   function automatic [127:0] vq_ext(input [127:0] v, input h, input [1:0] w, input sg);
+      reg [63:0]  n;
+      reg [127:0] e1, e2, e3;
+      integer     k;
+      begin
+         n = h ? v[127:64] : v[63:0];
+         for (k = 0; k < 8; k = k + 1) e1[k*16 +: 16] = {{8{sg & n[k*8+7]}}, n[k*8 +: 8]};
+         for (k = 0; k < 4; k = k + 1) e2[k*32 +: 32] = {{16{sg & n[k*16+15]}}, n[k*16 +: 16]};
+         for (k = 0; k < 2; k = k + 1) e3[k*64 +: 64] = {{32{sg & n[k*32+31]}}, n[k*32 +: 32]};
+         vq_ext = (w == 2'd1) ? e1 : (w == 2'd2) ? e2 : e3;
+      end
+   endfunction
+   wire [63:0]  fv_scw = ~vq_wd ? fv_sc : vq_ws ? (vq_ns == 2'd0 ? {{56{fv_sc[7]}}, fv_sc[7:0]}
+                                                  : vq_ns == 2'd1 ? {{48{fv_sc[15]}}, fv_sc[15:0]} : {{32{fv_sc[31]}}, fv_sc[31:0]})
+                                       : (vq_ns == 2'd0 ? {56'd0, fv_sc[7:0]} : vq_ns == 2'd1 ? {48'd0, fv_sc[15:0]} : {32'd0, fv_sc[31:0]});
    reg  [127:0] fv_rep;                                              // the scalar at SEW, in every element
    always @* case (fv_sew)
-      2'd0:    fv_rep = {16{fv_sc[7:0]}};
-      2'd1:    fv_rep = {8{fv_sc[15:0]}};
-      2'd2:    fv_rep = {4{fv_sc[31:0]}};
-      default: fv_rep = {2{fv_sc}};
+      2'd0:    fv_rep = {16{fv_scw[7:0]}};
+      2'd1:    fv_rep = {8{fv_scw[15:0]}};
+      2'd2:    fv_rep = {4{fv_scw[31:0]}};
+      default: fv_rep = {2{fv_scw}};
    endcase
    // THE QUICK OPERATIONS (is_vq), on the whole register in one cycle: x is vs2's register, y vs1's
    // or the scalar (VH0's, the immediate) in every element. ONE ADDER serves the arithmetic, the
@@ -3364,10 +3385,12 @@ module smolrv64_core
    wire         vq_cmp = (fv_op6[5:3] == 3'b011);
    wire         vq_mm  = (fv_op6[5:2] == 4'b0001);                  // vminu, vmin, vmaxu, vmax
    wire         vq_rs  = (fv_op6 == 6'b000011);                     // vrsub
-   wire         vq_sb  = (fv_op6 == 6'b000010) | vq_cmp | vq_mm;     // x - y
+   wire         vq_sb  = (fv_op6 == 6'b000010) | vq_cmp | vq_mm | (vq_wd & fv_op6[1]);   // x - y
    wire         vq_sg  = (vq_cmp | vq_mm) & fv_op6[0];              // signed (vmslt/vmsle/vmsgt, vmin/vmax)
    wire         vq_ci  = vq_sb | vq_rs;                             // the subtracts' + 1
-   wire [127:0] vq_y   = (fv_f3 == 3'b000) ? f_va : fv_rep;
+   // a widening one's x is vs2's half (but a .w form's, vs2 itself wide) and its y vs1's, extended
+   wire [127:0] vq_x   = (vq_wd & ~fv_op6[2]) ? vq_ext(f_vb, f_vpos[0], fv_sew, vq_ws) : f_vb;
+   wire [127:0] vq_y   = (fv_f3 == 3'b000) ? f_va : (fv_f3 == 3'b010) ? vq_ext(f_va, f_vpos[0], fv_sew, vq_ws) : fv_rep;
    reg  [127:0] vq_sm, vq_p, vq_q;
    reg  [143:0] vq_a, vq_b;
    reg  [15:0]  vq_eqb, vq_eqt, vq_ct, vq_lt, vq_ce;
@@ -3375,8 +3398,8 @@ module smolrv64_core
    always @* begin
       for (vqb = 0; vqb < 16; vqb = vqb + 1)
          vq_sm[vqb*8 +: 8] = {vq_sg & ((vqb[3:0] & vq_msk) == vq_msk), 7'd0};
-      vq_p = vq_rs ? vq_y : f_vb ^ vq_sm;
-      vq_q = vq_rs ? ~f_vb : vq_sb ? ~(vq_y ^ vq_sm) : vq_y;
+      vq_p = vq_rs ? vq_y : vq_x ^ vq_sm;
+      vq_q = vq_rs ? ~vq_x : vq_sb ? ~(vq_y ^ vq_sm) : vq_y;
       for (vqb = 0; vqb < 16; vqb = vqb + 1) begin
          vq_a[vqb*9 +: 8] = vq_p[vqb*8 +: 8];
          vq_b[vqb*9 +: 8] = vq_q[vqb*8 +: 8];
@@ -3422,7 +3445,8 @@ module smolrv64_core
    always @* begin
       for (vqb = 0; vqb < 16; vqb = vqb + 1) begin
          case (fv_op6)
-           6'b000000, 6'b000010, 6'b000011: vq_new[vqb*8 +: 8] = vq_s[vqb*9 +: 8];
+           6'b000000, 6'b000010, 6'b000011, 6'b110000, 6'b110001, 6'b110010, 6'b110011,
+           6'b110100, 6'b110101, 6'b110110, 6'b110111: vq_new[vqb*8 +: 8] = vq_s[vqb*9 +: 8];
            6'b000100, 6'b000101:           vq_new[vqb*8 +: 8] = vq_lt[vqb] ? f_vb[vqb*8 +: 8] : vq_y[vqb*8 +: 8];
            6'b000110, 6'b000111:           vq_new[vqb*8 +: 8] = vq_lt[vqb] ? vq_y[vqb*8 +: 8] : f_vb[vqb*8 +: 8];
            6'b001001:                      vq_new[vqb*8 +: 8] = f_vb[vqb*8 +: 8] & vq_y[vqb*8 +: 8];
