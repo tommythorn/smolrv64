@@ -1273,7 +1273,9 @@ alike) and the vl version, whose entry a VL uop sets pending at dispatch and cle
 Byte b of the result is element `r * (16 >> SEW) + (b >> SEW)` of the instruction: the new value
 at or past vstart and below evl (vl; every element for `vmv<nr>r.v`; element 0 for `vmv.s.x`),
 else the old destination's. The result lands through `icr` like the in-core FP ops, into the
-vector file, and its tag wakes on the FE port; `vmv.x.s` returns element 0 sign-extended into an
+vector file, and its tag wakes on the FE port; the FP scheduler's third wake port takes it a cycle
+earlier, as `icr` takes it (`smolrv64_vmd`'s too), and j's vector-file reads take a register still
+in `icr` from there, so a dependent vector op runs 2 cycles after its producer. `vmv.x.s` returns element 0 sign-extended into an
 x register. A vector instruction's last uop sets VS Dirty and clears vstart as it retires. The
 lockstep compares every vector register a uop writes, all 16 bytes, against Simmerv's after its
 instruction (`probe_vwrite`; `+vw_corrupt=<n>` is the check's self-test). Directed tests:
@@ -1314,7 +1316,7 @@ oldest result returns through `icr` in a cycle the F stage has no in-core result
 runs out of them at the latest when its window waits on the unit), held while an FPU op with an
 integer destination is in flight; a dead uop's result is dropped there, and its ROB index holds
 the release meanwhile (the FPU's in-flight table). On the 2g board (`PHOTO=1` vbench) the GB6 Photo
-Library loop body (4 rows: a `vle8.v` m2, two `vwmul.vx` and two `vwadd.wv` each) takes 158.8
+Library loop body (4 rows: a `vle8.v` m2, two `vwmul.vx` and two `vwadd.wv` each) takes 155.2
 cycles an iteration. Out of
 context at 6.0 ns: `smolrv64_vu` 8.0 K LUTs and no DSPs (+0.348 ns), `smolrv64_vmd` 7.2 K LUTs and 24
 DSPs (+0.837 ns). Narrowing is two uops a destination register; a reduction runs through

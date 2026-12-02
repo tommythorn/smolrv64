@@ -1186,14 +1186,17 @@ module smolrv64_core
    // (workloads/blurbench) is a 4-deep serial fadds chain whose taps are independent, and
    // it ran at exactly its critical path (39.50 cyc/px against 5 levels x 8 cycles) because
    // in-order issue would not let the NEXT iteration's multiplies start early.
-   smolrv64_iq #(.NENT(NF),.IDXB(IBF),.NSRC(FNS),.ROBB(ROB_IDXB),.PBITS(RN_PBITS),.NWB(2),
+   // Its third wake port is the F stage's own (ew_v, ew_p, below): a vector register as icr takes it.
+   wire                ew_v;
+   wire [RN_PBITS-1:0] ew_p;
+   smolrv64_iq #(.NENT(NF),.IDXB(IBF),.NSRC(FNS),.ROBB(ROB_IDXB),.PBITS(RN_PBITS),.NWB(3),
              .FIXEDL(0),.INORDER(0),.OLDEST(1)) u_iq_f
      (.clk(clk),.reset(reset),
       .d_valid(mv_f),.d_ready(rf_ready),
       .d_rob(stg_rob_f),
       .d_ps(stg_ps_f),.d_r(stg_r_f | wkq_f),
       .d_prd(stg_prd_f),.d_long(1'b0),.d_hx(1'b0),.d_ag(1'b0),.d_mk(1'b0),.mk_any(),.d_ent(rf_d_ent),
-      .wb_v(wkv_fp),.wb_preg(wkp_fp),.s_v(1'b0),.s_preg({RN_PBITS{1'b0}}),.sv_v(1'b0),.sv_ok(1'b0),.iss_spec(),.iss_hq(),
+      .wb_v({ew_v, wkv_fp}),.wb_preg({ew_p, wkp_fp}),.s_v(1'b0),.s_preg({RN_PBITS{1'b0}}),.sv_v(1'b0),.sv_ok(1'b0),.iss_spec(),.iss_hq(),
       .unit_busy(j_v & ~j_adv),.hx_busy(1'b0),.ag_only(1'b0),   // j_* can't take: occupied and its op not draining
       .iss_v(rf_iss_v),.iss_ent(rf_iss_ent),.iss_rob(rf_iss_rob),
      .iss_take(rf_take),
@@ -3320,6 +3323,12 @@ module smolrv64_core
    // the in-core op taken, else what it holds; an f-register's result always has room
    wire [FTAGW-1:0] icr_tag_n = fp_ret_int ? fp_res_tag : vr_go ? {1'b0, vmd_tag}
                               : icr_take ? {1'b0, f_rd_v, f_rd, f_rob, f_prd} : icr_tag;
+   // THE F STAGE WAKES ITS SCHEDULER AS icr TAKES A VECTOR REGISTER (the in-core op's or smolrv64_vmd's),
+   // a cycle before it lands: the consumer is selected as the result waits in icr, and j's vector reads
+   // take it from there (vby). A redirect, which the take leaves out, flushes the consumer with it.
+   wire [FTAGW-2:0] ew_tag = f_icr ? {f_rd_v, f_rd, f_rob, f_prd} : vmd_tag;
+   assign      ew_v = ((f_icr & icr_free) | vr_go) & ew_tag[FTAGW-2] & (ew_tag[RN_PBITS-1 -: 3] == SH_V);
+   assign      ew_p = ew_tag[RN_PBITS-1:0];
    wire             icr_int_n = icr_tag_n[FTAGW-2] & ~icr_tag_n[RN_PBITS-1];
    always @(posedge clk) icr_room <= reset | ~icr_int_n | lb_fe_room_n[icr_tag_n[RN_IDXB +: 2]];
    wire        fi_isd = f_insn[25];                  // 0=single 1=double
@@ -4396,8 +4405,15 @@ module smolrv64_core
    initial for (vrk = 0; vrk < RN_NV; vrk = vrk + 1) vrf[vrk] = 128'd0;
    wire        vr_we = fp_land & ft_rd_v & (ft_sh == SH_V);
    always @(posedge clk) if (vr_we) vrf[ft_prd[VRB-1:0]] <= {icr_hi, icr_data};
-   wire [127:0] vrf_a = vrf[j_ps1[VRB-1:0]], vrf_b = vrf[j_ps2[VRB-1:0]], vrf_m = vrf[j_ps3[VRB-1:0]],
-                vrf_d = vrf[j_ps4[VRB-1:0]];
+   // a register still in icr is read there (the F stage's early wake, ew_v)
+   wire         icr_vr = icr_v & icr_tag[FTAGW-2] & (icr_tag[RN_PBITS-1 -: 3] == SH_V);
+   wire [127:0] vrr_a = vrf[j_ps1[VRB-1:0]], vrr_b = vrf[j_ps2[VRB-1:0]], vrr_m = vrf[j_ps3[VRB-1:0]],
+                vrr_d = vrf[j_ps4[VRB-1:0]];
+   function automatic [127:0] vby(input [RN_PBITS-1:0] p, input [127:0] r);
+      vby = (icr_vr & (icr_tag[RN_PBITS-1:0] == p)) ? {icr_hi, icr_data} : r;
+   endfunction
+   wire [127:0] vrf_a = vby(j_ps1, vrr_a), vrf_b = vby(j_ps2, vrr_b), vrf_m = vby(j_ps3, vrr_m),
+                vrf_d = vby(j_ps4, vrr_d);
    always @(posedge clk) if (!reset & vr_we & fp_go)
       $fatal(1, "smolrv64_core: a vector result lands from the FPU, not the in-core register");
    always @(posedge clk) if (!reset & vl_we & sv_we)
