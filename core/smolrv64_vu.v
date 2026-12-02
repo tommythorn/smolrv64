@@ -8,8 +8,8 @@
 // or VH2, a reduction's running value), vl and vstart (0 at vz). It returns the new destination (res:
 // every byte it does not write keeps vd's: the agnostic policies are undisturbed), or a scalar (xr when
 // xsel: an x-register's or VH2's), and whether a fixed-point element saturated (sat: vxsat's sticky
-// bit). The moves, the packs and extracts of the memory accesses, the unit-stride end and an
-// element-wise access's uops stay smolrv64_core's.
+// bit). The moves, the packs and extracts of the memory accesses, the unit-stride end, an
+// element-wise access's uops and the mask-logical operations, vcpop and vfirst stay smolrv64_core's.
 //
 // Element e of a group of SEW (1 << sew bytes) is element e mod n of register e / n, n = 16 >> sew;
 // uop r writes register r. An element is ACTIVE when it is at or past vstart, below vl and, for a
@@ -22,9 +22,8 @@
 // computes and places element jq a cycle behind. The destination so far, the running value (a
 // reduction's, viota's or vcompress's count) and the saturation are registers between steps, their
 // initial values the first step's. A class whose result is the register at once (the moves to and
-// from element 0, the mask-logical operations, vcpop, vfirst, vmsbf/vmsof/vmsif, a reduction's last
-// pass) is one step. start is the uop's first cycle in F (its operand stage's first); done holds the
-// result until clear.
+// from element 0, vmsbf/vmsof/vmsif, a reduction's last pass) is one step. start is the uop's first
+// cycle in F (its operand stage's first); done holds the result until clear.
 module smolrv64_vu
   (input  wire         clk,
    input  wire         start,
@@ -68,8 +67,6 @@ module smolrv64_vu
 
    wire c_mask = opi & ((f6[5:3] == 3'b011) | (f6 == 6'b010001) | (f6 == 6'b010011));  // compares, vmadc, vmsbc
    wire c_madc = opi & ((f6 == 6'b010001) | (f6 == 6'b010011));
-   wire c_mm   = opm & (f3 == 3'b010) & (f6[5:3] == 3'b011);
-   wire c_wx   = opm & (f3 == 3'b010) & (f6 == 6'b010000);
    wire c_mun  = opm & (f3 == 3'b010) & (f6 == 6'b010100);
    wire c_xun  = opm & (f3 == 3'b010) & (f6 == 6'b010010);
    wire c_ext  = c_xun & (f1[4:3] == 2'b00);
@@ -200,19 +197,6 @@ module smolrv64_vu
          endcase
       end
    endfunction
-   // the active set bits of a 128-bit mask, a tree of sums
-   function automatic [7:0] pop128(input [127:0] v);
-      reg [1023:0] t;
-      integer      i, n;
-      begin
-         t = 1024'd0;
-         for (i = 0; i < 128; i = i + 1) t[i*8 +: 8] = {7'd0, v[i]};
-         for (n = 64; n >= 1; n = n / 2)
-            for (i = 0; i < n; i = i + 1) t[i*8 +: 8] = t[2*i*8 +: 8] + t[(2*i+1)*8 +: 8];
-         pop128 = t[7:0];
-      end
-   endfunction
-
    wire [4:0]   nl   = 5'd4 - {3'd0, sew};                         // log2 n
    wire [7:0]   base = {5'd0, pr} << nl;                           // register pr's first element
    wire [4:0]   ne   = 5'd16 >> sew;                               // n
@@ -224,7 +208,7 @@ module smolrv64_vu
          bd[e] <= (e >= (pos_in[15] ? 8'd0 : {1'b0, vstart_csr})) & (e < vl);
          am[e] <= (e >= (pos_in[15] ? 8'd0 : {1'b0, vstart_csr})) & (e < vl) & (insn_in[25] | vm[e]);
       end
-   wire         c_one = c_fmv | c_mm | c_wx | (c_mun & ~f1[4]) | ((c_red | c_wred) & px);
+   wire         c_one = c_fmv | (c_mun & ~f1[4]) | ((c_red | c_wred) & px);
    wire [4:0]   nst   = c_one ? 5'd1 : (c_wide | c_nar) ? ne >> 1 : ne;   // the steps
 
    // ---- the walk: the operand stage takes element j, the step element jq a cycle behind ----
@@ -245,7 +229,7 @@ module smolrv64_vu
    wire [63:0]  a_0   = (pr == 3'd0) ? eg(va, rw, 5'd0) : s1;
    wire [127:0] blw_b = ~(~128'd0 << base);
    wire [127:0] blw_q = ~(~128'd0 << ({5'd0, pq} << nl));
-   wire [7:0]   n_0   = pop128(c_wx ? (vb & am) : c_cmpr ? (va & blw_q & ~(~128'd0 << vl)) : (am & vb & blw_b));   // (and vcpop's)
+   wire [7:0]   n_0   = pop128(c_cmpr ? (va & blw_q & ~(~128'd0 << vl)) : (am & vb & blw_b));
    wire [63:0]  a_in  = first ? a_0 : a_q;
    reg  [7:0]   n0_q;                                              // ...registered by the operand stage
    wire [7:0]   n_in  = first ? n0_q : n_q;
@@ -257,12 +241,6 @@ module smolrv64_vu
    wire [127:0] mng   = ~mb + 128'd1;
    wire [127:0] mf    = mb & mng;
    wire [127:0] mbl   = ~(mb | mng);
-   reg  [6:0]   mfi;                                               // vfirst: the first one's index
-   integer      k;
-   always @* begin
-      mfi = 7'd0;
-      for (k = 0; k < 7; k = k + 1) for (e = 0; e < 128; e = e + 1) if (((e >> k) & 1) != 0) mfi[k] = mfi[k] | mf[e];
-   end
    wire         c_cy = (opi & ((f6 == 6'b010111) | (f6 == 6'b010000) | (f6 == 6'b010010))) | (ffv & (f6 == 6'b010111));
 
    // ---- the operand stage: element j's operands at the class's index and width ----
@@ -373,23 +351,6 @@ module smolrv64_vu
          else begin
             xr_n = (sew == 2'd2) ? {32'hffff_ffff, x[31:0]} : (sew == 2'd1) ? {48'hffff_ffff_ffff, x[15:0]} : x;  xs_n = 1'b1;
          end
-      end else if (c_mm) begin
-         pf_v = 1'b1;
-         for (e = 0; e < 128; e = e + 1)
-            if (bd[e])
-               case (f6[2:0])
-                 3'b000:  pf_d[e] = vb[e] & ~va[e];
-                 3'b001:  pf_d[e] = vb[e] & va[e];
-                 3'b010:  pf_d[e] = vb[e] | va[e];
-                 3'b011:  pf_d[e] = vb[e] ^ va[e];
-                 3'b100:  pf_d[e] = vb[e] | ~va[e];
-                 3'b101:  pf_d[e] = ~(vb[e] & va[e]);
-                 3'b110:  pf_d[e] = ~(vb[e] | va[e]);
-                 default: pf_d[e] = ~(vb[e] ^ va[e]);
-               endcase
-      end else if (c_wx) begin
-         // vcpop.m, vfirst.m (vmv.x.s is smolrv64_core's)
-         xr_n = f1[0] ? ((mb != 128'd0) ? {57'd0, mfi} : ~64'd0) : {56'd0, n0_q};  xs_n = 1'b1;
       end else if (c_mun & ~f1[4]) begin
          // vmsbf (bits below the first), vmsof (the first), vmsif (both), of the active elements
          pf_v = 1'b1;  pf_d = (vd & ~am) | (am & ((f1[1:0] == 2'b01) ? mbl : (f1[1:0] == 2'b10) ? mf : (mbl | mf)));
@@ -517,6 +478,10 @@ module smolrv64_vu
    assign res = r_q;
    always @(posedge clk) if (start & (busy | done))
       $fatal(1, "smolrv64_vu: a uop starts while one is held (busy %b done %b)", busy, done);
+   // the mask-logical operations, vcpop and vfirst are smolrv64_core's (its F stage's)
+   always @(posedge clk) if (start & (insn_in[6:0] == 7'b1010111) & (insn_in[14:12] == 3'b010)
+                             & ((insn_in[31:29] == 3'b011) | ((insn_in[31:26] == 6'b010000) & (insn_in[19:16] == 4'b1000))))
+      $fatal(1, "smolrv64_vu: a mask operation starts here: %08x", insn_in);
 endmodule
 
 `default_nettype wire

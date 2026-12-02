@@ -11,6 +11,18 @@ endfunction
 function automatic [63:0] zx(input [63:0] v, input [1:0] w);
    zx = (w == 2'd0) ? {56'd0, v[7:0]} : (w == 2'd1) ? {48'd0, v[15:0]} : (w == 2'd2) ? {32'd0, v[31:0]} : v;
 endfunction
+// the set bits of a 128-bit mask, a tree of sums
+function automatic [7:0] pop128(input [127:0] v);
+   reg [1023:0] t;
+   integer      i, n;
+   begin
+      t = 1024'd0;
+      for (i = 0; i < 128; i = i + 1) t[i*8 +: 8] = {7'd0, v[i]};
+      for (n = 64; n >= 1; n = n / 2)
+         for (i = 0; i < n; i = i + 1) t[i*8 +: 8] = t[2*i*8 +: 8] + t[(2*i+1)*8 +: 8];
+      pop128 = t[7:0];
+   end
+endfunction
 // element i, zero-extended
 function automatic [63:0] eg(input [127:0] v, input [1:0] w, input [4:0] i);
    case (w)

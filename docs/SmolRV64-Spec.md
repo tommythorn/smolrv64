@@ -1261,7 +1261,13 @@ register q, a select among q's elements; the q = 0 uop also those that take the 
 `vslide1`'s, an f-register one not NaN-boxed to SEW as the canonical NaN) or zero (a source past
 VLMAX, but a slide up's). `vcompress.vm` stays `smolrv64_vu`'s (LMUL² uops): its walk carries the
 count of vs1's set bits, which in one cycle is a 128-bit count before every element's place.
-Every other operation is `smolrv64_vu`'s (below). One is a uop a
+**The mask operations** are the F stage's, one uop in one cycle: the mask-logical ones (`vmandn` ..
+`vmxnor`) write vd's body bits (at or past vstart, below vl) and keep the rest; `vcpop.m` and
+`vfirst.m` return the count of vs2's active set bits, or the index of the first (-1 for none), into
+an x register. On the 2g board (`STRL=1` vbench) the string loops glibc 2.44 inlines (gcc-16's
+early exit at e8 m1, 16 bytes an iteration) take 12.0 cycles an iteration for `strlen` (`vle8ff.v`,
+`vmseq.vi`, `csrr vl`, `vfirst.m`) and 18.3 for `strcmp` (two `vle8ff.v`, `vmsne.vv`, `vmseq.vi`,
+`vmor.mm`, `vfirst.m`). Every other operation is `smolrv64_vu`'s (below). One is a uop a
 register it writes (LMUL, or nr; a compare a uop a source register, a scalar-index gather 2 * LMUL,
 a permutation or `vcompress` LMUL²), each keeping the instruction's
 word (the last retires it) with its place, `{vz, SEW, the register of the group}`, in the record's
@@ -1294,7 +1300,7 @@ stores byte by byte); `+st_corrupt=<n>` covers the chunks too. Directed test:
 `core/directed/vwr.S` (Sv39 page faults at the second register of a load and of a store).
 
 **The vector unit's operations** (`docs/PLAN-2026-11-25-vector.md` §9): every OP-V integer
-instruction and Zvbb, masked or not, but the quick operations and the permutations but `vcompress`, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
+instruction and Zvbb, masked or not, but the quick operations, the permutations but `vcompress` and the mask operations, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
 at most five sources each, executed by `smolrv64_vu` or, for a multiply or divide, `smolrv64_vmd`.
 `smolrv64_vu` holds the F stage, through the one gate `smolrv64_vfp` shares (`f_mc`, `mc_run`);
 `smolrv64_vmd` takes a uop and F moves on, as for the FPU. `smolrv64_vu` registers the uop (its decode, and the body
@@ -1302,8 +1308,7 @@ and active bits of the register's elements) as it starts, then walks the registe
 cycle through one 64-bit element datapath in three stages: the operand stage, the step, and the
 place stage that writes the step's element, bit or register into the destination. A uop of n
 elements holds F n + 4 cycles; a uop whose result is the register at once (the moves to and from
-element 0, the mask-logical operations, vcpop, vfirst and
-vmsbf/vmsof/vmsif) 5. `smolrv64_vmd` multiplies a uop's whole register at once, through a bank of
+element 0 and vmsbf/vmsof/vmsif) 5. `smolrv64_vmd` multiplies a uop's whole register at once, through a bank of
 signed multipliers per SEW (16 of 9 x 9, 8 of 17 x 17, 4 of 33 x 33) registered as deep as the
 width needs (1, 1 and 3 times); SEW 64 takes the 33 x 33 bank twice, an element's four half-by-half
 products a pass, summed a cycle later. It places every element into the result in one cycle:
@@ -1318,7 +1323,7 @@ integer destination is in flight; a dead uop's result is dropped there, and its 
 the release meanwhile (the FPU's in-flight table). On the 2g board (`PHOTO=1` vbench) the GB6 Photo
 Library loop body (4 rows: a `vle8.v` m2, two `vwmul.vx` and two `vwadd.wv` each) takes 155.2
 cycles an iteration. Out of
-context at 6.0 ns: `smolrv64_vu` 8.0 K LUTs and no DSPs (+0.348 ns), `smolrv64_vmd` 7.2 K LUTs and 24
+context at 6.0 ns: `smolrv64_vu` 7.7 K LUTs and no DSPs (+0.255 ns), `smolrv64_vmd` 7.2 K LUTs and 24
 DSPs (+0.837 ns). Narrowing is two uops a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place

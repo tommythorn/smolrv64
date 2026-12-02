@@ -526,7 +526,7 @@ endfunction
 // vsub, vrsub, vminu, vmin, vmaxu, vmax, vand, vor, vxor, the eight integer compares, and
 // vrgather.vx and .vi, and the widening adds and subtracts (vwaddu, vwadd, vwsubu, vwsub, their .vv,
 // .vx, .wv and .wx forms). The permutations (vop_cls 7 and 8 but vcompress) are the F stage's too, a
-// uop a cycle; every other operation vop_cls names is smolrv64_vu's. A gather by a scalar index is two
+// uop a cycle, and so are the mask-logical operations, vcpop and vfirst; every other operation vop_cls names is smolrv64_vu's. A gather by a scalar index is two
 // passes of LMUL uops (vop_at): the element into VH2, then VH2's into each register. A widening uop's
 // place carries the destination's SEW (2 SEW, is_vqw).
 function automatic is_vqw(input [31:0] i);

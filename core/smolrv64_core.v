@@ -3354,7 +3354,7 @@ module smolrv64_core
    // past vstart and below evl, else the old destination's byte (tail and prestart undisturbed).
    // vmv<nr>r.v writes every element past vstart, vmv.s.x element 0 when vl is not 0, vmv.v.* those
    // below vl; vmv.x.s returns element 0 sign-extended into an x register. The quick operations, the
-   // permutations and an element-wise access's uops (below) are this stage's too; every other operation is smolrv64_vu's (fv_op),
+   // permutations, the mask operations and an element-wise access's uops (below) are this stage's too; every other operation is smolrv64_vu's (fv_op),
    // its uop's sources v0 (f_vm) besides these. A whole-register load's pack merges VH0 into chunk h of its register by element of the encoding's
    // EEW (prestart bytes keep the old), a store's extract returns chunk h into VH0: their place is
    // {vz, h, 0, r}.
@@ -3478,6 +3478,36 @@ module smolrv64_core
    wire [127:0] vq_gs   = f_vb >> {vq_gb, 3'd0};
    wire [63:0]  vq_ge   = vq_past ? 64'd0 : vq_gs[63:0];
    wire [63:0]  vq_g1   = vq_gw ? vq_ge : f_rs3_val;                 // ...into VH2
+   // THE MASK OPERATIONS, in one cycle as the quick operations: the mask-logical ones (vmandn ..
+   // vmxnor) write vd's body bits (at or past vstart, below vl) from vs2's and vs1's and keep the
+   // rest; vcpop.m and vfirst.m return the count and the index (-1: none) of the first of vs2's
+   // active set bits into an x register. vmsbf, vmsif and vmsof are smolrv64_vu's.
+   wire         fv_ml  = fv_v & (fv_f3 == 3'b010) & (fv_op6[5:3] == 3'b011);                          // mask logic
+   wire         fv_mx  = fv_v & (fv_f3 == 3'b010) & (fv_op6 == 6'b010000) & (f_insn[19:16] == 4'b1000);  // vcpop, vfirst
+   reg  [127:0] fv_bd, mk_l;
+   always @*
+      for (vqb = 0; vqb < 128; vqb = vqb + 1) begin
+         fv_bd[vqb] = (vqb[7:0] >= fv_vs) & (vqb[7:0] < f_vl);
+         case (fv_op6[2:0])
+           3'b000:  mk_l[vqb] = f_vb[vqb] & ~f_va[vqb];
+           3'b001:  mk_l[vqb] = f_vb[vqb] & f_va[vqb];
+           3'b010:  mk_l[vqb] = f_vb[vqb] | f_va[vqb];
+           3'b011:  mk_l[vqb] = f_vb[vqb] ^ f_va[vqb];
+           3'b100:  mk_l[vqb] = f_vb[vqb] | ~f_va[vqb];
+           3'b101:  mk_l[vqb] = ~(f_vb[vqb] & f_va[vqb]);
+           3'b110:  mk_l[vqb] = ~(f_vb[vqb] | f_va[vqb]);
+           default: mk_l[vqb] = ~(f_vb[vqb] ^ f_va[vqb]);
+         endcase
+      end
+   wire [127:0] mk_x   = f_vb & fv_bd & ({128{f_insn[25]}} | f_vm);   // vs2's active set bits
+   wire [127:0] mk_f   = mk_x & (~mk_x + 128'd1);                     // ...the first alone
+   reg  [6:0]   mk_fi;
+   always @* begin
+      mk_fi = 7'd0;
+      for (vqb = 0; vqb < 128; vqb = vqb + 1) if (mk_f[vqb]) mk_fi = mk_fi | vqb[6:0];
+   end
+   wire [7:0]   mk_n   = pop128(mk_x);
+   wire [63:0]  mk_xr  = ~f_insn[15] ? {56'd0, mk_n} : (mk_x != 128'd0) ? {57'd0, mk_fi} : ~64'd0;
    reg  [127:0] vq_new, vq_mres;
    reg  [7:0]   vq_k;
    always @* begin
@@ -3494,11 +3524,12 @@ module smolrv64_core
          endcase
       end
       // a compare's mask bits: the instruction's element k is register k >> log2 n's element k mod n,
-      // written when register pr is that register and k is in the body
+      // written when register pr is that register and k is in the body; a mask-logical op's, every
+      // body bit
       for (vqb = 0; vqb < 128; vqb = vqb + 1) begin
          vq_k = vqb[7:0];
-         vq_mres[vqb] = (((vq_k >> vq_nl) == {5'd0, f_vpos[2:0]}) & (vq_k >= fv_vs) & (vq_k < f_vl))
-                      ? vq_ce[((vq_k[3:0] << fv_sew) | vq_msk) & 4'd15] : f_vd[vqb];
+         vq_mres[vqb] = (fv_bd[vqb] & (fv_ml | ((vq_k >> vq_nl) == {5'd0, f_vpos[2:0]})))
+                      ? (fv_ml ? mk_l[vqb] : vq_ce[((vq_k[3:0] << fv_sew) | vq_msk) & 4'd15]) : f_vd[vqb];
       end
    end
    // THE PERMUTATIONS (vop_cls 7 and 8 but the quick gathers and vcompress, smolrv64_vu's: the slides,
@@ -3620,7 +3651,7 @@ module smolrv64_core
                        : {64'd0, fe_x};
    wire [127:0] fv_new = fv_q ? vq_new : fv_pk ? {2{f_rs1_val}} : (fv_f3 == 3'b000) ? f_va : fv_nr ? f_vb : fv_rep;
    // the vector unit's other operations
-   wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0) & ~fv_q & ~fv_p;
+   wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0) & ~fv_q & ~fv_p & ~fv_ml & ~fv_mx;
    assign       f_vu   = f_valid & fv_op & ~f_md & ~f_vf;
    reg          mc_run;
    initial      mc_run = 1'b0;
@@ -3694,7 +3725,7 @@ module smolrv64_core
          fv_res[fvb*8 +: 8] = ((fv_ei >= fv_vs) & ({1'b0, fv_ei} < fv_evl) & (~fv_pk | (fvb[3] == fv_h)))
                             ? fv_new[fvb*8 +: 8] : f_vd[fvb*8 +: 8];
    end
-   wire [127:0] fv_out = (fv_q & vq_cmp) ? vq_mres : fv_p ? vp_res : fv_res;   // a compare's mask bits, a permutation's whole register
+   wire [127:0] fv_out = ((fv_q & vq_cmp) | fv_ml) ? vq_mres : fv_p ? vp_res : fv_res;   // mask bits, a permutation's whole register
    wire [63:0]  fv_x = (fv_sew == 2'd0) ? {{56{f_vb[7]}}, f_vb[7:0]} : (fv_sew == 2'd1) ? {{48{f_vb[15]}}, f_vb[15:0]}
                      : (fv_sew == 2'd2) ? {{32{f_vb[31]}}, f_vb[31:0]} : f_vb[63:0];
    reg  [63:0] fi_res;
@@ -3731,7 +3762,7 @@ module smolrv64_core
       if (icr_land) icr_v <= 1'b0;
       if (dead(icr_tag[RN_PBITS +: ROB_IDXB])) icr_v <= 1'b0;   // the kill (before the take: a new one wins)
       if (icr_take) begin
-         icr_v <= 1'b1;  icr_data <= fi_res;
+         icr_v <= 1'b1;  icr_data <= fv_mx ? mk_xr : fi_res;   // vcpop's and vfirst's at the last select (a 128-bit reduction)
          icr_hi <= f_vf ? vfp_res[127:64] : fv_op ? vu_res[127:64] : fv_el ? fe_out[127:64] : fv_out[127:64];
          icr_tag <= {1'b0, f_rd_v, f_rd, f_rob, f_prd};   // the FPU's tag layout, never re-boxed
          icr_fflags <= {fv_op & ~f_vf & ~vop_f(f_insn) & vu_sat, f_vf ? vfp_fl : fi_fl};
