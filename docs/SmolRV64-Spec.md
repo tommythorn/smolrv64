@@ -1110,8 +1110,8 @@ only while its lane's landing buffer has room (`lb_fe_room`, §8): the FE stream
 the LD stream there. The FPU cannot hold a result, so the register is kept free for it: an
 FPU op with an integer destination starts only while no other is in flight, the register
 is empty and no vector multiply result waits, and neither an in-core op nor a vector multiply
-result takes the register while one is in flight. A vector multiply result goes ahead of an
-in-core op.
+result takes the register while one is in flight. An in-core op's result goes ahead of a vector
+multiply result, which takes the register in a cycle the stage has none.
 
 ---
 
@@ -1310,9 +1310,12 @@ divides an element at a time, a quotient bit a cycle. It holds four uops, each i
 the old destination that becomes its result, the addend, its elements' activity decided as it
 starts) from start to return; a uop starts behind others only at their SEW, so one may start
 every cycle and results come out in order, and a divide or a SEW-64 multiply runs alone. The
-oldest result returns through `icr` ahead of the F stage's own, held while an FPU op with an
+oldest result returns through `icr` in a cycle the F stage has no in-core result of its own (it
+runs out of them at the latest when its window waits on the unit), held while an FPU op with an
 integer destination is in flight; a dead uop's result is dropped there, and its ROB index holds
-the release meanwhile (the FPU's in-flight table). Out of
+the release meanwhile (the FPU's in-flight table). On the 2g board (`PHOTO=1` vbench) the GB6 Photo
+Library loop body (4 rows: a `vle8.v` m2, two `vwmul.vx` and two `vwadd.wv` each) takes 158.8
+cycles an iteration. Out of
 context at 6.0 ns: `smolrv64_vu` 7.6 K LUTs and no DSPs (+0.284 ns), `smolrv64_vmd` 7.2 K LUTs and 24
 DSPs (+0.837 ns). Narrowing is two uops a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating

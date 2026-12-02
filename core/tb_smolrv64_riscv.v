@@ -205,6 +205,22 @@ module tb;
       end
    end
 
+   // +ftrace=<n>: the F stage a cycle, for n cycles from +ffrom=<cycle>: its uop and what it did --
+   // D an FPU dispatch, T taken into icr, M taken by smolrv64_vmd, else held (r: smolrv64_vmd's
+   // result has icr, i: icr is not free, u: a multi-cycle unit runs, m: smolrv64_vmd is not ready,
+   // f: the FPU does not take it), "-" empty; L a landing (its shard)
+   integer ftrace = 0, ffrom = 0, fcyc = 0;
+   initial begin if ($value$plusargs("ftrace=%d", ftrace)) ;  if ($value$plusargs("ffrom=%d", ffrom)) ; end
+   always @(posedge clk) if (!reset) begin
+      fcyc = fcyc + 1;
+      if (ftrace > 0 && fcyc >= ffrom) begin
+         ftrace = ftrace - 1;
+         $display("[%0d] F %s %h %h %s%s", fcyc, !dut.f_valid ? "-" : dut.fp_disp ? "D" : dut.icr_take ? "T" : dut.md_go ? "M"
+                  : dut.f_md ? "m" : dut.vmd_rv ? "r" : !dut.icr_free ? "i" : (dut.f_mc && !dut.mc_done) ? "u" : "f",
+                  dut.f_insn, dut.f_vpos, dut.fp_land ? "L" : " ", dut.fp_land ? (dut.ft_sh == 3'd6 ? "v" : dut.ft_sh == 3'd7 ? "l" : dut.ft_sh[2] ? "f" : "x") : " ");
+      end
+   end
+
    // apply stores after the monitor has seen them
    always @(posedge clk) if (!reset && dmem_wen) begin
       for (b2=0;b2<8;b2=b2+1)

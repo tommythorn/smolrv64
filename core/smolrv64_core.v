@@ -3287,7 +3287,7 @@ module smolrv64_core
    wire        fp_go      = fp_res_fp;                       // the FPU lands an f-register itself (a flop)
    wire        icr_land   = icr_v & ~fp_go & icr_room;
    // A VECTOR MULTIPLY OR DIVIDE leaves F as smolrv64_vmd takes it (md_go), as an op leaves for the
-   // FPU; its result returns through icr (vr_go), the unit's oldest first.
+   // FPU; its result returns through icr (vr_go) in a cycle F does not take it, the unit's oldest first.
    // THE OTHER MULTI-CYCLE VECTOR UNITS hold the F stage until done: a floating-point uop
    // (smolrv64_vfp) or any other vector operation (smolrv64_vu).
    // One gate: started in the uop's first cycle in F (mc_run: started), dropped with the uop
@@ -3305,10 +3305,13 @@ module smolrv64_core
    wire        f_mc       = f_vf | f_vu;
    wire        vfp_done, vu_done;
    wire        mc_done    = f_vf ? vfp_done : vu_done;
-   // the register is free: smolrv64_vmd's result first, else the in-core op
+   // the register is free: the in-core op's result first, else smolrv64_vmd's, which returns in a cycle
+   // F has none (F sends the unit a uop, waits, or is empty). F runs out of in-core results at the
+   // latest when the window stops behind the unit's oldest uop, which the ROB head waits for.
    wire        icr_free   = ~fpu_int_inflight & (~icr_v | icr_land);
-   assign      vr_go      = vmd_rv & icr_free;
-   wire        icr_take   = f_ic & ~f_md & ~redirect & ~vmd_rv & icr_free & (~f_mc | mc_done);
+   wire        f_icr      = f_ic & ~f_md & (~f_mc | mc_done);    // F has an in-core result
+   assign      vr_go      = vmd_rv & icr_free & ~f_icr;
+   wire        icr_take   = f_icr & ~redirect & icr_free;
    assign      md_go      = f_md & vmd_ready;
    assign      f_advance  = ~f_valid | fp_disp | icr_take | md_go;
    wire [FTAGW-2:0] vmd_tag;
