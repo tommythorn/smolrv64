@@ -1300,7 +1300,7 @@ and active bits of the register's elements) as it starts, then walks the registe
 cycle through one 64-bit element datapath in three stages: the operand stage, the step, and the
 place stage that writes the step's element, bit or register into the destination. A uop of n
 elements holds F n + 4 cycles; a uop whose result is the register at once (the moves to and from
-element 0, an element-wise access's uops, the mask-logical operations, vcpop, vfirst and
+element 0, the mask-logical operations, vcpop, vfirst and
 vmsbf/vmsof/vmsif) 5. `smolrv64_vmd` multiplies a uop's whole register at once, through a bank of
 signed multipliers per SEW (16 of 9 x 9, 8 of 17 x 17, 4 of 33 x 33) registered as deep as the
 width needs (1, 1 and 3 times); SEW 64 takes the 33 x 33 bank twice, an element's four half-by-half
@@ -1313,7 +1313,7 @@ every cycle and results come out in order, and a divide or a SEW-64 multiply run
 oldest result returns through `icr` ahead of the F stage's own, held while an FPU op with an
 integer destination is in flight; a dead uop's result is dropped there, and its ROB index holds
 the release meanwhile (the FPU's in-flight table). Out of
-context at 6.0 ns: `smolrv64_vu` 8.6 K LUTs and 4 DSPs (+0.247 ns), `smolrv64_vmd` 7.2 K LUTs and 24
+context at 6.0 ns: `smolrv64_vu` 7.6 K LUTs and no DSPs (+0.284 ns), `smolrv64_vmd` 7.2 K LUTs and 24
 DSPs (+0.837 ns). Narrowing is two uops a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place
@@ -1339,6 +1339,9 @@ masked unit-stride loads and stores, fault-only-first or not. After the base's m
 stride into VH3), every element and field (the fields padded to a power of two) is four uops: ADDR
 (its address into XH1), CTRL ({element, active} into XH4), the scalar LSU's access of one element
 (an inactive one is null), and INSERT into vd or, for a store, EXTRACT into VH0 before the access.
+ADDR, CTRL and INSERT or EXTRACT are the F stage's in-core ops, one cycle each (a strided ADDR's
+stride times the element is a 64 x 7 multiply there): on the 2g board (`ELEM=1` vbench) `vlse64.v`
+m1 (2 elements) takes 8.2 cycles, `vlse32.v` m1 (4) 14.1, `vluxei64.v` m1 7.1 and `vsse64.v` m1 8.1.
 XH1–XH4 are SH_IE's registers 33–36. At most 514 uops (e8, LMUL 8). A fault-only-first load's fault
 past element 0 is a replay at the SYSQ that first writes the element into the committed version's vl;
 like every SYSQ kind but a system or CSR instruction, it leaves `csr_file` alone (`sy_sop`, asserted).

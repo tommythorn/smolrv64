@@ -476,6 +476,7 @@ module smolrv64_core
 `include "smolrv64_geom.vh"
 `include "smolrv64_shards.vh"
 `include "smolrv64_vdec.vh"
+`include "smolrv64_velem.vh"
    localparam integer NL = IW;                     // the lanes: slot k's ALU-class ops go to lane k
    function automatic [3:0] ones_nl(input [NL-1:0] v);   // how many of the lanes' bits are set
       integer i;
@@ -3288,7 +3289,7 @@ module smolrv64_core
    // A VECTOR MULTIPLY OR DIVIDE leaves F as smolrv64_vmd takes it (md_go), as an op leaves for the
    // FPU; its result returns through icr (vr_go), the unit's oldest first.
    // THE OTHER MULTI-CYCLE VECTOR UNITS hold the F stage until done: a floating-point uop
-   // (smolrv64_vfp), any other vector operation or an element-wise access's uop (smolrv64_vu).
+   // (smolrv64_vfp) or any other vector operation (smolrv64_vu).
    // One gate: started in the uop's first cycle in F (mc_run: started), dropped with the uop
    // (taken, killed, or a redirect). A unit's start is that first cycle alone, which loads its
    // operands whatever a kill says; the kill reaches only its control (clear).
@@ -3340,8 +3341,8 @@ module smolrv64_core
    // instruction's element r * (16 >> SEW) + (b >> SEW): the new value when that element is at or
    // past vstart and below evl, else the old destination's byte (tail and prestart undisturbed).
    // vmv<nr>r.v writes every element past vstart, vmv.s.x element 0 when vl is not 0, vmv.v.* those
-   // below vl; vmv.x.s returns element 0 sign-extended into an x register. The quick operations and
-   // the permutations (below) are this stage's too; every other operation is smolrv64_vu's (fv_op),
+   // below vl; vmv.x.s returns element 0 sign-extended into an x register. The quick operations, the
+   // permutations and an element-wise access's uops (below) are this stage's too; every other operation is smolrv64_vu's (fv_op),
    // its uop's sources v0 (f_vm) besides these. A whole-register load's pack merges VH0 into chunk h of its register by element of the encoding's
    // EEW (prestart bytes keep the old), a store's extract returns chunk h into VH0: their place is
    // {vz, h, 0, r}.
@@ -3580,10 +3581,35 @@ module smolrv64_core
                             : vp_z[vp_e] ? 8'd0 : f_vb[vp_sb*8 +: 8];
       end
    end
+   // AN ELEMENT-WISE ACCESS's uops (smolrv64_vdec.vh vel_*), in one cycle each, at the place {vz, SEW,
+   // the role, 0, the field f, the element e}. ADDR returns the element's address into XH1: the base
+   // (VH1, rs1) plus a unit-stride segment's (e * nf + f) << EEW, a strided one's e * the stride (VH3,
+   // rs2) + (f << EEW), an indexed one's index (vs2's element e at the encoding's EEW) + (f << SEW).
+   // CTRL returns {e, active} into XH4: at or past vstart, below vl, its v0 bit when masked, f below
+   // nf. A load's INSERT puts VH0 (rs1) into element e of vd when that is active; a store's EXTRACT
+   // returns element e of vs3's register (vb) into VH0.
+   wire [1:0]   fe_rl  = f_vpos[12:11];
+   wire [2:0]   fe_f   = f_vpos[9:7];
+   wire [6:0]   fe_e   = f_vpos[6:0];
+   wire [1:0]   fe_iw  = vus_eew(f_insn);                                 // the encoding's EEW
+   wire [1:0]   fe_w   = vel_ix(f_insn) ? fv_sew : fe_iw;                 // the data's
+   wire [3:0]   fe_nf  = {1'b0, f_insn[31:29]} + 4'd1;
+   wire [63:0]  fe_fo  = {61'd0, fe_f} << fe_w;
+   wire [63:0]  fe_ix  = eg(f_vb, fe_iw, fe_e[4:0]);
+   wire [10:0]  fe_us  = ({4'd0, fe_e} * {7'd0, fe_nf}) + {8'd0, fe_f};
+   (* use_dsp = "no" *) wire [63:0] fe_st = f_rs2_val * {57'd0, fe_e};
+   wire [63:0]  fe_z   = (f_insn[27:26] == 2'b00) ? ({53'd0, fe_us} << fe_w)
+                       : (f_insn[27:26] == 2'b10) ? fe_st + fe_fo : fe_ix + fe_fo;
+   wire         fe_act = ({1'b0, fe_e} >= fv_vs) & ({1'b0, fe_e} < f_vl) & (f_insn[25] | f_vm[fe_e])
+                       & ({1'b0, fe_f} < fe_nf);
+   wire [63:0]  fe_x   = (fe_rl == 2'd0) ? f_rs1_val + fe_z : (fe_rl == 2'd1) ? {56'd0, fe_e, fe_act}
+                       : eg(f_vb, fe_w, fe_e[4:0]);
+   wire [127:0] fe_out = ((fe_rl == 2'd3) & ~f_insn[5]) ? (fe_act ? ep(f_vd, fe_w, fe_e[4:0], f_rs1_val) : f_vd)
+                       : {64'd0, fe_x};
    wire [127:0] fv_new = fv_q ? vq_new : fv_pk ? {2{f_rs1_val}} : (fv_f3 == 3'b000) ? f_va : fv_nr ? f_vb : fv_rep;
    // the vector unit's other operations
    wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0) & ~fv_q & ~fv_p;
-   assign       f_vu   = f_valid & (fv_op | fv_el) & ~f_md & ~f_vf;
+   assign       f_vu   = f_valid & fv_op & ~f_md & ~f_vf;
    reg          mc_run;
    initial      mc_run = 1'b0;
    wire         mc_clear = icr_take | redirect | ~f_valid | dead(f_rob);
@@ -3594,7 +3620,7 @@ module smolrv64_core
    wire         vu_xsel, vu_sat;
    smolrv64_vu u_vu
      (.clk(clk), .start(f_vu & ~mc_run), .clear(mc_clear | reset), .insn_in(f_insn), .pos_in(f_vpos), .va(f_va), .vb(f_vb),
-      .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .s2(f_rs2_val), .vl(f_vl), .vstart_csr(csr_vstart), .vxrm(csr_vxrm),
+      .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .vl(f_vl), .vstart_csr(csr_vstart), .vxrm(csr_vxrm),
       .done(vu_done), .res(vu_res), .xr(vu_xr), .xsel(vu_xsel), .sat(vu_sat));
    wire [127:0] vmd_res;
    wire         vmd_sat;
@@ -3680,7 +3706,8 @@ module smolrv64_core
         4'd8: fi_res = fi_rn[63:0];                                                   // FROUND(NX) -> fp
         4'd9: fi_res = {56'd0, vl_of(f_insn, f_rs1_val)};                             // a VL uop -> the VL file
         4'd10: fi_res = f_vf ? (vfp_xsel ? vfp_xr : vfp_res[63:0])
-                      : (fv_op | fv_el) ? (vu_xsel ? vu_xr : vu_res[63:0])   // a vector uop (its high half: icr_hi)
+                      : fv_op ? (vu_xsel ? vu_xr : vu_res[63:0])   // a vector uop (its high half: icr_hi)
+                      : fv_el ? fe_out[63:0]
                       : fv_xs ? fv_x : fv_rv ? {56'd0, f_vl} : fv_ex ? (fv_h ? f_vb[127:64] : f_vb[63:0])
                       : fv_ux ? fv_win[63:0]
                       : fv_en ? {21'd0, fv_s + {8'd0, fv_o}, 21'd0, fv_b + {8'd0, fv_o}}
@@ -3693,7 +3720,7 @@ module smolrv64_core
       if (dead(icr_tag[RN_PBITS +: ROB_IDXB])) icr_v <= 1'b0;   // the kill (before the take: a new one wins)
       if (icr_take) begin
          icr_v <= 1'b1;  icr_data <= fi_res;
-         icr_hi <= f_vf ? vfp_res[127:64] : (fv_op | fv_el) ? vu_res[127:64] : fv_out[127:64];
+         icr_hi <= f_vf ? vfp_res[127:64] : fv_op ? vu_res[127:64] : fv_el ? fe_out[127:64] : fv_out[127:64];
          icr_tag <= {1'b0, f_rd_v, f_rd, f_rob, f_prd};   // the FPU's tag layout, never re-boxed
          icr_fflags <= {fv_op & ~f_vf & ~vop_f(f_insn) & vu_sat, f_vf ? vfp_fl : fi_fl};
       end

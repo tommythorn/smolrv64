@@ -1,7 +1,7 @@
-// smolrv64_velem.vh -- a vector register's elements, included inside smolrv64_vu, smolrv64_vmd and
-// smolrv64_vfp. Element i at width w (1 << w bytes) of a 128-bit register is bits [i << (3 + w)
-// +: 8 << w]; i is taken modulo the register's 16 >> w elements. Getting one is a select among the
-// register's elements of that width, and putting one replaces the bytes whose element is i.
+// smolrv64_velem.vh -- a vector register's elements, included inside smolrv64_core, smolrv64_vu,
+// smolrv64_vmd and smolrv64_vfp. Element i at width w (1 << w bytes) of a 128-bit register is bits
+// [i << (3 + w) +: 8 << w]; i is taken modulo the register's 16 >> w elements. Getting one is a select
+// among the register's elements of that width, and putting one replaces the bytes whose element is i.
 
 // v's low 1 << w bytes, sign- or zero-extended
 function automatic [63:0] sx(input [63:0] v, input [1:0] w);

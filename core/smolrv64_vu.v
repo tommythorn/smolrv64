@@ -8,8 +8,8 @@
 // or VH2, a reduction's running value), vl and vstart (0 at vz). It returns the new destination (res:
 // every byte it does not write keeps vd's: the agnostic policies are undisturbed), or a scalar (xr when
 // xsel: an x-register's or VH2's), and whether a fixed-point element saturated (sat: vxsat's sticky
-// bit). The moves, the packs and extracts of the memory accesses and the unit-stride end stay
-// smolrv64_core's.
+// bit). The moves, the packs and extracts of the memory accesses, the unit-stride end and an
+// element-wise access's uops stay smolrv64_core's.
 //
 // Element e of a group of SEW (1 << sew bytes) is element e mod n of register e / n, n = 16 >> sew;
 // uop r writes register r. An element is ACTIVE when it is at or past vstart, below vl and, for a
@@ -22,9 +22,9 @@
 // computes and places element jq a cycle behind. The destination so far, the running value (a
 // reduction's, viota's or vcompress's count) and the saturation are registers between steps, their
 // initial values the first step's. A class whose result is the register at once (the moves to and
-// from element 0, an element-wise access's uop, the mask-logical operations, vcpop, vfirst,
-// vmsbf/vmsof/vmsif, a reduction's last pass) is one step. start is the uop's first cycle in F (its
-// operand stage's first); done holds the result until clear.
+// from element 0, the mask-logical operations, vcpop, vfirst, vmsbf/vmsof/vmsif, a reduction's last
+// pass) is one step. start is the uop's first cycle in F (its operand stage's first); done holds the
+// result until clear.
 module smolrv64_vu
   (input  wire         clk,
    input  wire         start,
@@ -32,7 +32,7 @@ module smolrv64_vu
    input  wire [31:0]  insn_in,
    input  wire [15:0]  pos_in,
    input  wire [127:0] va, vb, vm, vd,
-   input  wire [63:0]  s1, s2,
+   input  wire [63:0]  s1,
    input  wire [7:0]   vl,
    input  wire [6:0]   vstart_csr,
    input  wire [1:0]   vxrm,
@@ -67,14 +67,6 @@ module smolrv64_vu
    wire [7:0] vst = vz ? 8'd0 : {1'b0, vstart_csr};
 
    wire c_mask = opi & ((f6[5:3] == 3'b011) | (f6 == 6'b010001) | (f6 == 6'b010011));  // compares, vmadc, vmsbc
-   // an element-wise access's uops (smolrv64_vdec.vh vel_*): role pos[12:11] (ADDR, CTRL, -, INSERT or
-   // EXTRACT), field pos[9:7], element pos[6:0]
-   wire c_vel  = is_vel(insn, 1'b0) | is_vel(insn, 1'b1);
-   wire [1:0] e_rl = pos[12:11];
-   wire [2:0] e_f  = pos[9:7];
-   wire [6:0] e_e  = pos[6:0];
-   wire [1:0] e_w  = vel_ix(insn) ? sew : vus_eew(insn);              // the data's log2 bytes
-   wire [3:0] e_nf = {1'b0, insn[31:29]} + 4'd1;
    wire c_madc = opi & ((f6 == 6'b010001) | (f6 == 6'b010011));
    wire c_mm   = opm & (f3 == 3'b010) & (f6[5:3] == 3'b011);
    wire c_wx   = opm & (f3 == 3'b010) & (f6 == 6'b010000);
@@ -232,7 +224,7 @@ module smolrv64_vu
          bd[e] <= (e >= (pos_in[15] ? 8'd0 : {1'b0, vstart_csr})) & (e < vl);
          am[e] <= (e >= (pos_in[15] ? 8'd0 : {1'b0, vstart_csr})) & (e < vl) & (insn_in[25] | vm[e]);
       end
-   wire         c_one = c_vel | c_fmv | c_mm | c_wx | (c_mun & ~f1[4]) | ((c_red | c_wred) & px);
+   wire         c_one = c_fmv | c_mm | c_wx | (c_mun & ~f1[4]) | ((c_red | c_wred) & px);
    wire [4:0]   nst   = c_one ? 5'd1 : (c_wide | c_nar) ? ne >> 1 : ne;   // the steps
 
    // ---- the walk: the operand stage takes element j, the step element jq a cycle behind ----
@@ -294,12 +286,10 @@ module smolrv64_vu
       // vzext/vsext.vf8 (vs1 0001x), vf4 (0010x), vf2 (0011x): the narrow width
       nw = sew - ((f1[2:1] == 2'b01) ? 2'd3 : (f1[2:1] == 2'b10) ? 2'd2 : 2'd1);
       // THE ONE ELEMENT OF vb the uop reads, at its class's width and index: vs2's element j (a
-      // widening's oix of SEW, a narrowing's j of 2 * SEW), vzext/vsext's oei at the narrow width, an
-      // element-wise access's indexed offset or extracted element
+      // widening's oix of SEW, a narrowing's j of 2 * SEW), vzext/vsext's oei at the narrow width
       gw  = (c_wide & ~c_wv) ? sew : (c_wide | c_nar) ? sew + 2'd1 : sew;
       gix = (c_wide & ~c_wv) ? oix : j;
       if (c_ext) begin gw = nw;  gix = oei[4:0] & ((5'd16 >> nw) - 5'd1); end
-      else if (c_vel) begin gw = (e_rl == 2'd0) ? vus_eew(insn) : e_w;  gix = e_e[4:0] & ((5'd16 >> gw) - 5'd1); end
       gx  = eg(vb, gw, gix);
       ox  = gx;
       oy  = fvv ? eg(va, sew, oix) : zx(scal, sew);
@@ -319,7 +309,7 @@ module smolrv64_vu
          ob = um | vm[oei[6:0]];                                                  // vmerge's select, vadc's carry
       end
    end
-   reg [63:0]  x_q, y_q, sp_q;                                    // sp_q: a strided access's stride * element
+   reg [63:0]  x_q, y_q;
    reg [7:0]   ei_q;
    reg [4:0]   ix_q;
    reg         act_q, body_q, b_q;
@@ -370,30 +360,7 @@ module smolrv64_vu
       else if ((f6 == 6'b101001) | (f6 == 6'b101011)) begin shl = sx(x, sew);  shh = {64{shl[63]}}; end
       fsw = {shh, shl} >> ssa;  fsh = fsw[63:0];
       ri  = rinc(x, ssa[5:0], vxrm);
-      if (c_vel) begin
-         // ADDR: the base (VH1) + the element's offset; CTRL: {element, active}; INSERT: VH0 into the
-         // element of vd; EXTRACT: the element of vs3 into VH0
-         case (e_rl)
-           2'd0: begin
-              case (insn[27:26])
-                2'b00:   z = (({57'd0, e_e} * {60'd0, e_nf}) + {61'd0, e_f}) << e_w;        // unit-stride segments
-                2'b10:   z = sp_q + ({61'd0, e_f} << e_w);                                   // strided
-                default: z = x + ({61'd0, e_f} << e_w);                                     // indexed
-              endcase
-              xr_n = s1 + z;  xs_n = 1'b1;
-           end
-           2'd1: begin
-              act = ({1'b0, e_e} >= vst) & ({1'b0, e_e} < vl) & (um | vm[e_e]) & ({1'b0, e_f} < e_nf);
-              xr_n = {56'd0, e_e, act};  xs_n = 1'b1;
-           end
-           default: begin
-              ix = e_e[4:0] & ((5'd16 >> e_w) - 5'd1);
-              if (insn[5]) begin xr_n = x;  xs_n = 1'b1; end
-              else if (({1'b0, e_e} >= vst) & ({1'b0, e_e} < vl) & (um | vm[e_e]) & ({1'b0, e_f} < e_nf))
-                 wput(e_w, ix, s1);
-           end
-         endcase
-      end else if (c_fmv) begin
+      if (c_fmv) begin
          // vfmv.f.s: element 0, NaN-boxed into the f-register; vfmv.s.f: the scalar into element 0
          if (ffv) begin if ((vl != 8'd0) & (vst < vl)) wput(sew, 5'd0, fs1); end
          else begin
@@ -518,7 +485,7 @@ module smolrv64_vu
       if (j < nst) begin
          jq <= j;
          x_q <= ox;  y_q <= oy;  ei_q <= oei;  ix_q <= oix;  act_q <= oact;  body_q <= obody;  b_q <= ob;
-         mb <= vb & am;  n0_q <= n_0;  sp_q <= s2 * {57'd0, e_e};
+         mb <= vb & am;  n0_q <= n_0;
       end
       if (ev) begin
          a_q <= a_n;  n_q <= n_n;  s_q <= s_n;
