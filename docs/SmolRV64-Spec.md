@@ -750,10 +750,11 @@ without waiting for the branch to reach the head:
   tested by the op it takes, not the one it held (the FP queue fills from the F stage then, rule
   D19). The load and store queues drop their dead
   entries, their youngest, and step their tails back; the LSU drops a dead load's response by
-  tag. The FPU has no per-op kill: a table of its ops in flight (by ROB index) holds the release
-  until no dead one is left.
+  tag. The FPU and the vector multiply unit have no per-op kill: a table of their ops in flight
+  (by ROB index) holds the release until no dead one is left.
 - **The release** (`fr_rel`): once the walk has reached the branch, the kill has held for
-  `KREL` = 6 cycles (an op in transit dies at its next register) and the FPU holds no dead op,
+  `KREL` = 6 cycles (an op in transit dies at its next register) and neither the FPU nor the
+  vector multiply unit holds a dead op,
   the dead entries leave the ROB, the tail returns to the row after the branch's, the branch
   completes (before it, it is not done, so `irr` cannot reach a dead store) and dispatch
   resumes, with the right path already in the decoupling queue. A branch that reaches the ROB
@@ -1107,8 +1108,10 @@ FCVT to an integer register -- leaves through that one result register (`icr`; a
 128-bit result too, its high half beside it in `icr_hi`), and it lands
 only while its lane's landing buffer has room (`lb_fe_room`, §8): the FE stream yields to
 the LD stream there. The FPU cannot hold a result, so the register is kept free for it: an
-FPU op with an integer destination starts only while no other is in flight and the register
-is empty, and no in-core op takes the register while one is in flight.
+FPU op with an integer destination starts only while no other is in flight, the register
+is empty and no vector multiply result waits, and neither an in-core op nor a vector multiply
+result takes the register while one is in flight. A vector multiply result goes ahead of an
+in-core op.
 
 ---
 
@@ -1291,8 +1294,8 @@ stores byte by byte); `+st_corrupt=<n>` covers the chunks too. Directed test:
 **The vector unit's operations** (`docs/PLAN-2026-11-25-vector.md` §9): every OP-V integer
 instruction and Zvbb, masked or not, but the quick operations and the permutations but `vcompress`, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
 at most five sources each, executed by `smolrv64_vu` or, for a multiply or divide, `smolrv64_vmd`.
-Both hold the F stage, through the one gate
-`smolrv64_vfp` shares (`f_mc`, `mc_run`). `smolrv64_vu` registers the uop (its decode, and the body
+`smolrv64_vu` holds the F stage, through the one gate `smolrv64_vfp` shares (`f_mc`, `mc_run`);
+`smolrv64_vmd` takes a uop and F moves on, as for the FPU. `smolrv64_vu` registers the uop (its decode, and the body
 and active bits of the register's elements) as it starts, then walks the register an element a
 cycle through one 64-bit element datapath in three stages: the operand stage, the step, and the
 place stage that writes the step's element, bit or register into the destination. A uop of n
@@ -1302,10 +1305,16 @@ vmsbf/vmsof/vmsif) 5. `smolrv64_vmd` multiplies a uop's whole register at once, 
 signed multipliers per SEW (16 of 9 x 9, 8 of 17 x 17, 4 of 33 x 33) registered as deep as the
 width needs (1, 1 and 3 times); SEW 64 takes the 33 x 33 bank twice, an element's four half-by-half
 products a pass, summed a cycle later. It places every element into the result in one cycle:
-a multiply uop holds F 3 cycles at SEW 8 and 16, 5 at 32 and 7 at 64. It divides an element
-at a time, a quotient bit a cycle. Out of
-context at 6.0 ns: `smolrv64_vu` 8.6 K LUTs and 4 DSPs (+0.247 ns), `smolrv64_vmd` 6.7 K LUTs and 24
-DSPs (+0.971 ns). Narrowing is two uops a destination register; a reduction runs through
+a multiply's result is ready 3 cycles after it starts at SEW 8 and 16, 5 at 32 and 7 at 64. It
+divides an element at a time, a quotient bit a cycle. It holds four uops, each in a slot (its tag,
+the old destination that becomes its result, the addend, its elements' activity decided as it
+starts) from start to return; a uop starts behind others only at their SEW, so one may start
+every cycle and results come out in order, and a divide or a SEW-64 multiply runs alone. The
+oldest result returns through `icr` ahead of the F stage's own, held while an FPU op with an
+integer destination is in flight; a dead uop's result is dropped there, and its ROB index holds
+the release meanwhile (the FPU's in-flight table). Out of
+context at 6.0 ns: `smolrv64_vu` 8.6 K LUTs and 4 DSPs (+0.247 ns), `smolrv64_vmd` 7.2 K LUTs and 24
+DSPs (+0.837 ns). Narrowing is two uops a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place
 16. Conformance: Simmerv's vector differential tests under the lockstep (`tools/vtest.sh`).

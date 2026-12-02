@@ -1,38 +1,49 @@
 `default_nettype none
 
 // smolrv64_vmd -- the vector unit's multiplies and divides (docs/PLAN-2026-11-25-vector.md §9): a
-// uop the F stage holds until it is done. vmul, vmulh, vmulhu, vmulhsu, vmacc, vnmsac, vmadd, vnmsub,
-// vsmul, the widening vwmul(u/su) and vwmacc(u/su/us), and vdiv(u), vrem(u).
+// unit the F stage hands a uop and moves on. vmul, vmulh, vmulhu, vmulhsu, vmacc, vnmsac, vmadd,
+// vnmsub, vsmul, the widening vwmul(u/su) and vwmacc(u/su/us), and vdiv(u), vrem(u).
+//
+// It holds up to NQ uops, from start to return, each in a slot: its tag, the register its result
+// starts from (vd, which becomes the result), the accumulation's addend, its elements' activity
+// (masked, prestart and tail, decided as it starts) and its decode. Results return in the order the
+// uops started (rv, res, rtag; ret takes the oldest): a uop starts behind others only at their SEW,
+// through the same depth, and a divide or a SEW-64 multiply runs alone.
 //
 // A multiply takes its whole register at once: a bank of multipliers per SEW at its own widths (16
 // of 9 x 9, 8 of 17 x 17, 4 of 33 x 33; the operands sign- or zero-extended as the instruction asks;
 // SEW 64's two elements a pass each through the 33 x 33 bank, a half by a half, summed a cycle later)
 // forms every element's product, registered as deep as its bank's width needs (bdep: the DSP
-// cascades' registers, 1 at SEW 8 and 16, 3 at 32; PIPE at 64, its two passes and the sum), then each element's
-// result (the low half, the high half, the accumulation, vsmul's rounding and saturation, a widening
-// product) is placed into vd as the result, in one cycle (inactive, tail and prestart elements keep
-// vd's): done is up bdep + 2 cycles after start. A divide is one
-// restoring division of the magnitudes at SEW, an element
-// at a time: a cycle to load it, a quotient bit a cycle, a cycle to place its result. start loads a
-// uop (its first cycle in F); done holds its result until clear (the F stage takes it, or drops it:
-// a kill or a redirect).
+// cascades' registers, 1 at SEW 8 and 16, 3 at 32; PIPE at 64, its two passes and the sum), then each
+// element's result (the low half, the high half, the accumulation, vsmul's rounding and saturation, a
+// widening product) is placed into its slot's register in one cycle: a uop's result is ready bdep + 2
+// cycles after it starts, and a uop at the same SEW may start every cycle (SEW 64 every PIPE + 2). A
+// divide is one restoring division of the magnitudes at SEW, an element at a time: a cycle to load
+// it, a quotient bit a cycle, a cycle to place its result. flush (a redirect) drops every uop.
 module smolrv64_vmd
-  (input  wire         clk,
-   input  wire         start,
-   input  wire         clear,
-   input  wire [31:0]  insn,
-   input  wire [15:0]  pos,
-   input  wire [127:0] va, vb, vm, vd,
-   input  wire [63:0]  s1,
-   input  wire [7:0]   vl,
-   input  wire [6:0]   vstart_csr,
-   input  wire [1:0]   vxrm,
-   output reg          done,
-   output reg  [127:0] res,
-   output reg          sat);
+  #(parameter integer TW = 8)
+  (input  wire          clk,
+   input  wire          flush,
+   input  wire          start,
+   input  wire [31:0]   insn,
+   input  wire [15:0]   pos,
+   input  wire [127:0]  va, vb, vm, vd,
+   input  wire [63:0]   s1,
+   input  wire [7:0]    vl,
+   input  wire [6:0]    vstart_csr,
+   input  wire [1:0]    vxrm,
+   input  wire [TW-1:0] tag,
+   output wire          ready,     // the unit takes the uop offered (insn, pos) this cycle
+   output wire          busy,      // a uop is in the unit
+   output wire          rv,        // the oldest uop's result is ready ...
+   input  wire          ret,       // ... and taken
+   output wire [TW-1:0] rtag,
+   output wire [127:0]  res,
+   output wire          sat);
 `include "smolrv64_vdec.vh"
 `include "smolrv64_velem.vh"
    localparam integer PIPE = 5;
+   localparam integer NQ   = 4;
    // bank b's depth: its products registered bdep(b) times
    function automatic integer bdep(input integer b);
       bdep = (b < 2) ? 1 : (b == 2) ? 3 : PIPE;
@@ -61,68 +72,95 @@ module smolrv64_vmd
       endcase
    endfunction
 
-   // ---- the uop as it starts: its operands ----
+   // ---- the uop offered: its operands, decode and elements' activity ----
    wire [2:0]  f3i = insn[14:12];
    wire        oii = (f3i == 3'b000) | (f3i == 3'b100);      // OPIVV / OPIVX: vsmul
    wire        sxi = (f3i == 3'b100) | (f3i == 3'b110);      // .vx
    wire [5:0]  sgi = sgn(insn[31:26], oii);
    wire        wdi = ~oii & (insn[31:29] == 3'b111);         // widening
+   wire        dvi = ~oii & (insn[31:28] == 4'b1000);        // a divide
    wire [1:0]  swi = pos[14:13];
+   wire        xi  = dvi | (swi == 2'd3);                    // it runs alone
    // the scalar in every lane
    wire [127:0] srep = (swi == 2'd0) ? {16{s1[7:0]}} : (swi == 2'd1) ? {8{s1[15:0]}} : (swi == 2'd2) ? {4{s1[31:0]}} : {2{s1}};
    wire [127:0] xs = wdi ? (vb >> {pos[0], 6'd0}) : vb;     // a widening uop's half: narrow lanes 0 ..
    wire [127:0] ys = sxi ? srep : wdi ? (va >> {pos[0], 6'd0}) : va;
-   integer     j;
+   // element e of the uop (at its SEW; a widening uop's e < 8 >> SEW) is element ix0 + e of the
+   // instruction: active at or past vstart, below vl and where the mask (or no mask) says
+   wire [7:0]   ix0 = {5'd0, pos[2:0]} << ((wdi ? 3'd3 : 3'd4) - {1'b0, swi});
+   wire [7:0]   vsi = pos[15] ? 8'd0 : {1'b0, vstart_csr};
+   wire [127:0] vmx = vm >> ix0;
+   reg  [15:0]  acti;
+   integer      j;
+   always @* for (j = 0; j < 16; j = j + 1)
+      acti[j] = (ix0 + j[7:0] >= vsi) & (ix0 + j[7:0] < vl) & (insn[25] | vmx[j]);
 
-   // ---- the held uop ----
-   reg [31:0]  i_q;
-   reg [15:0]  p_q;
-   reg [127:0] vd_q, vm_q, m1, m2, a1;
-   reg [7:0]   vl_q, vs_q;
-   reg [1:0]   rm_q;
-   reg         busy;
-   initial begin busy = 1'b0;  done = 1'b0; end
-   wire [5:0]  f6  = i_q[31:26];
-   wire [2:0]  f3  = i_q[14:12];
-   wire        um  = i_q[25];
-   wire        opi = (f3 == 3'b000) | (f3 == 3'b100);
-   wire        dv  = ~opi & (f6[5:2] == 4'b1000);
-   wire        wd  = ~opi & (f6[5:3] == 3'b111);
-   reg  [5:0]  sg;                                           // sgn's pairing, registered at start
-   wire [1:0]  sew = p_q[14:13];
-   wire [2:0]  pr  = p_q[2:0];
-   wire [7:0]  nel = 8'd16 >> sew;
-   reg  [4:0]  de;                                           // a divide's element
-   reg  [6:0]  dc;                                           // ...and its cycle: 0 load, 1 .. SEW bits, then place
-   wire [6:0]  dw  = 7'd8 << sew;
-   reg  [PIPE-1:0] pv;                                       // a multiply's products, a bit a stage
-   wire        mlast = pv[bdep(sew) - 1];                    // ...at its bank's last
-   wire        fin = dv ? ({3'd0, de} == nel) : mlast;       // a divide's last element placed
-   // the control: clear first (a kill or a redirect drops the uop) ...
-   always @(posedge clk) begin
-      if (clear) begin busy <= 1'b0;  done <= 1'b0; end
-      else if (start) begin busy <= 1'b1;  done <= 1'b0; end
-      else if (busy & fin) begin busy <= 1'b0;  done <= 1'b1; end
+   // ---- the slots: allocated at start (wp), placed (pp), returned (rp) in that order ----
+   reg  [2:0]   wp, pp, rp;
+   reg  [TW-1:0] s_tag [0:NQ-1];
+   reg  [127:0] s_v [0:NQ-1];                                // vd: the elements the uop leaves keep it
+   reg  [127:0] s_r [0:NQ-1];                                // the result
+   reg  [127:0] s_a [0:NQ-1];                                // the accumulation's addend
+   reg  [15:0]  s_act [0:NQ-1];
+   reg  [6:0]   s_dec [0:NQ-1];                              // {widening, vsmul, sgn[3:1], vxrm}
+   reg  [NQ-1:0] s_dn, s_sat;                                // placed, and its saturation
+   initial begin wp = 3'd0;  pp = 3'd0;  rp = 3'd0;  s_dn = {NQ{1'b0}}; end
+   wire [1:0]   wi = wp[1:0], pi = pp[1:0], ri = rp[1:0];
+   assign busy = (wp != rp);
+   assign rv   = s_dn[ri];
+   assign rtag = s_tag[ri];
+   assign res  = s_r[ri];
+   assign sat  = s_sat[ri];
+
+   // ---- the latest uop started (S0): its operands, held while it multiplies or divides ----
+   reg  [127:0] m1, m2;
+   reg  [5:0]   sg;                                          // sgn's pairing
+   reg  [1:0]   sew;                                         // the SEW of every uop in the banks
+   reg          x0;                                          // it runs alone
+   reg  [1:0]   df;                                          // a divide's {remainder, signed}
+   reg  [15:0]  act;
+   always @(posedge clk) if (start) begin
+      m1 <= sgi[0] ? vd : xs;  m2 <= ys;  sg <= sgi;  sew <= swi;  x0 <= xi;  df <= insn[27:26];  act <= acti;
    end
-   // ... and the data, whatever the control does (a kill gates no enable here)
+   // the unit takes a uop while a slot is free: alone when it runs alone, else behind uops at its SEW
+   assign ready = ((wp - rp) != NQ[2:0]) & ((wp == pp) | (~x0 & ~xi & (swi == sew)));
+   wire [7:0]   nel = 8'd16 >> sew;
+   reg  [4:0]   de;                                          // a divide's element
+   reg  [6:0]   dc;                                          // ...and its cycle: 0 load, 1 .. SEW bits, then place
+   wire [6:0]   dw  = 7'd8 << sew;
+   reg          dvr;                                         // a divide runs
+   reg          s0v, ps;                                     // S0's products issue (SEW 64: two passes, ps the second)
+   reg  [PIPE-1:0] pv;                                       // a uop's products, a bit a stage up to its bank's depth
+   initial begin dvr = 1'b0;  s0v = 1'b0;  pv = {PIPE{1'b0}}; end
+   wire [PIPE-1:0] pmask = {PIPE{1'b1}} >> (PIPE - bdep(sew));
+   wire         mlast = pv[bdep(sew) - 1];                   // a multiply's products at its bank's last
+   wire         place = mlast | (dvr & ({3'd0, de} == nel)); // ...or a divide's last element placed
    always @(posedge clk) begin
-      if (start) begin
-         i_q <= insn;  p_q <= pos;  sg <= sgi;  vd_q <= vd;  vm_q <= vm;  vl_q <= vl;
-         vs_q <= pos[15] ? 8'd0 : {1'b0, vstart_csr};  rm_q <= vxrm;
-         m1 <= sgi[0] ? vd : xs;  m2 <= ys;  a1 <= sgi[0] ? vb : vd;     // a divide's: vs2, vs1 (or the scalar)
+      if (start) ps <= 1'b0;
+      else if (s0v) ps <= 1'b1;
+      if (flush) begin
+         wp <= 3'd0;  pp <= 3'd0;  rp <= 3'd0;  s_dn <= {NQ{1'b0}};  dvr <= 1'b0;  s0v <= 1'b0;  pv <= {PIPE{1'b0}};
+      end else begin
+         if (start) begin wp <= wp + 3'd1;  s_dn[wi] <= 1'b0; end
+         if (place) begin pp <= pp + 3'd1;  s_dn[pi] <= 1'b1; end
+         if (ret) begin rp <= rp + 3'd1;  s_dn[ri] <= 1'b0; end
+         dvr <= start ? dvi : dvr & ~place;
+         s0v <= start ? ~dvi : s0v & (sew == 2'd3) & ~ps;
+         pv  <= {pv[PIPE-2:0], s0v & ~ps} & pmask;
       end
    end
-
-   // ---- the products: every element at once, a bank per SEW, registered bdep times ----
-   reg         iss;                                          // the uop's products issued
-   reg         ps;                                           // ...its pass: SEW 64 takes two
-   always @(posedge clk) begin
-      if (start) begin iss <= 1'b0;  ps <= 1'b0;  pv <= {PIPE{1'b0}}; end
-      else begin
-         pv <= {pv[PIPE-2:0], busy & ~dv & ~iss};
-         if (busy & ~dv) begin ps <= 1'b1;  iss <= (sew != 2'd3) | ps; end
-      end
+   always @(posedge clk) if (!flush) begin
+      if (start & ~ready)
+         $fatal(1, "smolrv64_vmd: a uop starts that the unit cannot take (%0d of %0d slots, SEW %0d behind %0d)",
+                wp - rp, NQ, swi, sew);
+      if (ret & ~rv)
+         $fatal(1, "smolrv64_vmd: a return with no result ready");
+      if (place & (pp == wp))
+         $fatal(1, "smolrv64_vmd: a result placed with no uop started");
+      if (place & s_dn[pi])
+         $fatal(1, "smolrv64_vmd: a result placed into slot %0d, which holds one", pi);
    end
+
    // a divide's element de, extended
    reg  [63:0] mx, my;
    always @* begin
@@ -135,6 +173,13 @@ module smolrv64_vmd
    // products sum into the element's 128-bit product a cycle behind the bank (bank 3's c1, c0)
    wire [63:0]  ea = ps ? m1[127:64] : m1[63:0];
    wire [63:0]  eb = ps ? m2[127:64] : m2[63:0];
+   // the placing uop's slot
+   wire [127:0] pa  = s_a[pi], pd0 = s_v[pi];
+   wire [15:0]  pac = s_act[pi];
+   wire [6:0]   pdc = s_dec[pi];
+   wire         pwd = pdc[6], popi = pdc[5];
+   wire [2:0]   psg = pdc[4:2];                              // sgn's {high half, accumulation, subtracts}
+   wire [1:0]   prm = pdc[1:0];
    // bank b: n = 16 >> b elements of w = 8 << b bits; element e's 2w-bit product at bits e * 2w of
    // pd[b], and its result: element e at w (or, widening, element e < n / 2 at 2w, of the narrow
    // half the uop took), placed when active, with vsmul's saturation
@@ -175,42 +220,37 @@ module smolrv64_vmd
       end
       reg  [127:0] r;
       reg          s;
-      reg  [2*W-1:0] p, pa;
+      reg  [2*W-1:0] p, pp2;
       reg  [W-1:0] lo, hi, ac, z;
-      reg  [W:0]   ps;
-      reg  [7:0]   ix;
-      reg          act, rnd;
+      reg  [W:0]   pz;
+      reg          rnd;
       always @* begin
-         r = vd_q;  s = 1'b0;  p = {2*W{1'b0}};  pa = {2*W{1'b0}};  lo = {W{1'b0}};  hi = {W{1'b0}};
-         ac = {W{1'b0}};  z = {W{1'b0}};  ps = {(W+1){1'b0}};  ix = 8'd0;  act = 1'b0;  rnd = 1'b0;
-         if (wd) begin
+         r = pd0;  s = 1'b0;  p = {2*W{1'b0}};  pp2 = {2*W{1'b0}};  lo = {W{1'b0}};  hi = {W{1'b0}};
+         ac = {W{1'b0}};  z = {W{1'b0}};  pz = {(W+1){1'b0}};  rnd = 1'b0;
+         if (pwd) begin
             for (e = 0; e < N / 2; e = e + 1) begin
                p   = pd[gb][e*2*W +: 2*W];
-               pa  = a1[e*2*W +: 2*W];
-               ix  = ({5'd0, pr} << (3 - gb)) + e[7:0];
-               act = (ix >= vs_q) & (ix < vl_q) & (um | vm_q[ix[6:0]]);
-               if (act) r[e*2*W +: 2*W] = sg[2] ? p + pa : p;
+               pp2 = pa[e*2*W +: 2*W];
+               if (pac[e]) r[e*2*W +: 2*W] = psg[1] ? p + pp2 : p;
             end
          end else begin
             for (e = 0; e < N; e = e + 1) begin
                p   = pd[gb][e*2*W +: 2*W];
-               lo  = p[W-1:0];  hi = p[2*W-1:W];  ac = a1[e*W +: W];
-               ix  = ({5'd0, pr} << (4 - gb)) + e[7:0];
-               act = (ix >= vs_q) & (ix < vl_q) & (um | vm_q[ix[6:0]]);
-               if (opi) begin
+               lo  = p[W-1:0];  hi = p[2*W-1:W];  ac = pa[e*W +: W];
+               if (popi) begin
                   // vsmul: (x * y + round) >> (SEW - 1); only the most negative squared saturates
-                  ps  = p[2*W-1:W-1];
-                  case (rm_q)
+                  pz  = p[2*W-1:W-1];
+                  case (prm)
                     2'd0:    rnd = p[W-2];
                     2'd1:    rnd = p[W-2] & ((|p[W-3:0]) | p[W-1]);
                     2'd2:    rnd = 1'b0;
                     default: rnd = ~p[W-1] & (p[W-2] | (|p[W-3:0]));
                   endcase
-                  z = ps[W-1:0] + {{(W-1){1'b0}}, rnd};
-                  if (p[2*W-2] & ~p[2*W-1]) begin z = {1'b0, {(W-1){1'b1}}};  s = s | act; end
-               end else if (sg[2]) z = sg[1] ? ac - lo : ac + lo;
-               else z = sg[3] ? hi : lo;
-               if (act) r[e*W +: W] = z;
+                  z = pz[W-1:0] + {{(W-1){1'b0}}, rnd};
+                  if (p[2*W-2] & ~p[2*W-1]) begin z = {1'b0, {(W-1){1'b1}}};  s = s | pac[e]; end
+               end else if (psg[1]) z = psg[0] ? ac - lo : ac + lo;
+               else z = psg[2] ? hi : lo;
+               if (pac[e]) r[e*W +: W] = z;
             end
          end
       end
@@ -219,12 +259,11 @@ module smolrv64_vmd
    end endgenerate
    // a divide's destination, vd with the elements placed as they finish
    reg  [127:0] mr;
-   wire [7:0]   dei = ({5'd0, pr} << (3'd4 - {1'b0, sew})) + {3'd0, de};
-   wire         dpl = busy & dv & (dc > dw);                 // a divide's element is placed
+   wire         dpl = dvr & (dc > dw);                       // a divide's element is placed
    reg  [63:0]  qq, rr;
    always @(posedge clk) begin
       if (start) mr <= vd;
-      else if (dpl & (dei >= vs_q) & (dei < vl_q) & (um | vm_q[dei[6:0]])) mr <= ep(mr, sew, de, zx(f6[1] ? rr : qq, sew));
+      else if (dpl & act[de[3:0]]) mr <= ep(mr, sew, de, zx(df[1] ? rr : qq, sew));
    end
 
    // ---- the division: the magnitudes of element de, a quotient bit a cycle at SEW ----
@@ -239,13 +278,13 @@ module smolrv64_vmd
    end
    always @(posedge clk) begin
       if (start) begin de <= 5'd0;  dc <= 7'd0; end
-      else if (busy & dv) begin
+      else if (dvr) begin
          if (dc == 7'd0) begin
             x  = mx;  y = my;
             xa = sx(x, sew);  ya = sx(y, sew);
-            nq <= f6[0] & (xa[63] ^ ya[63]);  nr <= f6[0] & xa[63];          // vdiv, vrem: signed
-            if (f6[0] & xa[63]) x = zx(-x, sew);
-            if (f6[0] & ya[63]) y = zx(-y, sew);
+            nq <= df[0] & (xa[63] ^ ya[63]);  nr <= df[0] & xa[63];          // vdiv, vrem: signed
+            if (df[0] & xa[63]) x = zx(-x, sew);
+            if (df[0] & ya[63]) y = zx(-y, sew);
             dq <= x << (7'd64 - dw);                         // top-aligned: its bits shift out
             dd <= y;  dr <= 64'd0;  dc <= 7'd1;
          end else if (dc <= dw) begin
@@ -259,7 +298,12 @@ module smolrv64_vmd
       end
    end
 
-   always @(posedge clk) if (busy & fin) begin res <= dv ? mr : br[sew];  sat <= ~dv & bs[sew]; end
+   // a slot is written as its uop starts, and its result as it is placed
+   always @(posedge clk) if (start) begin
+      s_tag[wi] <= tag;  s_v[wi] <= vd;  s_a[wi] <= sgi[0] ? vb : vd;  s_act[wi] <= acti;
+      s_dec[wi] <= {wdi, oii, sgi[3:1], vxrm};
+   end
+   always @(posedge clk) if (place) begin s_r[pi] <= dvr ? mr : br[sew];  s_sat[pi] <= ~dvr & bs[sew]; end
 endmodule
 
 `default_nettype wire

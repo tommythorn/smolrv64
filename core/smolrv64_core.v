@@ -597,7 +597,8 @@ module smolrv64_core
    localparam integer KREL = 6;
    wire       fr_rel;
    reg  [2:0] kd_age;  initial kd_age = 3'd0;
-   wire       fpu_dead;                 // a dead op is in the FPU (its in-flight table below)
+   wire       fpu_dead;                 // a dead op is in the FPU or smolrv64_vmd (their in-flight table below)
+   wire       vmd_busy;                 // a uop is in smolrv64_vmd
    wire       kchk;
    wire [IW*ROB_IDXB-1:0] rob_d_idxv;           // the entry each slot takes
    wire [IW-1:0]          rob_readyv;           // a row is free
@@ -3074,7 +3075,7 @@ module smolrv64_core
       // (a queue entry's trap is a load's or store's: younger work may be in flight, and dies)
       // (a CSR op does not drain: younger work may be in flight; M yields to it, see m_done)
       if (sy_fire & ~sy_qf & ~sy_is_csr & m_valid) $fatal(1, "smolrv64_core: a system op fires with M busy (pc %h): the drain is broken", sy_pc);
-      if (sy_fire & ~sy_qf & ~sy_is_csr & (fpu_busy | f_valid | icr_v)) $fatal(1, "smolrv64_core: a system op fires with FP work in flight -- frm/fflags may change under it");
+      if (sy_fire & ~sy_qf & ~sy_is_csr & (fpu_busy | f_valid | icr_v | vmd_busy)) $fatal(1, "smolrv64_core: a system op fires with FP work in flight -- frm/fflags may change under it");
       if (rn_valid & d_csr_op & csr_infl) $fatal(1, "smolrv64_core: a second CSR op dispatched with one in flight");
       if (m_valid & m_is_sys)            $fatal(1, "smolrv64_core: a system op reached M (pc %h)", m_pc);
       if (m_valid & (m_insn[6:2] == 5'b00011) & (m_insn[14:13] == 2'b00))
@@ -3155,9 +3156,10 @@ module smolrv64_core
       .res_fflags(fp_res_fflags), .res_tag(fpu_res_tag), .res_fp(fp_res_fp), .res_int(fp_res_int), .res_vec(fp_res_vec),
       .flush(redirect), .busy(fpu_busy), .err(fpu_err), .dbg(fpu_dbg));
 
-   // THE FPU'S OPS IN FLIGHT, by ROB index: the FPU has no per-op kill, so a dead op in it holds the
-   // release until its result has landed (in its own register, before the walk's registers are
-   // handed out again). Added as the unit accepts an op, removed as its result lands.
+   // THE F PORT'S UNITS' OPS IN FLIGHT, by ROB index: the FPU and the vector multiply unit
+   // (smolrv64_vmd) have no per-op kill, so a dead op in either holds the release until its result
+   // has landed (in its own register, before the walk's registers are handed out again). Added as a
+   // unit accepts an op, removed as its result arrives. The FPU holds at most 4, smolrv64_vmd 4.
    localparam integer NFQ = 8;
    reg  [NFQ-1:0]      fq_v;
    reg  [ROB_IDXB-1:0] fq_rob [0:NFQ-1];
@@ -3168,7 +3170,9 @@ module smolrv64_core
    reg                 fpu_int_inflight;
    initial fpu_int_inflight = 1'b0;
    always @(posedge clk) fpu_int_inflight <= ~reset & ~redirect & ((fpu_int_inflight & ~fp_ret_int) | (fp_disp & f_int));
-   reg  [NFQ-1:0]      fq_dead, fq_hit;
+   wire                md_go, vmd_rv, vr_go;         // smolrv64_vmd takes F's uop; has its oldest's result; returns it
+   wire [ROB_IDXB-1:0] vmd_rob;                      // ...that uop's
+   reg  [NFQ-1:0]      fq_dead, fq_hit, fq_vhit;
    reg  [3:0]          fq_free;
    integer             fqi;
    always @* begin
@@ -3176,6 +3180,7 @@ module smolrv64_core
       for (fqi = NFQ - 1; fqi >= 0; fqi = fqi - 1) begin
          fq_dead[fqi] = fq_v[fqi] & dead(fq_rob[fqi]);
          fq_hit[fqi]  = fq_v[fqi] & (fq_rob[fqi] == fp_res_tag[RN_PBITS +: ROB_IDXB]);
+         fq_vhit[fqi] = fq_v[fqi] & (fq_rob[fqi] == vmd_rob);
          if (~fq_v[fqi]) fq_free = fqi[3:0];
       end
    end
@@ -3183,16 +3188,24 @@ module smolrv64_core
    always @(posedge clk) begin
       if (fp_res_valid & ~fp_res_vec)
          for (fqi = 0; fqi < NFQ; fqi = fqi + 1) if (fq_hit[fqi]) fq_v[fqi] <= 1'b0;
-      if (fp_disp) begin fq_v[fq_free[2:0]] <= 1'b1;  fq_rob[fq_free[2:0]] <= f_rob; end
-      if (reset | redirect) fq_v <= {NFQ{1'b0}};      // the unit flushes with the redirect
+      if (vr_go)
+         for (fqi = 0; fqi < NFQ; fqi = fqi + 1) if (fq_vhit[fqi]) fq_v[fqi] <= 1'b0;
+      if (fp_disp | md_go) begin fq_v[fq_free[2:0]] <= 1'b1;  fq_rob[fq_free[2:0]] <= f_rob; end
+      if (reset | redirect) fq_v <= {NFQ{1'b0}};      // the units flush with the redirect
    end
    always @(posedge clk) if (!reset) begin
-      if (fp_disp & (fq_free == NFQ[3:0]))
-         $fatal(1, "smolrv64_core: the FPU accepted a %0dth op", NFQ + 1);
+      if ((fp_disp | md_go) & (fq_free == NFQ[3:0]))
+         $fatal(1, "smolrv64_core: the F port's units accepted a %0dth op", NFQ + 1);
       if (fp_res_valid & ~fp_res_vec & (fq_hit == {NFQ{1'b0}}))
          $fatal(1, "smolrv64_core: an FPU result for rob %0d, which has no op in flight", fp_res_tag[RN_PBITS +: ROB_IDXB]);
       if (fp_res_valid & ~fp_res_vec & ((fq_hit & (fq_hit - 1'b1)) != {NFQ{1'b0}}))
          $fatal(1, "smolrv64_core: two FPU ops in flight for rob %0d", fp_res_tag[RN_PBITS +: ROB_IDXB]);
+      if (vr_go & (fq_vhit == {NFQ{1'b0}}))
+         $fatal(1, "smolrv64_core: a vector multiply's result for rob %0d, which has no op in flight", vmd_rob);
+      if (vr_go & ((fq_vhit & (fq_vhit - 1'b1)) != {NFQ{1'b0}}))
+         $fatal(1, "smolrv64_core: two ops in flight for rob %0d as its vector multiply returns", vmd_rob);
+      if (vr_go & fp_res_valid & ~fp_res_vec & ((fq_vhit & fq_hit) != {NFQ{1'b0}}))
+         $fatal(1, "smolrv64_core: the FPU and the vector multiply unit both return rob %0d", vmd_rob);
    end
    wire fp_complete = fp_go | icr_land;                  // a result lands: the FPU's f-register, else icr's
    wire [FTAGW-1:0] fl_tag    = fp_go ? fp_res_tag    : icr_tag;
@@ -3251,13 +3264,15 @@ module smolrv64_core
    // result, so the register is kept free for it: an FPU op with an integer destination starts
    // only while no other is in flight and the register is empty, and no in-core op takes the
    // register while one is in flight. One integer result on the F port at a time; the FPU's
-   // f-register results are never held, their shard always has room.
+   // f-register results are never held, their shard always has room. smolrv64_vmd's results take
+   // the register too, the oldest first, ahead of the in-core ops: it holds them while an FPU op
+   // with an integer destination is in flight, and one waiting holds such an op's start.
    wire        f_ic     = f_valid & ~ff_use_fpu;
    wire        f_int    = f_rd_v & ~ff_wrfp;                  // the op writes an integer register
    // The unit sees the request without the redirect: an op it takes in a redirect's cycle dies in
    // its flush (fp_unit's valids and its units' pipeline valids clear), so the redirect
    // stays off the enables of its request and input registers. The stage's own books keep it.
-   wire        fp_want  = f_valid & ff_use_fpu & ~(f_int & (icr_v | fpu_int_inflight));
+   wire        fp_want  = f_valid & ff_use_fpu & ~(f_int & (icr_v | fpu_int_inflight | vmd_rv));
    wire        fp_start = fp_want & ~redirect;
    wire        fp_disp  = fp_start & fp_iss_ready;   // accepted by the unit this cycle
    reg         icr_v;
@@ -3270,12 +3285,15 @@ module smolrv64_core
    wire        fp_ret_int = fp_res_int;                      // the unit's integer result (a flop)
    wire        fp_go      = fp_res_fp;                       // the FPU lands an f-register itself (a flop)
    wire        icr_land   = icr_v & ~fp_go & icr_room;
-   // THE MULTI-CYCLE VECTOR UNITS hold the F stage until done: a vector multiply or divide
-   // (smolrv64_vmd), a floating-point uop (smolrv64_vfp), any other vector operation or an element-wise
-   // access's uop (smolrv64_vu). One gate: started in the uop's first cycle in F (mc_run: started),
-   // dropped with the uop (taken, killed, or a redirect). A unit's start is that first cycle alone,
-   // which loads its operands whatever a kill says; the kill reaches only its control (clear).
+   // A VECTOR MULTIPLY OR DIVIDE leaves F as smolrv64_vmd takes it (md_go), as an op leaves for the
+   // FPU; its result returns through icr (vr_go), the unit's oldest first.
+   // THE OTHER MULTI-CYCLE VECTOR UNITS hold the F stage until done: a floating-point uop
+   // (smolrv64_vfp), any other vector operation or an element-wise access's uop (smolrv64_vu).
+   // One gate: started in the uop's first cycle in F (mc_run: started), dropped with the uop
+   // (taken, killed, or a redirect). A unit's start is that first cycle alone, which loads its
+   // operands whatever a kill says; the kill reaches only its control (clear).
    wire        f_md       = f_valid & (f_insn[6:0] == 7'b1010111) & vop_md(f_insn);
+   wire        vmd_ready;
    wire        f_vf       = f_valid & vop_fp(f_insn);
    wire        f_vu;
    // a vector FP uop starts only when none of the vector unit's elements is still in the FPU (a killed
@@ -3283,14 +3301,21 @@ module smolrv64_core
    reg  [2:0]  vfq_n;
    initial     vfq_n = 3'd0;
    wire        f_vfgo     = f_vf & (vfq_n == 3'd0);
-   wire        f_mc       = f_md | f_vf | f_vu;
-   wire        vmd_done, vfp_done, vu_done;
-   wire        mc_done    = f_md ? vmd_done : f_vf ? vfp_done : vu_done;
-   wire        icr_take   = f_ic & ~redirect & ~fpu_int_inflight & (~icr_v | icr_land) & (~f_mc | mc_done);
-   assign      f_advance  = ~f_valid | fp_disp | icr_take;
-   // the room flop follows the register's next occupant: the FPU's integer result, the in-core op
-   // taken, else what it holds; an f-register's result always has room
-   wire [FTAGW-1:0] icr_tag_n = fp_ret_int ? fp_res_tag : icr_take ? {1'b0, f_rd_v, f_rd, f_rob, f_prd} : icr_tag;
+   wire        f_mc       = f_vf | f_vu;
+   wire        vfp_done, vu_done;
+   wire        mc_done    = f_vf ? vfp_done : vu_done;
+   // the register is free: smolrv64_vmd's result first, else the in-core op
+   wire        icr_free   = ~fpu_int_inflight & (~icr_v | icr_land);
+   assign      vr_go      = vmd_rv & icr_free;
+   wire        icr_take   = f_ic & ~f_md & ~redirect & ~vmd_rv & icr_free & (~f_mc | mc_done);
+   assign      md_go      = f_md & vmd_ready;
+   assign      f_advance  = ~f_valid | fp_disp | icr_take | md_go;
+   wire [FTAGW-2:0] vmd_tag;
+   assign      vmd_rob    = vmd_tag[RN_PBITS +: ROB_IDXB];
+   // the room flop follows the register's next occupant: the FPU's integer result, smolrv64_vmd's,
+   // the in-core op taken, else what it holds; an f-register's result always has room
+   wire [FTAGW-1:0] icr_tag_n = fp_ret_int ? fp_res_tag : vr_go ? {1'b0, vmd_tag}
+                              : icr_take ? {1'b0, f_rd_v, f_rd, f_rob, f_prd} : icr_tag;
    wire             icr_int_n = icr_tag_n[FTAGW-2] & ~icr_tag_n[RN_PBITS-1];
    always @(posedge clk) icr_room <= reset | ~icr_int_n | lb_fe_room_n[icr_tag_n[RN_IDXB +: 2]];
    wire        fi_isd = f_insn[25];                  // 0=single 1=double
@@ -3562,7 +3587,7 @@ module smolrv64_core
    reg          mc_run;
    initial      mc_run = 1'b0;
    wire         mc_clear = icr_take | redirect | ~f_valid | dead(f_rob);
-   wire         mc_start = (f_md | f_vfgo | f_vu) & ~mc_run & ~mc_clear;
+   wire         mc_start = (f_vfgo | f_vu) & ~mc_run & ~mc_clear;
    always @(posedge clk) mc_run <= ~reset & ~mc_clear & (mc_run | mc_start);
    wire [127:0] vu_res;
    wire [63:0]  vu_xr;
@@ -3573,10 +3598,11 @@ module smolrv64_core
       .done(vu_done), .res(vu_res), .xr(vu_xr), .xsel(vu_xsel), .sat(vu_sat));
    wire [127:0] vmd_res;
    wire         vmd_sat;
-   smolrv64_vmd u_vmd
-     (.clk(clk), .start(f_md & ~mc_run), .clear(mc_clear | reset), .insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb),
+   smolrv64_vmd #(.TW(FTAGW - 1)) u_vmd
+     (.clk(clk), .flush(reset | redirect), .start(md_go), .insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb),
       .vm(f_vm), .vd(f_vd), .s1(f_rs1_val), .vl(f_vl), .vstart_csr(csr_vstart), .vxrm(csr_vxrm),
-      .done(vmd_done), .res(vmd_res), .sat(vmd_sat));
+      .tag({f_rd_v, f_rd, f_rob, f_prd}), .ready(vmd_ready), .busy(vmd_busy),
+      .rv(vmd_rv), .ret(vr_go), .rtag(vmd_tag), .res(vmd_res), .sat(vmd_sat));
    wire [127:0] vfp_res;
    wire [63:0]  vfp_xr;
    wire         vfp_xsel;
@@ -3653,7 +3679,7 @@ module smolrv64_core
         4'd7: fi_res = fi_isd ? fli_d(f_insn[19:15]) : {32'hffffffff, fli_s(f_insn[19:15])};  // FLI -> fp
         4'd8: fi_res = fi_rn[63:0];                                                   // FROUND(NX) -> fp
         4'd9: fi_res = {56'd0, vl_of(f_insn, f_rs1_val)};                             // a VL uop -> the VL file
-        4'd10: fi_res = f_vf ? (vfp_xsel ? vfp_xr : vfp_res[63:0]) : f_md ? vmd_res[63:0]
+        4'd10: fi_res = f_vf ? (vfp_xsel ? vfp_xr : vfp_res[63:0])
                       : (fv_op | fv_el) ? (vu_xsel ? vu_xr : vu_res[63:0])   // a vector uop (its high half: icr_hi)
                       : fv_xs ? fv_x : fv_rv ? {56'd0, f_vl} : fv_ex ? (fv_h ? f_vb[127:64] : f_vb[63:0])
                       : fv_ux ? fv_win[63:0]
@@ -3667,9 +3693,14 @@ module smolrv64_core
       if (dead(icr_tag[RN_PBITS +: ROB_IDXB])) icr_v <= 1'b0;   // the kill (before the take: a new one wins)
       if (icr_take) begin
          icr_v <= 1'b1;  icr_data <= fi_res;
-         icr_hi <= f_vf ? vfp_res[127:64] : f_md ? vmd_res[127:64] : (fv_op | fv_el) ? vu_res[127:64] : fv_out[127:64];
+         icr_hi <= f_vf ? vfp_res[127:64] : (fv_op | fv_el) ? vu_res[127:64] : fv_out[127:64];
          icr_tag <= {1'b0, f_rd_v, f_rd, f_rob, f_prd};   // the FPU's tag layout, never re-boxed
-         icr_fflags <= {f_md ? vmd_sat : (fv_op & ~f_vf & ~vop_f(f_insn) & vu_sat), f_vf ? vfp_fl : fi_fl};
+         icr_fflags <= {fv_op & ~f_vf & ~vop_f(f_insn) & vu_sat, f_vf ? vfp_fl : fi_fl};
+      end
+      // smolrv64_vmd's result: the register is free for it (vr_go); a dead one goes nowhere
+      if (vr_go & ~dead(vmd_rob)) begin
+         icr_v <= 1'b1;  icr_data <= vmd_res[63:0];  icr_hi <= vmd_res[127:64];  icr_tag <= {1'b0, vmd_tag};
+         icr_fflags <= {vmd_sat, 5'd0};
       end
       // the FPU's integer result: the register is free for it (fp_start, icr_take); a dead one goes nowhere
       if (fp_ret_int & ~dead(fp_res_tag[RN_PBITS +: ROB_IDXB])) begin
@@ -3682,6 +3713,9 @@ module smolrv64_core
       if (fp_ret_int & icr_v & ~icr_land)
          $fatal(1, "smolrv64_core: the FPU's integer result (rob %0d) finds the F port's result register held (rob %0d)",
                 fp_res_tag[RN_PBITS +: ROB_IDXB], icr_tag[RN_PBITS +: ROB_IDXB]);
+      if ((fp_ret_int | icr_take) & vr_go)
+         $fatal(1, "smolrv64_core: a vector multiply's result (rob %0d) and %s take the F port's result register at once",
+                vmd_rob, fp_ret_int ? "the FPU's integer result" : "an in-core op");
       if (fp_ret_int & icr_take)
          $fatal(1, "smolrv64_core: an in-core op takes the F port's result register as the FPU's integer result arrives");
    end
