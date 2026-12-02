@@ -275,6 +275,7 @@ module smolrv64_vu
    reg [1:0]   nw, gw;
    reg [4:0]   gix;
    reg [63:0]  gx;
+   reg [6:0]   osn, onr, ossa;
    always @* begin
       ox = 64'd0;  oy = 64'd0;  oix = j;  ob = 1'b0;
       oei = (c_wide ? (base >> 1) : base) + {3'd0, j};
@@ -308,8 +309,19 @@ module smolrv64_vu
       end else if (c_cy) begin
          ob = um | vm[oei[6:0]];                                                  // vmerge's select, vadc's carry
       end
+      // THE SHIFT AMOUNT (0 .. 64) of the step's funnel (below), from y: every shift and rotate at SEW,
+      // the narrowing shift's of 2 * SEW, vwsll's 64 - k (a left shift by k is {x, 0} >> 64 - k), a
+      // rotate left's SEW - k
+      osn  = {1'b0, oy[5:0]} & ((7'd8 << sew) - 7'd1);
+      onr  = fvi ? ({1'b0, f6[0], oy[4:0]} & ((7'd8 << sew) - 7'd1)) : osn;   // vror.vi's amount is {funct6[0], imm}
+      ossa = osn;
+      if (c_nar) ossa = {1'b0, oy[5:0] & ((6'd16 << sew) - 6'd1)};
+      else if (c_wsll) ossa = 7'd64 - (oy[6:0] & ((7'd16 << sew) - 7'd1));
+      else if (f6[5:1] == 5'b01010) ossa = (~fvi & f6[0]) ? (((7'd8 << sew) - onr) & ((7'd8 << sew) - 7'd1)) : onr;
+      else if (f6 == 6'b100101) ossa = 7'd64 - osn;
    end
    reg [63:0]  x_q, y_q;
+   reg [6:0]   ssa;
    reg [7:0]   ei_q;
    reg [4:0]   ix_q;
    reg         act_q, body_q, b_q;
@@ -333,7 +345,6 @@ module smolrv64_vu
    reg [64:0]  a;
    reg [63:0]  fz, shh, shl, fsh;
    reg [127:0] fsw;
-   reg [6:0]   sn, nr, ssa;
    reg         ri;
    reg [64:0]  w5, hm, sm;
    reg [4:0]   ix;
@@ -344,19 +355,15 @@ module smolrv64_vu
       act = 1'b0;  x = x_q;  y = y_q;  z = 64'd0;  a = 65'd0;
       w5 = 65'd0;  hm = 65'd0;  sm = 65'd0;  ix = 5'd0;
       // THE SHIFTER: every shift and rotate at SEW, the narrowing shift and vwsll are one funnel,
-      // {shh, shl} >> ssa (0 .. 64): a left shift by k is {x, 0} >> 64 - k, a rotate right the
-      // element repeated above itself, a rotate left by k one right by SEW - k; the rounding
-      // increment is of x's bits below the amount (a signed source's are the same)
+      // {shh, shl} >> ssa, the operand stage's amount: a rotate right is the element repeated above
+      // itself; the rounding increment is of x's bits below the amount (a signed source's are the same)
       fz  = f6[0] ? sx(x, sew + 2'd1) : x;                           // a narrowing's wide source
-      sn  = {1'b0, y[5:0]} & ((7'd8 << sew) - 7'd1);
-      nr  = fvi ? ({1'b0, f6[0], y[4:0]} & ((7'd8 << sew) - 7'd1)) : sn;   // vror.vi's amount is {funct6[0], imm}
-      shh = 64'd0;  shl = x;  ssa = sn;
-      if (c_nar) begin shh = {64{f6[0] & fz[63]}};  shl = fz;  ssa = {1'b0, y[5:0] & ((6'd16 << sew) - 6'd1)}; end
-      else if (c_wsll) begin shh = x;  shl = 64'd0;  ssa = 7'd64 - (y[6:0] & ((7'd16 << sew) - 7'd1)); end
+      shh = 64'd0;  shl = x;
+      if (c_nar) begin shh = {64{f6[0] & fz[63]}};  shl = fz; end
+      else if (c_wsll) begin shh = x;  shl = 64'd0; end
       else if (f6[5:1] == 5'b01010) begin
          shh = (sew == 2'd3) ? x : 64'd0;  shl = (sew == 2'd3) ? x : x | (x << (7'd8 << sew));
-         ssa = (~fvi & f6[0]) ? (((7'd8 << sew) - nr) & ((7'd8 << sew) - 7'd1)) : nr;
-      end else if (f6 == 6'b100101) begin shh = x;  shl = 64'd0;  ssa = 7'd64 - sn; end
+      end else if (f6 == 6'b100101) begin shh = x;  shl = 64'd0; end
       else if ((f6 == 6'b101001) | (f6 == 6'b101011)) begin shl = sx(x, sew);  shh = {64{shl[63]}}; end
       fsw = {shh, shl} >> ssa;  fsh = fsw[63:0];
       ri  = rinc(x, ssa[5:0], vxrm);
@@ -484,7 +491,7 @@ module smolrv64_vu
    always @(posedge clk) if (run & ~done) begin
       if (j < nst) begin
          jq <= j;
-         x_q <= ox;  y_q <= oy;  ei_q <= oei;  ix_q <= oix;  act_q <= oact;  body_q <= obody;  b_q <= ob;
+         x_q <= ox;  y_q <= oy;  ssa <= ossa;  ei_q <= oei;  ix_q <= oix;  act_q <= oact;  body_q <= obody;  b_q <= ob;
          mb <= vb & am;  n0_q <= n_0;
       end
       if (ev) begin

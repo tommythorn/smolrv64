@@ -1316,7 +1316,7 @@ integer destination is in flight; a dead uop's result is dropped there, and its 
 the release meanwhile (the FPU's in-flight table). On the 2g board (`PHOTO=1` vbench) the GB6 Photo
 Library loop body (4 rows: a `vle8.v` m2, two `vwmul.vx` and two `vwadd.wv` each) takes 158.8
 cycles an iteration. Out of
-context at 6.0 ns: `smolrv64_vu` 7.6 K LUTs and no DSPs (+0.284 ns), `smolrv64_vmd` 7.2 K LUTs and 24
+context at 6.0 ns: `smolrv64_vu` 8.0 K LUTs and no DSPs (+0.348 ns), `smolrv64_vmd` 7.2 K LUTs and 24
 DSPs (+0.837 ns). Narrowing is two uops a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place
