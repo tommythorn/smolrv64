@@ -3353,7 +3353,9 @@ module smolrv64_core
    // instruction's element r * (16 >> SEW) + (b >> SEW): the new value when that element is at or
    // past vstart and below evl, else the old destination's byte (tail and prestart undisturbed).
    // vmv<nr>r.v writes every element past vstart, vmv.s.x element 0 when vl is not 0, vmv.v.* those
-   // below vl; vmv.x.s returns element 0 sign-extended into an x register. The quick operations, the
+   // below vl; vmv.x.s returns element 0 sign-extended into an x register. vmerge (.vvm, .vxm, .vim)
+   // writes those as vmv.v.* but an element whose v0 bit is clear takes vs2's; vid.v writes each
+   // active one (its v0 bit set when masked) with its index. The quick operations, the
    // permutations, the mask operations and an element-wise access's uops (below) are this stage's too; every other operation is smolrv64_vu's (fv_op),
    // its uop's sources v0 (f_vm) besides these. A whole-register load's pack merges VH0 into chunk h of its register by element of the encoding's
    // EEW (prestart bytes keep the old), a store's extract returns chunk h into VH0: their place is
@@ -3375,6 +3377,9 @@ module smolrv64_core
    wire         fv_xs  = fv_v & (fv_op6 == 6'b010000) & (fv_f3 == 3'b010) & (f_insn[19:15] == 5'd0);  // vmv.x.s
    wire         fv_sx  = fv_v & (fv_op6 == 6'b010000) & (fv_f3 == 3'b110);  // vmv.s.x
    wire         fv_nr  = fv_v & (fv_op6 == 6'b100111);                      // vmv<nr>r.v
+   wire         fv_mg  = fv_v & (fv_op6 == 6'b010111) & ~f_insn[25]
+                       & ((fv_f3 == 3'b000) | (fv_f3 == 3'b011) | (fv_f3 == 3'b100));  // vmerge
+   wire         fv_id  = fv_v & (fv_op6 == 6'b010100) & (fv_f3 == 3'b010) & (f_insn[19:15] == 5'b10001);  // vid.v
    wire [8:0]   fv_evl = (fv_nr | fv_pk) ? 9'd256 : fv_sx ? {8'd0, f_vl != 8'd0} : {1'b0, f_vl};
    // the scalar: a .i form's immediate, else rs1 (VH0, or VH2 in a gather's last pass, the one OPIVI
    // uop whose place has x set)
@@ -3670,7 +3675,7 @@ module smolrv64_core
                        : {64'd0, fe_x};
    wire [127:0] fv_new = fv_q ? vq_new : fv_pk ? {2{f_rs1_val}} : (fv_f3 == 3'b000) ? f_va : fv_nr ? f_vb : fv_rep;
    // the vector unit's other operations
-   wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0) & ~fv_q & ~fv_p & ~fv_ml & ~fv_mx;
+   wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0) & ~fv_q & ~fv_p & ~fv_ml & ~fv_mx & ~fv_mg & ~fv_id;
    assign       f_vu   = f_valid & fv_op & ~f_md & ~f_vf;
    reg          mc_run;
    initial      mc_run = 1'b0;
@@ -3731,18 +3736,24 @@ module smolrv64_core
    wire [255:0] fv_win = {f_vb, f_va} >> {fv_uw[4:0], 3'd0};
    reg  [127:0] fv_res;
    reg  [7:0]   fv_ei;
+   reg  [6:0]   fv_mi;                                                   // a byte's element
+   reg          fv_off;                                                  // ...masked off
    reg  [10:0]  fv_g;                                                    // a byte's offset from b
    reg  [11:0]  fv_i;                                                    // ...and in doubleword k
    integer      fvb;
    always @* for (fvb = 0; fvb < 16; fvb = fvb + 1) begin
       fv_ei = {1'b0, f_vpos[2:0], fvb[3:0]} >> fv_esz;
+      fv_mi  = {f_vpos[2:0], fvb[3:0]} >> fv_sew;                       // ...at SEW, from flops
+      fv_off = ~f_insn[25] & ~f_vm[fv_mi];
       fv_g  = {4'd0, f_vpos[2:0], fvb[3:0]};
       fv_i  = {1'b0, fv_g} + {9'd0, fv_o} - {4'd0, f_vpos[7:3], 3'd0};
       if (fv_up)
          fv_res[fvb*8 +: 8] = ((fv_i < 12'd8) & (fv_g >= fv_s) & (fv_g < fv_b)) ? f_rs1_val[fv_i[2:0]*8 +: 8] : f_vd[fvb*8 +: 8];
       else
-         fv_res[fvb*8 +: 8] = ((fv_ei >= fv_vs) & ({1'b0, fv_ei} < fv_evl) & (~fv_pk | (fvb[3] == fv_h)))
-                            ? fv_new[fvb*8 +: 8] : f_vd[fvb*8 +: 8];
+         fv_res[fvb*8 +: 8] = ((fv_ei >= fv_vs) & ({1'b0, fv_ei} < fv_evl) & (~fv_pk | (fvb[3] == fv_h)) & ~(fv_id & fv_off))
+                            ? ((fv_mg & fv_off) ? f_vb[fvb*8 +: 8]
+                               : fv_id ? (((fvb[3:0] & vq_msk) == 4'd0) ? {1'b0, fv_mi} : 8'd0) : fv_new[fvb*8 +: 8])
+                            : f_vd[fvb*8 +: 8];
    end
    wire [127:0] fv_out = ((fv_q & vq_cmp) | fv_ml) ? vq_mres : fv_p ? vp_res : fv_res;   // mask bits, a permutation's whole register
    wire [63:0]  fv_x = (fv_sew == 2'd0) ? {{56{f_vb[7]}}, f_vb[7:0]} : (fv_sew == 2'd1) ? {{48{f_vb[15]}}, f_vb[15:0]}

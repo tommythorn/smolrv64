@@ -1236,7 +1236,8 @@ committed vtype at the SYSQ. Directed test: `core/directed/vset.S`.
 **The vector file and the moves.** The vector registers rename into SH_V, 64 registers of 128 bits
 (`vrf`, a LUTRAM read at the F port's tags). The vector unit is the F stage's: one uop a cycle,
 in-core, single-cycle. Its instructions are the moves: `vmv.v.v`, `vmv.v.x`, `vmv.v.i`,
-`vmv<nr>r.v`, `vmv.s.x` and `vmv.x.s`, and **the quick operations** (`is_vq`), unmasked: `vadd`,
+`vmv<nr>r.v`, `vmv.s.x` and `vmv.x.s`, `vmerge` (`.vvm`, `.vxm`, `.vim`: as `vmv.v.*`, but an
+element whose v0 bit is clear takes vs2's), `vid.v` (each active element its index), and **the quick operations** (`is_vq`), unmasked: `vadd`,
 `vsub`, `vrsub`, `vand`, `vor`, `vxor`, `vminu`, `vmin`, `vmaxu`, `vmax`, the eight integer
 compares (`vmseq` .. `vmsgt`) in their `.vv`, `.vx` and `.vi` forms, `vrgather.vx` and
 `.vi`, and the widening adds and subtracts (`vwaddu`, `vwadd`, `vwsubu`, `vwsub`: `.vv`, `.vx`, `.wv`,
@@ -1250,6 +1251,7 @@ signed). A compare writes its register's elements' bits of the mask destination.
 passes: uop q of the first writes VH2 (the reduction's hidden register) with the element from vs2's
 register q when q holds it, zero from q = 0 past VLMAX, and otherwise VH2's old value (its rs3);
 uop r of the last writes VH2's element into every element of register r, as `vmv.v.x` does.
+On the 2g board (`ELEM=1` vbench) `vid.v` and `vmerge.vvm` at e32 m1 take 2.0 cycles each.
 **The permutations** are the F stage's too, a uop a cycle: the slides (`vslideup`, `vslidedown`,
 `vslide1up`, `vslide1down`, `vfslide1up`, `vfslide1down`), `vrgather.vv`, `vrgatherei16.vv` and a
 masked `vrgather.vx`/`.vi`, LMUL² uops, one a destination register r and source register q.
@@ -1300,7 +1302,7 @@ stores byte by byte); `+st_corrupt=<n>` covers the chunks too. Directed test:
 `core/directed/vwr.S` (Sv39 page faults at the second register of a load and of a store).
 
 **The vector unit's operations** (`docs/PLAN-2026-11-25-vector.md` §9): every OP-V integer
-instruction and Zvbb, masked or not, but the quick operations, the permutations but `vcompress` and the mask operations, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
+instruction and Zvbb, masked or not, but `vmerge`, `vid.v`, the quick operations, the permutations but `vcompress` and the mask operations, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
 at most five sources each, executed by `smolrv64_vu` or, for a multiply or divide, `smolrv64_vmd`.
 `smolrv64_vu` holds the F stage, through the one gate `smolrv64_vfp` shares (`f_mc`, `mc_run`);
 `smolrv64_vmd` takes a uop and F moves on, as for the FPU. `smolrv64_vu` registers the uop (its decode, and the body
@@ -1323,7 +1325,7 @@ integer destination is in flight; a dead uop's result is dropped there, and its 
 the release meanwhile (the FPU's in-flight table). On the 2g board (`PHOTO=1` vbench) the GB6 Photo
 Library loop body (4 rows: a `vle8.v` m2, two `vwmul.vx` and two `vwadd.wv` each) takes 155.2
 cycles an iteration. Out of
-context at 6.0 ns: `smolrv64_vu` 7.7 K LUTs and no DSPs (+0.255 ns), `smolrv64_vmd` 7.2 K LUTs and 24
+context at 6.0 ns: `smolrv64_vu` 6.9 K LUTs and no DSPs (+0.439 ns), `smolrv64_vmd` 7.2 K LUTs and 24
 DSPs (+0.837 ns). Narrowing is two uops a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place

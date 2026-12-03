@@ -9,7 +9,8 @@
 // every byte it does not write keeps vd's: the agnostic policies are undisturbed), or a scalar (xr when
 // xsel: an x-register's or VH2's), and whether a fixed-point element saturated (sat: vxsat's sticky
 // bit). The moves, the packs and extracts of the memory accesses, the unit-stride end, an
-// element-wise access's uops and the mask-logical operations, vcpop and vfirst stay smolrv64_core's.
+// element-wise access's uops, the mask-logical operations, vcpop, vfirst, vmerge and vid.v stay
+// smolrv64_core's.
 //
 // Element e of a group of SEW (1 << sew bytes) is element e mod n of register e / n, n = 16 >> sew;
 // uop r writes register r. An element is ACTIVE when it is at or past vstart, below vl and, for a
@@ -241,7 +242,7 @@ module smolrv64_vu
    wire [127:0] mng   = ~mb + 128'd1;
    wire [127:0] mf    = mb & mng;
    wire [127:0] mbl   = ~(mb | mng);
-   wire         c_cy = (opi & ((f6 == 6'b010111) | (f6 == 6'b010000) | (f6 == 6'b010010))) | (ffv & (f6 == 6'b010111));
+   wire         c_cy = (opi & ((f6 == 6'b010000) | (f6 == 6'b010010))) | (ffv & (f6 == 6'b010111));
 
    // ---- the operand stage: element j's operands at the class's index and width ----
    // x: vs2's element (vzext/vsext's: the narrow one, extended); y: the second operand; b: the
@@ -285,7 +286,7 @@ module smolrv64_vu
       end else if (c_mun & (f1 == 5'b10000)) begin
          ob = vb[oei[6:0]];                                                       // viota
       end else if (c_cy) begin
-         ob = um | vm[oei[6:0]];                                                  // vmerge's select, vadc's carry
+         ob = um | vm[oei[6:0]];                                                  // vfmerge's select, vadc's carry
       end
       // THE SHIFT AMOUNT (0 .. 64) of the step's funnel (below), from y: every shift and rotate at SEW,
       // the narrowing shift's of 2 * SEW, vwsll's 64 - k (a left shift by k is {x, 0} >> 64 - k), a
@@ -422,13 +423,11 @@ module smolrv64_vu
             if (act_q) wput(sew, jq, zx(z, sew));
          end else if (c_ext) begin
             if (act_q) wput(sew, jq, zx(x, sew));
-         end else if (c_mun & (f1 == 5'b10001)) begin
-            if (act_q) wput(sew, jq, {56'd0, ei_q});                    // vid
          end else if (c_mun & (f1 == 5'b10000)) begin
             if (act_q) wput(sew, jq, {56'd0, n_in});                    // viota
             n_n = n_in + {7'd0, act_q & b_q};
          end else begin
-            // one ALU: vmerge, vadc and vsbc (and vfmerge) write every body element, v0's bit (b_q,
+            // one ALU: vadc, vsbc and vfmerge write every body element, v0's bit (b_q,
             // only theirs is set) the select or the carry; the rest their active elements
             a = alu(f6, opm, sew, x, y, b_q, vxrm, fsh, ri);
             if (c_cy ? body_q : act_q) wput(sew, jq, a[63:0]);
@@ -482,6 +481,12 @@ module smolrv64_vu
    always @(posedge clk) if (start & (insn_in[6:0] == 7'b1010111) & (insn_in[14:12] == 3'b010)
                              & ((insn_in[31:29] == 3'b011) | ((insn_in[31:26] == 6'b010000) & (insn_in[19:16] == 4'b1000))))
       $fatal(1, "smolrv64_vu: a mask operation starts here: %08x", insn_in);
+   // so are vmerge and vid.v
+   always @(posedge clk) if (start & (insn_in[6:0] == 7'b1010111)
+                             & (((insn_in[31:25] == 7'b0101110) & ((insn_in[14:12] == 3'b000) | (insn_in[14:12] == 3'b011)
+                                                                    | (insn_in[14:12] == 3'b100)))
+                                | ((insn_in[31:26] == 6'b010100) & (insn_in[14:12] == 3'b010) & (insn_in[19:15] == 5'b10001))))
+      $fatal(1, "smolrv64_vu: vmerge or vid.v starts here: %08x", insn_in);
 endmodule
 
 `default_nettype wire
