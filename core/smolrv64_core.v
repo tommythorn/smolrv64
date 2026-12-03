@@ -3640,12 +3640,31 @@ module smolrv64_core
    wire [63:0]  fe_fo  = {61'd0, fe_f} << fe_w;
    wire [63:0]  fe_ix  = eg(f_vb, fe_iw, fe_e[4:0]);
    wire [10:0]  fe_us  = ({4'd0, fe_e} * {7'd0, fe_nf}) + {8'd0, fe_f};
-   (* use_dsp = "no" *) wire [63:0] fe_st = f_rs2_val * {57'd0, fe_e};
-   wire [63:0]  fe_z   = (f_insn[27:26] == 2'b00) ? ({53'd0, fe_us} << fe_w)
-                       : (f_insn[27:26] == 2'b10) ? fe_st + fe_fo : fe_ix + fe_fo;
+   // the address is ONE carry-save sum and one carry-propagate add: the base, the kind's offset (a
+   // unit-stride segment's, a strided one's field, an index) and an indexed one's field, and a strided
+   // one's e * stride as the stride shifted by each set bit of e
+   wire         fe_sd  = (f_insn[27:26] == 2'b10);
+   wire [63:0]  fe_k   = (f_insn[27:26] == 2'b00) ? ({53'd0, fe_us} << fe_w) : fe_sd ? fe_fo : fe_ix;
+   wire [63:0]  fe_m   = (f_insn[27] | ~f_insn[26]) ? 64'd0 : fe_fo;   // an indexed one's field (01, 11)
+   wire [63:0]  fe_pp [0:6];
+   genvar       fpi;
+   generate for (fpi = 0; fpi < 7; fpi = fpi + 1) begin : g_fepp
+      assign fe_pp[fpi] = (fe_sd & fe_e[fpi]) ? f_rs2_val << fpi : 64'd0;
+   end endgenerate
+   function automatic [127:0] csa(input [63:0] x, input [63:0] y, input [63:0] z);   // {carry, sum}
+      csa = {((x & y) | (x & z) | (y & z)) << 1, x ^ y ^ z};
+   endfunction
+   // the nine early operands reduce to two; the kind's offset (a product or a select) joins last
+   wire [127:0] fe_c1 = csa(f_rs1_val, fe_m, fe_pp[0]), fe_c2 = csa(fe_pp[1], fe_pp[2], fe_pp[3]),
+                fe_c3 = csa(fe_pp[4], fe_pp[5], fe_pp[6]);
+   wire [127:0] fe_c4 = csa(fe_c1[63:0], fe_c1[127:64], fe_c2[63:0]), fe_c5 = csa(fe_c2[127:64], fe_c3[63:0], fe_c3[127:64]);
+   wire [127:0] fe_c6 = csa(fe_c4[63:0], fe_c4[127:64], fe_c5[63:0]);
+   wire [127:0] fe_c7 = csa(fe_c6[63:0], fe_c6[127:64], fe_c5[127:64]);
+   wire [127:0] fe_c8 = csa(fe_c7[63:0], fe_c7[127:64], fe_k);
+   wire [63:0]  fe_ad  = fe_c8[63:0] + fe_c8[127:64];
    wire         fe_act = ({1'b0, fe_e} >= fv_vs) & ({1'b0, fe_e} < f_vl) & (f_insn[25] | f_vm[fe_e])
                        & ({1'b0, fe_f} < fe_nf);
-   wire [63:0]  fe_x   = (fe_rl == 2'd0) ? f_rs1_val + fe_z : (fe_rl == 2'd1) ? {56'd0, fe_e, fe_act}
+   wire [63:0]  fe_x   = (fe_rl == 2'd0) ? fe_ad : (fe_rl == 2'd1) ? {56'd0, fe_e, fe_act}
                        : eg(f_vb, fe_w, fe_e[4:0]);
    wire [127:0] fe_out = ((fe_rl == 2'd3) & ~f_insn[5]) ? (fe_act ? ep(f_vd, fe_w, fe_e[4:0], f_rs1_val) : f_vd)
                        : {64'd0, fe_x};

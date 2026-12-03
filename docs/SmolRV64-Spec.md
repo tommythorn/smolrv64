@@ -1349,8 +1349,9 @@ masked unit-stride loads and stores, fault-only-first or not. After the base's m
 stride into VH3), every element and field (the fields padded to a power of two) is four uops: ADDR
 (its address into XH1), CTRL ({element, active} into XH4), the scalar LSU's access of one element
 (an inactive one is null), and INSERT into vd or, for a store, EXTRACT into VH0 before the access.
-ADDR, CTRL and INSERT or EXTRACT are the F stage's in-core ops, one cycle each (a strided ADDR's
-stride times the element is a 64 x 7 multiply there): on the 2g board (`ELEM=1` vbench) `vlse64.v`
+ADDR, CTRL and INSERT or EXTRACT are the F stage's in-core ops, one cycle each (ADDR's address is
+one carry-save sum, a strided one's stride times the element as the stride shifted by each set
+bit of it, and one carry-propagate add): on the 2g board (`ELEM=1` vbench) `vlse64.v`
 m1 (2 elements) takes 8.2 cycles, `vlse32.v` m1 (4) 14.1, `vluxei64.v` m1 7.1 and `vsse64.v` m1 8.1.
 XH1–XH4 are SH_IE's registers 33–36. At most 514 uops (e8, LMUL 8). A fault-only-first load's fault
 past element 0 is a replay at the SYSQ that first writes the element into the committed version's vl;
