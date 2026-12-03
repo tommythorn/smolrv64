@@ -148,11 +148,19 @@ module smolrv64_dslot
    // into register r of the group (u_u: VH0, VH1, at its place {vz, 0, k, r}). A store's (vse_at):
    // the move-in and the end, then doubleword k's extract into VH0 from registers ra and rb of the
    // group (u_x: VH1 as rs3, at {vz, 0, k, ra}) and its store (u_s: rs1 the base, rs2 XH0, at 8k; its
-   // data VH0, named as rs3 for the store queue's snoop and not a scheduler source)
-   wire            u_ld = ~fault_op & is_vus(s_exp, 1'b0);
-   wire            u_st = ~fault_op & is_vus(s_exp, 1'b1);
-   wire [9:0]      u_at = vle_at(ux);
-   wire [12:0]     u_as = vse_at(ux, vus_regs(s_exp, vst));
+   // data VH0, named as rs3 for the store queue's snoop and not a scheduler source). A unit-stride
+   // segment access of EMUL one or less at vz (vstart 0) cracks into the same kinds (vsg_at): a pack
+   // into field r's register, an extract from field ra's into VH0 over VH0 (rs1; field 0's over VH1,
+   // which it does not read), its uops carrying the instruction's word with mew set (vsg_word), and its
+   // spare uops ALU nops (g_n: no registers, first in every field's choice, as a fault is)
+   wire            g_ld = ~fault_op & is_vsgi(s_exp, 1'b0) & vsg_one(s_exp, vst);
+   wire            g_st = ~fault_op & is_vsgi(s_exp, 1'b1) & vsg_one(s_exp, vst);
+   wire            u_ld = (~fault_op & is_vus(s_exp, 1'b0)) | g_ld;
+   wire            u_st = (~fault_op & is_vus(s_exp, 1'b1)) | g_st;
+   wire [13:0]     g_at = vsg_at(s_exp, ux);
+   wire            g_n  = (g_ld | g_st) & g_at[13] & ~vs_off;
+   wire [9:0]      u_at = g_ld ? {g_at[12:6], g_at[2:0]} : vle_at(ux);
+   wire [12:0]     u_as = g_st ? {g_at[12:6], g_at[2:0], g_at[2:0]} : vse_at(ux, vus_regs(s_exp, vst));
    wire [1:0]      u_kd = u_st ? u_as[12:11] : u_at[9:8];
    wire            u_mi = (u_ld | u_st) & (u_kd == 2'd0);
    wire            u_en = (u_ld | u_st) & (u_kd == 2'd1);
@@ -161,13 +169,13 @@ module smolrv64_dslot
    wire            u_x  = u_st & (u_kd == 2'd2);
    wire            u_s  = u_st & (u_kd == 2'd3);
    wire [`AREG_W-1:0] u_vr = {2'b10, s_exp[11:7] + {2'b00, u_at[2:0]}};
-   wire [`AREG_W-1:0] u_va = {2'b10, s_exp[11:7] + {2'b00, u_as[5:3]}},  u_vb = {2'b10, s_exp[11:7] + {2'b00, u_as[2:0]}};
+   wire [`AREG_W-1:0] u_va = g_st ? ((u_as[5:3] == 3'd0) ? VH1 : VH0) : {2'b10, s_exp[11:7] + {2'b00, u_as[5:3]}},  u_vb = {2'b10, s_exp[11:7] + {2'b00, u_as[2:0]}};
    wire [VP_W-1:0] u_pos = {vst[VS_VZ], 7'd0, u_st ? u_as[10:3] : u_at[7:0]};
    // an element-wise access (vel_at): the base's and the stride's move-ins (e_mb, e_ms), then per element
    // and field ADDR (e_ad: XH1), CTRL (e_ct: XH4), the access (e_m) and INSERT / EXTRACT (e_u), at the
    // place {vz, SEW, the role, 0, the field, the element}
-   wire            e_ld = ~fault_op & is_vel(s_exp, 1'b0);
-   wire            e_st = ~fault_op & is_vel(s_exp, 1'b1);
+   wire            e_ld = ~fault_op & is_vel(s_exp, 1'b0) & ~g_ld;
+   wire            e_st = ~fault_op & is_vel(s_exp, 1'b1) & ~g_st;
    wire            e_op = e_ld | e_st;
    wire [12:0]     e_at = vel_at(s_exp, ux);
    wire            e_mb = e_op & (e_at[12:10] == 3'd0);
@@ -184,15 +192,15 @@ module smolrv64_dslot
    wire [7:0]      e_iw = {1'b0, e_at[6:0]} >> (3'd4 - {1'b0, vus_eew(s_exp)});
    wire [`AREG_W-1:0] e_ix = {2'b10, s_exp[24:20] + e_iw[4:0]};
    wire [VP_W-1:0] e_pos = {vst[VS_VZ], vst[9:8], e_at[11:10] - 2'd2, 1'b0, e_at[9:0]};
-   wire            m_is_fp = fault_op ? 1'b0 : ((s_exp[6:2] == 5'b10100) | (s_exp[6:2] == 5'b10000) | (s_exp[6:2] == 5'b10001) | (s_exp[6:2] == 5'b10010) | (s_exp[6:2] == 5'b10011) | (s_exp[6:2] == 5'b00001) | (s_exp[6:2] == 5'b01001));
+   wire            m_is_fp = (fault_op | g_n) ? 1'b0 : ((s_exp[6:2] == 5'b10100) | (s_exp[6:2] == 5'b10000) | (s_exp[6:2] == 5'b10001) | (s_exp[6:2] == 5'b10010) | (s_exp[6:2] == 5'b10011) | (s_exp[6:2] == 5'b00001) | (s_exp[6:2] == 5'b01001));
    wire [SEQW-1:0] m_seq = seq_in;
    wire [PCW-1:0]  m_pred_npc = q_v ? q_pnpc : pnpc;
    wire            m_fault = fault_op;
    wire [3:0]      m_fault_cause = cause;
    // an illegal uop traps as its instruction, so it keeps the instruction's word
-   wire [31:0]     m_insn = fault_op ? 32'd0 : m_illegal ? s_exp : v_vl ? vl_word(s_exp) : (v_mi | u_mi | o_mi | e_mb) ? mvin_word(s_exp)
+   wire [31:0]     m_insn = fault_op ? 32'd0 : g_n ? 32'h0000_0013 : m_illegal ? s_exp : v_vl ? vl_word(s_exp) : (v_mi | u_mi | o_mi | e_mb) ? mvin_word(s_exp)
                           : e_ms ? mvin2_word(s_exp)
-                          : u_en ? vend_word(s_exp) : v_rdvl ? vrdvl_word(s_exp) : s_exp;
+                          : u_en ? vend_word(s_exp) : v_rdvl ? vrdvl_word(s_exp) : (g_ld | g_st) ? vsg_word(s_exp) : s_exp;
    wire [UX_W-1:0] m_ux = ux;
    wire            m_ul = ul;
    // the state after: an instruction that traps changes none (the trap refetches)
@@ -202,41 +210,41 @@ module smolrv64_dslot
    wire [`AREG_W-1:0] v_xrd = {2'b00, s_exp[11:7]}, v_xrs1 = {2'b00, s_exp[19:15]};
    // the VL uop's version is the one it allocates: the state after it
    wire [VST_W-1:0] v_aft = vst_after(s_exp, vst);
-   wire [`AREG_W-1:0] m_rd = fault_op ? {`AREG_W{1'b0}} : v_vl ? (VL_ID | {3'd0, v_aft[3:0]}) : (v_rd | v_svl | v_rdvl) ? v_xrd
+   wire [`AREG_W-1:0] m_rd = (fault_op | g_n) ? {`AREG_W{1'b0}} : v_vl ? (VL_ID | {3'd0, v_aft[3:0]}) : (v_rd | v_svl | v_rdvl) ? v_xrd
                            : (v_mi | (w_ld & w_m) | (w_st & w_u)) ? VH0 : v_mu ? (v_xs ? v_xrd : v_vd)
                            : (w_ld & w_u) ? w_vr : w_st ? {`AREG_W{1'b0}} : u_mi ? VH1 : u_en ? XH0 : (u_m | u_x) ? VH0
                            : u_u ? u_vr : u_s ? {`AREG_W{1'b0}} : o_mi ? VH0 : o_u ? o_rd
                            : e_mb ? VH1 : e_ms ? VH3 : e_ad ? XH1 : e_ct ? XH4 : (e_m & e_ld) ? VH0
                            : (e_u & e_ld) ? e_vr : (e_u & e_st) ? VH0 : e_st ? {`AREG_W{1'b0}} : s_rd;
-   wire            m_rd_v = fault_op ? 1'b0 : v_vl ? 1'b0 : (v_rd | v_svl | v_rdvl) ? (s_exp[11:7] != 5'd0)
+   wire            m_rd_v = (fault_op | g_n) ? 1'b0 : v_vl ? 1'b0 : (v_rd | v_svl | v_rdvl) ? (s_exp[11:7] != 5'd0)
                            : v_mi ? 1'b1 : v_mu ? (~v_xs | (s_exp[11:7] != 5'd0))
                            : (w_ld | w_st) ? ~(w_st & w_m) : (u_ld | u_st) ? ~u_s : e_op ? ~(e_st & e_m)
                            : o_op ? (o_mi | (o_rk != 2'd1) | (s_exp[11:7] != 5'd0)) : s_rd_v;
-   wire [`AREG_W-1:0] m_rs1 = fault_op ? {`AREG_W{1'b0}} : (v_vl | v_rd) ? (v_reg ? v_xrs1 : {`AREG_W{1'b0}}) : (v_svl | v_mi | w_m) ? v_xrs1
+   wire [`AREG_W-1:0] m_rs1 = (fault_op | g_n) ? {`AREG_W{1'b0}} : (v_vl | v_rd) ? (v_reg ? v_xrs1 : {`AREG_W{1'b0}}) : (v_svl | v_mi | w_m) ? v_xrs1
                             : v_mu ? (v_vv ? v_vs1 : vmv_x(s_exp) ? VH0 : {`AREG_W{1'b0}})
                             : (w_ld & w_u) ? VH0 : w_st ? {`AREG_W{1'b0}} : (u_mi | u_m | u_s) ? v_xrs1 : u_en ? VH1
                             : u_u ? VH0 : u_x ? u_va : o_mi ? v_xrs1 : o_u ? ((o_k1 != 3'd0) ? o_rs1 : {`AREG_W{1'b0}})
                             : e_mb ? v_xrs1 : e_ms ? {2'b00, s_exp[24:20]} : e_ad ? VH1 : e_m ? XH1 : (e_u & e_ld) ? VH0
                             : e_op ? {`AREG_W{1'b0}} : s_rs1;
-   wire            m_rs1_v = (fault_op | v_rdvl) ? 1'b0 : (v_vl | v_rd) ? v_reg : (v_svl | v_mi | w_m) ? 1'b1 : v_mu ? (v_vv | vmv_x(s_exp))
+   wire            m_rs1_v = (fault_op | g_n | v_rdvl) ? 1'b0 : (v_vl | v_rd) ? v_reg : (v_svl | v_mi | w_m) ? 1'b1 : v_mu ? (v_vv | vmv_x(s_exp))
                             : (w_ld | w_st) ? w_ld : (u_ld | u_st) ? 1'b1 : o_mi ? 1'b1 : o_u ? (o_k1 != 3'd0)
                             : e_op ? (e_mb | e_ms | e_ad | e_m | (e_u & e_ld)) : s_rs1_v;
-   wire [`AREG_W-1:0] m_rs2 = (fault_op | v_set | v_mi | w_ld | u_mi | u_en) ? {`AREG_W{1'b0}} : v_svl ? {2'b00, s_exp[24:20]}
+   wire [`AREG_W-1:0] m_rs2 = (fault_op | g_n | v_set | v_mi | w_ld | u_mi | u_en) ? {`AREG_W{1'b0}} : v_svl ? {2'b00, s_exp[24:20]}
                             : v_mu ? ((v_vr | v_xs) ? v_vs2 : {`AREG_W{1'b0}}) : w_st ? (w_m ? VH0 : w_vr)
                             : (u_m | u_s) ? XH0 : u_u ? VH1 : u_x ? u_vb : o_op ? ((o_u & o_at[12]) ? o_rs2 : {`AREG_W{1'b0}})
                             : e_op ? (e_ad ? ((s_exp[27:26] == 2'b10) ? VH3 : vel_ix(s_exp) ? e_ix : {`AREG_W{1'b0}})
                                       : e_m ? XH4 : (e_u & e_st) ? e_vr : {`AREG_W{1'b0}}) : s_rs2;
-   wire            m_rs2_v = (fault_op | v_set | v_mi | w_ld | u_mi | u_en | v_rdvl) ? 1'b0 : v_svl ? 1'b1 : v_mu ? (v_vr | v_xs)
+   wire            m_rs2_v = (fault_op | g_n | v_set | v_mi | w_ld | u_mi | u_en | v_rdvl) ? 1'b0 : v_svl ? 1'b1 : v_mu ? (v_vr | v_xs)
                             : (w_st | u_ld | u_st) ? 1'b1 : o_op ? (o_u & o_at[12])
                             : e_op ? ((e_ad & ((s_exp[27:26] == 2'b10) | vel_ix(s_exp))) | e_m | (e_u & e_st)) : s_rs2_v;
-   wire [`AREG_W-1:0] m_rs3 = (fault_op | v_set | v_mv | w_ld | w_st | u_ld | u_mi | u_en) ? {`AREG_W{1'b0}}
+   wire [`AREG_W-1:0] m_rs3 = (fault_op | g_n | v_set | v_mv | w_ld | w_st | u_ld | u_mi | u_en) ? {`AREG_W{1'b0}}
                             : u_x ? VH1 : u_s ? VH0 : o_op ? ((o_u & o_at[8]) ? {2'b10, 5'd0} : (o_u & o_at[25]) ? VH2 : {`AREG_W{1'b0}})
                             : e_op ? ((e_st & e_m) ? VH0 : ((e_ct | (e_u & e_ld)) & ~s_exp[25]) ? {2'b10, 5'd0} : {`AREG_W{1'b0}}) : s_rs3;
-   wire            m_rs3_v = (fault_op | v_set | v_mv | w_ld | w_st | u_ld | u_mi | u_en | u_s | v_rdvl) ? 1'b0 : u_x ? 1'b1
+   wire            m_rs3_v = (fault_op | g_n | v_set | v_mv | w_ld | w_st | u_ld | u_mi | u_en | u_s | v_rdvl) ? 1'b0 : u_x ? 1'b1
                             : o_op ? (o_u & (o_at[8] | o_at[25])) : e_op ? ((e_ct | (e_u & e_ld)) & ~s_exp[25]) : s_rs3_v;
    // a whole-register access's chunk is at rs1 + 16 * register + 8 * chunk, a unit-stride load's
    // doubleword k at 8k from the base's doubleword
-   wire [63:0]     m_imm = (fault_op | v_rdvl) ? 64'd0 : v_rd ? (v_reg ? {56'd0, v_max} : {56'd0, v_imm})
+   wire [63:0]     m_imm = (fault_op | g_n | v_rdvl) ? 64'd0 : v_rd ? (v_reg ? {56'd0, v_max} : {56'd0, v_imm})
                          : v_mv ? {{(64-VP_W){1'b0}}, v_pos} : w_m ? {57'd0, ux[4:1], 3'd0}
                          : w_u ? {{(64-VP_W){1'b0}}, w_pos} : u_m ? {56'd0, u_at[7:3], 3'd0}
                          : u_s ? {56'd0, u_as[10:6], 3'd0}
@@ -245,14 +253,14 @@ module smolrv64_dslot
    wire [31:0]     m_imm32 = m_imm[31:0];
    assign imm_wide = m_imm[63:32] != {32{m_imm[31]}};
    // the rd uop: minu rd, rs1, VLMAX, or rd = the constant vl
-   wire [5:0]      m_alu_op = v_rd ? (v_reg ? `ALU_MINU : `ALU_ADD) : s_alu_op;
-   wire            m_alu_w = (fault_op | v_rd) ? 1'b0 : s_alu_w;
-   wire            m_alu_uw = (fault_op | v_rd) ? 1'b0 : s_alu_uw;
-   wire [1:0]      m_op1_sel = fault_op ? 2'd0 : v_rd ? (v_reg ? 2'd0 : 2'd2) : s_op1_sel;   // OP1_RS1 / OP1_ZERO
-   wire            m_op2_imm = fault_op ? 1'b0 : v_rd ? 1'b1 : s_op2_imm;
+   wire [5:0]      m_alu_op = g_n ? `ALU_ADD : v_rd ? (v_reg ? `ALU_MINU : `ALU_ADD) : s_alu_op;
+   wire            m_alu_w = (fault_op | g_n | v_rd) ? 1'b0 : s_alu_w;
+   wire            m_alu_uw = (fault_op | g_n | v_rd) ? 1'b0 : s_alu_uw;
+   wire [1:0]      m_op1_sel = fault_op ? 2'd0 : g_n ? 2'd2 : v_rd ? (v_reg ? 2'd0 : 2'd2) : s_op1_sel;   // OP1_RS1 / OP1_ZERO
+   wire            m_op2_imm = fault_op ? 1'b0 : g_n ? 1'b1 : v_rd ? 1'b1 : s_op2_imm;
    wire            m_res_link = fault_op ? 1'b0 : s_res_link;
-   wire            m_is_mem = fault_op ? 1'b0 : (w_ld | w_st) ? w_m : (u_ld | u_st) ? (u_m | u_s) : e_op ? e_m : s_is_mem;
-   wire            m_is_store = fault_op ? 1'b0 : (w_ld | w_st) ? (w_st & w_m) : (u_ld | u_st) ? u_s : e_op ? (e_st & e_m) : s_is_store;
+   wire            m_is_mem = (fault_op | g_n) ? 1'b0 : (w_ld | w_st) ? w_m : (u_ld | u_st) ? (u_m | u_s) : e_op ? e_m : s_is_mem;
+   wire            m_is_store = (fault_op | g_n) ? 1'b0 : (w_ld | w_st) ? (w_st & w_m) : (u_ld | u_st) ? u_s : e_op ? (e_st & e_m) : s_is_store;
    wire [1:0]      m_mem_size = (w_ld | w_st | u_ld | u_st) ? 2'd3 : e_op ? vel_eew(s_exp, vst) : s_mem_size;   // a chunk is an FLD's or FSD's
    wire            m_mem_signed = (w_ld | w_st | u_ld | u_st | e_op) ? 1'b0 : s_mem_signed;
    wire            m_is_branch = fault_op ? 1'b0 : s_is_branch;

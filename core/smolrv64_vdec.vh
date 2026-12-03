@@ -179,14 +179,14 @@ function automatic [1:0] vus_eew(input [31:0] i);  // log2 of its element's byte
    vus_eew = i[14] ? i[13:12] : 2'd0;
 endfunction
 // its registers, EMUL (one for a fractional EMUL), or 0: illegal (EMUL above 8 or below 1/8, vill, the
-// group past v31)
+// group past v31; a segment access's nf groups of one)
 function automatic [3:0] vus_regs(input [31:0] i, input [VST_W-1:0] s);
    reg signed [4:0] el;
    reg [3:0]        n;
    begin
       el = $signed({3'b000, vus_eew(i)}) - $signed({3'b000, s[9:8]}) + $signed({s[7], s[7], s[7:5]});
       n  = (el <= 0) ? 4'd1 : (4'd1 << el[1:0]);
-      vus_regs = (s[13] | (el > 3) | (el < -3) | (({1'b0, i[11:7]} + {2'b00, n}) > 6'd32)) ? 4'd0 : n;
+      vus_regs = (s[13] | (el > 3) | (el < -3) | (({1'b0, i[11:7]} + {2'b00, n} + {3'b000, i[31:29]}) > 6'd32)) ? 4'd0 : n;
       if (is_vlm(i)) vus_regs = s[13] ? 4'd0 : 4'd1;
    end
 endfunction
@@ -229,6 +229,55 @@ function automatic [12:0] vse_at(input [UX_W-1:0] ux, input [3:0] e);
    end
 endfunction
 
+// THE UNIT-STRIDE SEGMENT ACCESSES, vlseg<nf>e<eew>.v, vlseg<nf>e<eew>ff.v and vsseg<nf>e<eew>.v (nf
+// 2 .. 8, vm = 1, mew 0) of EMUL one or less, as a unit-stride access of the segments' bytes: the
+// access is bytes [o, o + vl * nf * EEW) (it cracks so at vz alone: vstart is 0), doubleword k = 0 ..
+// 2 * nf of it into or from field f's register vd + f, whose byte q is the access's byte ((q >> EEW)
+// * nf + f) << EEW | q mod EEW. Its uops are a unit-stride access's kinds (vsg_at), in runs of S =
+// 2^vsg_ls (nf + 1 rounded up, so a uop's index splits by shifts; the spare ones are ALU nops),
+// and carry the instruction's word with mew set (vsg_word), which no instruction is. EMUL above one,
+// masked, or not at vz, is element-wise.
+function automatic is_vsgi(input [31:0] i, input st);   // the instruction
+   is_vsgi = (i[6:0] == (st ? 7'b0100111 : 7'b0000111))
+           & ((i[14:12] == 3'b000) | (i[14] & (i[13:12] != 2'b00)))
+           & (i[31:29] != 3'd0) & (i[28:25] == 4'b0001)
+           & ((i[24:20] == 5'd0) | (~st & (i[24:20] == 5'b10000)));
+endfunction
+function automatic vsg_one(input [31:0] i, input [VST_W-1:0] s);   // ...of EMUL one or less, at vz
+   reg signed [4:0] el;
+   begin
+      el = $signed({3'b000, vus_eew(i)}) - $signed({3'b000, s[9:8]}) + $signed({s[7], s[7], s[7:5]});
+      vsg_one = (el <= 0) & s[VS_VZ];
+   end
+endfunction
+function automatic [31:0] vsg_word(input [31:0] i);
+   vsg_word = i | 32'h1000_0000;
+endfunction
+function automatic is_vsg(input [31:0] i, input st);   // a uop's word
+   is_vsg = (i[6:0] == (st ? 7'b0100111 : 7'b0000111))
+          & ((i[14:12] == 3'b000) | (i[14] & (i[13:12] != 2'b00)))
+          & (i[31:29] != 3'd0) & (i[28:25] == 4'b1001);
+endfunction
+function automatic [2:0] vsg_ls(input [31:0] i);      // log2 of a doubleword's uops
+   vsg_ls = (i[31:29] <= 3'd2) ? 3'd2 : (i[31:29] <= 3'd6) ? 3'd3 : 3'd4;
+endfunction
+// uop ux, in a unit-stride access's encodings (vle_at, vse_at): group g = ux >> vsg_ls of S uops; group 0
+// is the move-in, the end, then spares; group k + 1 is doubleword k's: a load's spares, its load, then a
+// pack into each field f (r = f); a store's spares, an extract from each field f (ra = rb = f), then its
+// store. A spare is an ALU nop. (2 * nf + 2) * S uops.
+function automatic [13:0] vsg_at(input [31:0] i, input [UX_W-1:0] ux);   // {spare, kind, k, f}, kind as vle_at's
+   reg [UX_W-1:0] g;
+   reg [4:0]      sl, s0, sm, k;
+   begin
+      sm = (5'd1 << vsg_ls(i)) - 5'd1;
+      g  = ux >> vsg_ls(i);  sl = ux[4:0] & sm;  k = g[4:0] - 5'd1;
+      s0 = sm - ({2'b00, i[31:29]} + 5'd1);                  // a load's load, a store's first extract
+      if (g == {UX_W{1'b0}})                    vsg_at = {sl > 5'd1, sl == 5'd1 ? 2'd1 : 2'd0, 11'd0};
+      else if (sl < s0)                         vsg_at = {1'b1, 2'd0, 11'd0};
+      else if (i[5] ? (sl == sm) : (sl == s0))  vsg_at = {1'b0, i[5] ? 2'd3 : 2'd2, k, 6'd0};
+      else                                      vsg_at = {1'b0, i[5] ? 2'd2 : 2'd3, k, 3'd0, i[5] ? sl[2:0] - s0[2:0] : sl[2:0] - s0[2:0] - 3'd1};
+   end
+endfunction
 // THE ELEMENT-WISE ACCESSES: strided (mop 10), indexed (01, 11), the segments (nf > 1) and a masked
 // unit-stride one, fault-only-first (lumop 10000) or not. Each element and field of the group is four uops
 // through the scalar LSU after the base's move-in into VH1 (a strided one's stride into VH3 too): ADDR
@@ -314,6 +363,8 @@ function automatic [UX_W:0] uop_count(input [31:0] i, input [VST_W-1:0] s, input
                 : ((is_vlr(i) | is_vsr(i)) & ~vwr_past(i, vs)) ? n - vwr_s0(i, vs)
                 : (is_vus(i, 1'b0) & (vus_regs(i, s) != 4'd0)) ? {{(UX_W-3){1'b0}}, vus_regs(i, s)} * 5 + 3
                 : (is_vus(i, 1'b1) & (vus_regs(i, s) != 4'd0)) ? {{(UX_W-3){1'b0}}, vus_regs(i, s)} * 4 + 4
+                : ((is_vsgi(i, 1'b0) | is_vsgi(i, 1'b1)) & vsg_one(i, s) & (vel_regs(i, s) != 4'd0))
+                  ? ({{(UX_W-3){1'b0}}, i[31:29], 1'b0} + 4) << vsg_ls(i)                 // 2 nf + 1 doublewords and group 0
                 : ((is_vel(i, 1'b0) | is_vel(i, 1'b1)) & (vel_regs(i, s) != 4'd0)) ? vel_n(i, s)
                 : 1;
    end
@@ -364,9 +415,10 @@ function automatic [31:0] mvin_word(input [31:0] i);
 endfunction
 // THE END UOP's internal word (a unit-stride access's uop 1): an OPMVV op with vs1 11111, which no
 // instruction is (VWXUNARY0), so decode_fp calls it the vector unit's with an x-register result; vs2
-// holds log2 EEW. The F stage writes XH0 = {o + vstart * EEW, o + vl * EEW} from VH1's low bits.
+// holds log2 EEW and rd nf - 1. The F stage writes XH0 = {o + vstart * nf * EEW, o + vl * nf * EEW}
+// from VH1's low bits.
 function automatic [31:0] vend_word(input [31:0] i);
-   vend_word = {6'b010000, 1'b1, 2'b00, is_vlm(i), vus_eew(i), 5'b11111, 3'b010, 5'd0, 7'b1010111};   // vs2: {vlm, EEW}
+   vend_word = {6'b010000, 1'b1, 2'b00, is_vlm(i), vus_eew(i), 5'b11111, 3'b010, 2'b00, i[31:29], 7'b1010111};   // vs2: {vlm, EEW}
 endfunction
 function automatic is_vend(input [31:0] i);
    is_vend = (i[6:0] == 7'b1010111) & (i[14:12] == 3'b010) & (i[31:26] == 6'b010000) & (i[19:15] == 5'b11111);

@@ -381,7 +381,11 @@ void step_compare(const SimmervRetire& dut, uint64_t mtimecmp, bool seip) {
     const bool rdvl_ok = (dut.insn & 0xfffff07fu) == 0x420f2057u &&
                          (ref.insn & 0xfff8207fu) == 0xc2002073u &&
                          ((dut.insn ^ ref.insn) & 0xf80u) == 0;
-    const bool insn_ok = ref_compressed || irq_op_sync_trap || rdvl_ok ||
+    // A unit-stride segment access's uops report its word with mew set (smolrv64_vdec.vh vsg_word):
+    // LOAD-FP or STORE-FP, nf > 1, mop 00, vm 1.
+    const bool vsg_ok = (dut.insn ^ ref.insn) == 0x10000000u && (ref.insn & 0x1e00005fu) == 0x02000007u &&
+                        (ref.insn >> 29) != 0;
+    const bool insn_ok = ref_compressed || irq_op_sync_trap || rdvl_ok || vsg_ok ||
                          (canon_insn(dut.insn) == canon_insn(ref.insn));
     const bool rdval_ok = dut.rd_kind == 0 || dut.rd_val == ref.rd_val;
 

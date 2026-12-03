@@ -970,7 +970,7 @@ module smolrv64_core
       // (smolrv64_sq's snoop), so the scheduler does not wait on it: the store issues on its address.
       // ...but a unit-stride vector store's rs2 is XH0, its doubleword's bounds: it waits on that, and
       // its data, the queue's operand, is its rs3 (VH0), not a scheduler source
-      wire       vus_st = (is_vus(q_insn, 1'b1) | is_vel(q_insn, 1'b1)) & q_is_mem;
+      wire       vus_st = (is_vus(q_insn, 1'b1) | is_vsg(q_insn, 1'b1) | is_vel(q_insn, 1'b1)) & q_is_mem;
       wire [2:0] srdy = {pr3 | ~q_rs3_v, pr2 | ~q_rs2_v | (st_nb & ~vus_st), pr1 | ~q_rs1_v};
       // a VL uop's destination is its version's entry of the VL file, never renamed: rd names it
       wire vlu = ~q_rd_v & ~q_illegal & (q_rd[`AREG_W-1 -: 3] == VL_ID[6:4]);
@@ -1531,7 +1531,7 @@ module smolrv64_core
    // a vector access's side, beside its address: {a vector access, fault-only-first, its bytes, the
    // first one's offset, its element} (M's record of a plain load or store has no instruction word to
    // tell it by)
-   localparam integer VXW = 16;
+   localparam integer VXW = 19;
    wire [63:0]           l_wb [0:NL-1], l_qval [0:NL-1], l_res [0:NL-1], l_mres [0:NL-1], l_rs2 [0:NL-1];
    wire                  l_we [0:NL-1], l_qv [0:NL-1], l_wv [0:NL-1], l_cti [0:NL-1], l_mis [0:NL-1];
    wire [NL-1:0]         l_wk;
@@ -1690,7 +1690,7 @@ module smolrv64_core
                    gl, ps1, q_pc, dmem_rvalid_c, dmem_rtag_resp, lq_l_prd, ld_land_fast, u_lsu.r_kill, rob, dead(rob));
          if (sp1 & ~(is_lmem(q_insn) & sv_v))
             $fatal(1, "core: lane %0d issued a speculative op that generates no address, or without a verdict (pc=%h)", gl, q_pc);
-         if (q_rs2_v & ~pnd_q[3*IW + 2*gl + 1] & ~(q_is_store & is_lmem(q_insn) & ~is_vus(q_insn, 1'b1) & ~is_vel(q_insn, 1'b1)))
+         if (q_rs2_v & ~pnd_q[3*IW + 2*gl + 1] & ~(q_is_store & is_lmem(q_insn) & ~is_vus(q_insn, 1'b1) & ~is_vsg(q_insn, 1'b1) & ~is_vel(q_insn, 1'b1)))
             $fatal(1, "core: lane %0d executed with rs2 p%0d still pending (rob=%0d)", gl, ps2, rob);
       end
       wire sys  = is_sysq(q_insn, q_illegal, q_fault);   // a system op or a trap: the SYSQ's, nothing here
@@ -1853,8 +1853,10 @@ module smolrv64_core
       // there writes into vstart. A whole-register chunk is all active, at its address, its element its
       // offset's; an element-wise access's is its own size (15) or none, its element XH4's. A
       // fault-only-first load's access, unit-stride or element-wise, says so: its fault past element 0
-      // is the trim.
-      wire        vus  = is_vus(q_insn, 1'b0) | is_vus(q_insn, 1'b1);
+      // is the trim. A segment access's element counts fields (nf - 1 rides with it: the fault's
+      // segment is the element / nf).
+      wire        vsg  = is_vsg(q_insn, 1'b0) | is_vsg(q_insn, 1'b1);
+      wire        vus  = is_vus(q_insn, 1'b0) | is_vus(q_insn, 1'b1) | vsg;
       wire        vel  = is_vel(q_insn, 1'b0) | is_vel(q_insn, 1'b1);   // element-wise: rs2 is XH4, {element, active}
       wire [1:0]  vew  = q_insn[14] ? q_insn[13:12] : 2'd0;
       wire [11:0] vdk  = q_imm[11:0];
@@ -1864,7 +1866,7 @@ module smolrv64_core
       wire [11:0] vlel = (vus ? vlo - {9'd0, rs1[2:0]} : vdk) >> vew;
       assign l_vx[gl]  = {is_vecins(q_insn), is_vff(q_insn),
                           vus ? ((vlo < vhi) ? vcn[3:0] : 4'd0) : vel ? (rs2[0] ? 4'd15 : 4'd0) : 4'd8,
-                          vus ? vlo[2:0] : addr[2:0], vel ? rs2[7:1] : vlel[6:0]};
+                          vsg ? q_insn[31:29] : 3'd0, vus ? vlo[2:0] : addr[2:0], vel ? rs2[7:1] : vlel[6:0]};
       assign l_addr[gl] = vus ? {addr[63:3], 3'b000} : addr;    assign l_tgt[gl] = target;   assign l_ttgt[gl] = taken_tgt;
       assign l_red[gl] = red;      assign l_taken[gl] = taken;
       assign l_qvv[gl] = qv;  assign l_qprdv[gl*RN_PBITS +: RN_PBITS] = qprd;  assign l_qvalv[gl*64 +: 64] = qval;
@@ -2034,13 +2036,13 @@ module smolrv64_core
    // element (vstart), {offset, element}
    reg  [63:0] fva_l [0:LQ_N-1];
    reg  [63:0] fva_s [0:SQ_N-1];
-   reg  [10:0] fve_l [0:LQ_N-1];   // {fault-only-first, offset, element}
-   reg  [9:0]  fve_s [0:SQ_N-1];
+   reg  [13:0] fve_l [0:LQ_N-1];   // {fault-only-first, nf - 1, offset, element}
+   reg  [12:0] fve_s [0:SQ_N-1];
    always @(posedge clk) begin
-      if (m_lq_fill) begin fva_l[m_lq_idx] <= m_addr;  fve_l[m_lq_idx] <= m_vacc ? {m_vx[VXW-2], m_vx[9:0]} : 11'd0; end
+      if (m_lq_fill) begin fva_l[m_lq_idx] <= m_addr;  fve_l[m_lq_idx] <= m_vacc ? {m_vx[VXW-2], m_vx[12:0]} : 14'd0; end
       // (a vector store's VA is its first active byte's: the store queue's own)
       if (m_sq_fill) begin
-         fva_s[m_sq_tag] <= m_vacc ? {m_addr[63:3], m_vx[7 +: 3]} : m_addr;  fve_s[m_sq_tag] <= m_vacc ? m_vx[9:0] : 10'd0;
+         fva_s[m_sq_tag] <= m_vacc ? {m_addr[63:3], m_vx[7 +: 3]} : m_addr;  fve_s[m_sq_tag] <= m_vacc ? m_vx[12:0] : 13'd0;
       end
    end
    wire                wk_cur_dead = wk_lk_st ? sq_kmask[sq_k_idx] : lq_kmask[wk_lk_li];
@@ -2968,6 +2970,23 @@ module smolrv64_core
    reg [3:0]          qfr_fc;
    reg [63:0]         qfr_va;
    reg [10:0]         qfr_ve;            // ...and a vector access's {fault-only-first, offset, element} (fve_*)
+   // a fault's element: a segment access's counts fields, so its segment is the element / nf
+   function automatic [10:0] vfe_seg(input [13:0] v);
+      reg [6:0] e;
+      begin
+         case (v[12:10])
+           3'd0:    e = v[6:0];
+           3'd1:    e = v[6:0] >> 1;
+           3'd2:    e = v[6:0] / 7'd3;
+           3'd3:    e = v[6:0] >> 2;
+           3'd4:    e = v[6:0] / 7'd5;
+           3'd5:    e = v[6:0] / 7'd6;
+           3'd6:    e = v[6:0] / 7'd7;
+           default: e = v[6:0] >> 3;
+         endcase
+         vfe_seg = {v[13], v[9:7], e};
+      end
+   endfunction
    reg [38:0]         qfr_pc;
    reg [SEQW-1:0]     qfr_seq;
    initial qfr_v = 1'b0;
@@ -2977,7 +2996,7 @@ module smolrv64_core
       qfr_rob <= qf_sq ? sq_f_rob : lq_f_rob;
       qfr_fc  <= qf_sq ? sq_f_fc  : lq_f_fc;
       qfr_va  <= qf_sq ? fva_s[sq_k_idx] : fva_l[lq_f_idx];   // the faulting load; the faulting store is the first uncommitted
-      qfr_ve  <= qf_sq ? {1'b0, fve_s[sq_k_idx]} : fve_l[lq_f_idx];
+      qfr_ve  <= vfe_seg(qf_sq ? {1'b0, fve_s[sq_k_idx]} : fve_l[lq_f_idx]);
       {qfr_seq, qfr_pc} <= hps_c[rob_head_idx[ROB_CB-1:0]];
    end
    // The faulting entry is the ROB head, so anything else in the SYSQ (a CSR op waiting for the
@@ -3365,12 +3384,12 @@ module smolrv64_core
    wire [1:0]   fv_sew = f_vpos[14:13];
    wire         fv_v   = (f_insn[6:0] == 7'b1010111);                // a move (OP-V)
    wire         fv_pk  = is_vlr(f_insn);                                          // a whole-register pack
-   wire         fv_up  = is_vus(f_insn, 1'b0);                                    // a unit-stride pack
+   wire         fv_up  = is_vus(f_insn, 1'b0) | is_vsg(f_insn, 1'b0);             // a unit-stride or segment pack
    wire         fv_el  = is_vel(f_insn, 1'b0) | is_vel(f_insn, 1'b1);             // an element-wise access's
    wire         fv_en  = is_vend(f_insn);                                         // a unit-stride access's end
    wire         fv_rv  = is_vrdvl(f_insn);                                        // csrr rd, vl: its version's vl
    wire         fv_ex  = is_vsr(f_insn);                                          // a whole-register extract
-   wire         fv_ux  = is_vus(f_insn, 1'b1);                                    // a unit-stride extract
+   wire         fv_ux  = is_vus(f_insn, 1'b1) | is_vsg(f_insn, 1'b1);             // a unit-stride or segment extract
    wire         fv_h   = f_vpos[4];                                  // ...its chunk
    wire [1:0]   fv_esz = fv_pk ? fv_f3[1:0] : fv_sew;                // an element's log2 bytes
    wire [7:0]   fv_vs  = f_vpos[VP_VZ] ? 8'd0 : {1'b0, csr_vstart};  // vz: vstart is 0
@@ -3719,14 +3738,57 @@ module smolrv64_core
          $fatal(1, "smolrv64_core: a vector FPU result with no vector element in flight");
    end
    // A UNIT-STRIDE ACCESS's bytes, counted from b - o (b the base, o = b mod 8, VH1's low bits): the
-   // access is bytes [o + vstart * EEW, o + vl * EEW). Its end uop returns those bounds into XH0; its
-   // pack of doubleword k (VH0, bytes [8k, 8k + 8)) into register r of the group writes the register's
-   // bytes it holds that are in the access, byte p being the access's byte o + 16r + p.
+   // access is bytes [o + vstart * EEW, o + vl * nf * EEW), nf 1 but for a segment access (vstart
+   // is 0 there: smolrv64_vdec.vh vsg_*). Its end uop returns those bounds into XH0; its pack of
+   // doubleword k (VH0, bytes [8k, 8k + 8)) into register r of the group, or a segment's field f (its
+   // only register), writes the register's bytes of elements at or past vstart and below vl that are
+   // in the doubleword: byte q is the access's byte t_q = 16r + q, a segment's ((q >> EEW) * nf + f)
+   // << EEW | q mod EEW, at t_q + o - 8k in the doubleword ({-k, o} appended: one adder). A
+   // segment's extract of field f puts those bytes of its register into VH0 over the previous field's
+   // (rs1; field 0 over nothing), VH0's byte 0 being the doubleword's first active byte, as a store
+   // takes it: o in doubleword 0, else byte 0.
+   wire         fv_sg  = is_vsg(f_insn, 1'b0) | is_vsg(f_insn, 1'b1);     // a segment access's pack or extract
    wire [1:0]   fv_ew  = f_insn[14] ? f_insn[13:12] : 2'd0;               // a unit-stride access's log2 EEW
    wire [10:0]  fv_s   = {3'd0, fv_vs} << (fv_en ? f_insn[21:20] : fv_ew);  // its first byte, from b
+   // vl * nf (the end uop's rd holds nf - 1), a select among its multiples
+   reg  [10:0]  fv_vn;
+   always @* case (f_insn[9:7])
+      3'd0:    fv_vn = {3'd0, f_vl};
+      3'd1:    fv_vn = {2'd0, f_vl, 1'b0};
+      3'd2:    fv_vn = {2'd0, f_vl, 1'b0} + {3'd0, f_vl};
+      3'd3:    fv_vn = {1'd0, f_vl, 2'b0};
+      3'd4:    fv_vn = {1'd0, f_vl, 2'b0} + {3'd0, f_vl};
+      3'd5:    fv_vn = {1'd0, f_vl, 2'b0} + {2'd0, f_vl, 1'b0};
+      3'd6:    fv_vn = {f_vl, 3'b0} - {3'd0, f_vl};
+      default: fv_vn = {f_vl, 3'b0};
+   endcase
    wire [10:0]  fv_b   = (fv_en ? f_insn[22] : is_vlm(f_insn)) ? ({3'd0, f_vl} + 11'd7) >> 3   // ...and its end (vlm/vsm:
-                       : {3'd0, f_vl} << (fv_en ? f_insn[21:20] : fv_ew);                    // ceil(vl / 8) bytes)
+                       : (fv_en ? fv_vn : {3'd0, f_vl}) << (fv_en ? f_insn[21:20] : fv_ew);  // ceil(vl / 8) bytes)
+   wire [8:0]   fv_pv  = is_vlm(f_insn) ? ({1'b0, f_vl} + 9'd7) >> 3 : {1'b0, f_vl};   // a pack's elements end
    wire [2:0]   fv_o   = fv_en ? f_rs1_val[2:0] : fv_ux ? f_rs3_val[2:0] : f_rs2_val[2:0];
+   wire [2:0]   fv_r   = fv_sg ? 3'd0 : f_vpos[2:0];
+   wire [2:0]   fv_f   = f_vpos[2:0];
+   wire [8:0]   fv_nk  = 9'd0 - {4'd0, f_vpos[7:3]};
+   wire [11:0]  fv_ko  = {fv_nk, (fv_sg & fv_ux & (f_vpos[7:3] == 5'd0)) ? 3'd0 : fv_o};   // o - 8k
+   reg  [11:0]  fv_iq [0:15];                                            // register byte q's offset in doubleword k
+   reg  [6:0]   fv_tq;
+   reg  [63:0]  fv_gx;                                                   // a segment extract's VH0
+   reg  [7:0]   fv_sd;
+   reg          fv_sh;
+   integer      fvq, fvj;
+   always @* begin
+      for (fvq = 0; fvq < 16; fvq = fvq + 1) begin
+         fv_tq = ((({3'd0, fvq[3:0]} >> fv_ew) * {3'd0, {1'b0, f_insn[31:29]} + 4'd1}) << fv_ew)
+               + ({3'd0, fvq[3:0]} & ((7'd1 << fv_ew) - 7'd1)) + ({4'd0, fv_f} << fv_ew);
+         fv_iq[fvq] = (fv_sg ? {5'd0, fv_tq} : {5'd0, f_vpos[2:0], fvq[3:0]}) + fv_ko;
+      end
+      for (fvj = 0; fvj < 8; fvj = fvj + 1) begin
+         fv_sd = 8'd0;  fv_sh = 1'b0;
+         for (fvq = 0; fvq < 16; fvq = fvq + 1)
+            if (fv_iq[fvq] == fvj[11:0]) begin fv_sd = fv_sd | f_vb[fvq*8 +: 8];  fv_sh = 1'b1; end
+         fv_gx[fvj*8 +: 8] = fv_sh ? fv_sd : (fv_f == 3'd0) ? 8'd0 : f_rs1_val[fvj*8 +: 8];
+      end
+   end
    // a store's extract of doubleword k: its first active byte, at max(o + vstart * EEW, 8k), is the
    // group's byte 8k + lo - o, which is byte w of {rb, ra} (registers ra and ra + 1 or ra itself); VH0
    // takes it and the seven after it
@@ -3738,17 +3800,16 @@ module smolrv64_core
    reg  [7:0]   fv_ei;
    reg  [6:0]   fv_mi;                                                   // a byte's element
    reg          fv_off;                                                  // ...masked off
-   reg  [10:0]  fv_g;                                                    // a byte's offset from b
-   reg  [11:0]  fv_i;                                                    // ...and in doubleword k
+   reg  [7:0]   fv_pe;                                                   // a pack's byte's element
    integer      fvb;
    always @* for (fvb = 0; fvb < 16; fvb = fvb + 1) begin
       fv_ei = {1'b0, f_vpos[2:0], fvb[3:0]} >> fv_esz;
       fv_mi  = {f_vpos[2:0], fvb[3:0]} >> fv_sew;                       // ...at SEW, from flops
       fv_off = ~f_insn[25] & ~f_vm[fv_mi];
-      fv_g  = {4'd0, f_vpos[2:0], fvb[3:0]};
-      fv_i  = {1'b0, fv_g} + {9'd0, fv_o} - {4'd0, f_vpos[7:3], 3'd0};
+      fv_pe = {1'b0, fv_r, fvb[3:0]} >> fv_ew;
       if (fv_up)
-         fv_res[fvb*8 +: 8] = ((fv_i < 12'd8) & (fv_g >= fv_s) & (fv_g < fv_b)) ? f_rs1_val[fv_i[2:0]*8 +: 8] : f_vd[fvb*8 +: 8];
+         fv_res[fvb*8 +: 8] = ((fv_iq[fvb] < 12'd8) & (fv_pe >= fv_vs) & ({1'b0, fv_pe} < fv_pv))
+                            ? f_rs1_val[fv_iq[fvb][2:0]*8 +: 8] : f_vd[fvb*8 +: 8];
       else
          fv_res[fvb*8 +: 8] = ((fv_ei >= fv_vs) & ({1'b0, fv_ei} < fv_evl) & (~fv_pk | (fvb[3] == fv_h)) & ~(fv_id & fv_off))
                             ? ((fv_mg & fv_off) ? f_vb[fvb*8 +: 8]
@@ -3782,7 +3843,7 @@ module smolrv64_core
                       : fv_op ? (vu_xsel ? vu_xr : vu_res[63:0])   // a vector uop (its high half: icr_hi)
                       : fv_el ? fe_out[63:0]
                       : fv_xs ? fv_x : fv_rv ? {56'd0, f_vl} : fv_ex ? (fv_h ? f_vb[127:64] : f_vb[63:0])
-                      : fv_ux ? fv_win[63:0]
+                      : fv_ux ? (fv_sg ? fv_gx : fv_win[63:0])
                       : fv_en ? {21'd0, fv_s + {8'd0, fv_o}, 21'd0, fv_b + {8'd0, fv_o}}
                       : (fv_q & (fv_op6 == 6'b001100) & ~f_vpos[8]) ? vq_g1 : fv_out[63:0];   // a gather's first pass
         default: fi_res = 64'd0;
