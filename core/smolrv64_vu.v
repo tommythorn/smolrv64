@@ -10,7 +10,8 @@
 // xsel: an x-register's or VH2's), and whether a fixed-point element saturated (sat: vxsat's sticky
 // bit). The moves, the packs and extracts of the memory accesses, the unit-stride end, an
 // element-wise access's uops, the mask-logical operations, vcpop, vfirst, vmerge, vid.v, vzext,
-// vsext and the FP moves (vfmv.f.s, vfmv.s.f, vfmv.v.f, vfmerge) stay smolrv64_core's.
+// vsext and the FP moves (vfmv.f.s, vfmv.s.f, vfmv.v.f, vfmerge) stay smolrv64_core's; the
+// multiplies, divides and shifts (vsll .. vssra, the narrowing ones and the clips) are smolrv64_vmd's.
 //
 // Element e of a group of SEW (1 << sew bytes) is element e mod n of register e / n, n = 16 >> sew;
 // uop r writes register r. An element is ACTIVE when it is at or past vstart, below vl and, for a
@@ -18,7 +19,7 @@
 // a uop per destination register r and source register q (vb is vs2's register q), each writing the
 // elements of r whose rank among vs1's set bits below vl falls in r.
 //
-// THE WALK: step j (a cycle) is the register's element j (a widening or narrowing uop's j of n / 2),
+// THE WALK: step j (a cycle) is the register's element j (a widening uop's j of n / 2),
 // in two stages: the operand stage extracts element j's operands into registers, and the step
 // computes and places element jq a cycle behind. The destination so far, the running value (a
 // reduction's, viota's or vcompress's count) and the saturation are registers between steps, their
@@ -60,7 +61,6 @@ module smolrv64_vu
    wire       fvi = (f3 == 3'b011);
    wire       vz  = pos[15];
    wire [1:0] sew = pos[14:13];
-   wire       ph  = pos[9];
    wire       px  = pos[8];
    wire [2:0] pq  = pos[5:3];
    wire [2:0] pr  = pos[2:0];
@@ -75,10 +75,9 @@ module smolrv64_vu
    wire c_wsll = opi & (f6 == 6'b110101);
    wire c_wide = (opm & (f6[5:3] == 3'b110)) | c_wsll;
    wire c_wv   = opm & (f6[5:2] == 4'b1101);                       // a .w form: vs2 is wide
-   wire c_nar  = opi & (f6[5:2] == 4'b1011);
    wire c_cmpr = opm & (f6 == 6'b010111);
-   // the immediate is unsigned for the shifts, clips and rotates
-   wire        imu = (f6[5:3] == 3'b101) | (f6 == 6'b100101) | (f6[5:1] == 5'b01010) | c_wsll;
+   // the immediate is unsigned for the rotates and vwsll
+   wire        imu = (f6[5:1] == 5'b01010) | c_wsll;
    wire [63:0] scal = fvi ? (imu ? {59'd0, f1} : {{59{f1[4]}}, f1}) : s1;
 
    // the rounding increment of v >> d, by vxrm (the spec's roundoff)
@@ -130,11 +129,11 @@ module smolrv64_vu
    endfunction
    // {saturated, result} of an element-wise operation at width w (x vs2's element, y the second
    // operand's, both zero-extended), c v0's bit (a carry or borrow in, vmerge's select); fsh is the
-   // step's shifter's result for this operation and ri its rounding increment. ONE ADDER, 65 bits:
+   // step's shifter's result for this operation. ONE ADDER, 65 bits:
    // the operands sign-extended for a signed operation, the second inverted to subtract, swapped for
    // vrsub; its sign is the compares' (x - y < 0)
    function automatic [64:0] alu(input [5:0] f, input m, input [1:0] w, input [63:0] x, input [63:0] y,
-                                 input c, input [1:0] rm, input [63:0] fsh, input ri);
+                                 input c, input [1:0] rm, input [63:0] fsh);
       reg [63:0]  mx, mn, sxx, syy;
       reg [64:0]  s, xe, ye, p, q;
       reg [6:0]   wb;
@@ -166,8 +165,6 @@ module smolrv64_vu
               alu = {hi | lo, hi ? mx : lo ? mn : s[63:0]};
            end
            6'b100010: begin ov = s[64];  alu = {ov, ov ? 64'd0 : s[63:0]}; end
-           6'b100101, 6'b101000, 6'b101001: alu[63:0] = fsh;                          // vsll, vsrl, vsra
-           6'b101010, 6'b101011: alu[63:0] = fsh + {63'd0, ri};                       // vssrl, vssra
            default:   alu[63:0] = 64'd0;
          endcase
          else if (f[5:2] == 4'b0010) alu[63:0] = s[64:1] + {63'd0, rinc(s[63:0], 6'd1, rm)};   // the averages
@@ -203,7 +200,7 @@ module smolrv64_vu
          am[e] <= (e >= (pos_in[15] ? 8'd0 : {1'b0, vstart_csr})) & (e < vl) & (insn_in[25] | vm[e]);
       end
    wire         c_one = (c_mun & ~f1[4]) | ((c_red | c_wred) & px);
-   wire [4:0]   nst   = c_one ? 5'd1 : (c_wide | c_nar) ? ne >> 1 : ne;   // the steps
+   wire [4:0]   nst   = c_one ? 5'd1 : c_wide ? ne >> 1 : ne;   // the steps
 
    // ---- the walk: the operand stage takes element j, the step element jq a cycle behind ----
    reg          busy, ev, pl;             // walking; the step holds an element; its last write is placed next
@@ -252,13 +249,12 @@ module smolrv64_vu
       ox = 64'd0;  oy = 64'd0;  oix = j;  ob = 1'b0;
       oei = (c_wide ? (base >> 1) : base) + {3'd0, j};
       if (c_wide) oix = ({pr[0], 3'd0} >> sew) | j;
-      if (c_nar) begin oix = ({ph, 3'd0} >> sew) | j;  oei = base + {3'd0, oix}; end
       if (c_cmpr) oei = ({5'd0, pq} << nl) + {3'd0, j};
       obody = bd[oei[6:0]];
       oact  = am[oei[6:0]];
       // THE ONE ELEMENT OF vb the uop reads, at its class's width and index: vs2's element j (a
-      // widening's oix of SEW, a narrowing's j of 2 * SEW)
-      gw  = (c_wide & ~c_wv) ? sew : (c_wide | c_nar) ? sew + 2'd1 : sew;
+      // widening's oix of SEW)
+      gw  = (c_wide & ~c_wv) ? sew : c_wide ? sew + 2'd1 : sew;
       gix = (c_wide & ~c_wv) ? oix : j;
       gx  = eg(vb, gw, gix);
       ox  = gx;
@@ -275,21 +271,17 @@ module smolrv64_vu
       end else if (c_cy) begin
          ob = um | vm[oei[6:0]];                                                  // vadc's carry
       end
-      // THE SHIFT AMOUNT (0 .. 64) of the step's funnel (below), from y: every shift and rotate at SEW,
-      // the narrowing shift's of 2 * SEW, vwsll's 64 - k (a left shift by k is {x, 0} >> 64 - k), a
-      // rotate left's SEW - k
+      // THE SHIFT AMOUNT (0 .. 64) of the step's funnel (below), from y: a rotate's at SEW, vwsll's
+      // 64 - k (a left shift by k is {x, 0} >> 64 - k), a rotate left's SEW - k
       osn  = {1'b0, oy[5:0]} & ((7'd8 << sew) - 7'd1);
       onr  = fvi ? ({1'b0, f6[0], oy[4:0]} & ((7'd8 << sew) - 7'd1)) : osn;   // vror.vi's amount is {funct6[0], imm}
       ossa = osn;
-      if (c_nar) ossa = {1'b0, oy[5:0] & ((6'd16 << sew) - 6'd1)};
-      else if (c_wsll) ossa = 7'd64 - (oy[6:0] & ((7'd16 << sew) - 7'd1));
+      if (c_wsll) ossa = 7'd64 - (oy[6:0] & ((7'd16 << sew) - 7'd1));
       else if (f6[5:1] == 5'b01010) ossa = (~fvi & f6[0]) ? (((7'd8 << sew) - onr) & ((7'd8 << sew) - 7'd1)) : onr;
-      else if (f6 == 6'b100101) ossa = 7'd64 - osn;
    end
    reg [63:0]  x_q, y_q;
    reg [6:0]   ssa;
    reg [7:0]   ei_q;
-   reg [4:0]   ix_q;
    reg         act_q, body_q, b_q;
 
    // ---- the step: element jq, from the operand stage's registers ----
@@ -309,30 +301,21 @@ module smolrv64_vu
    reg         s_n, xs_n, act;
    reg [63:0]  x, y, z;
    reg [64:0]  a;
-   reg [63:0]  fz, shh, shl, fsh;
+   reg [63:0]  shh, shl, fsh;
    reg [127:0] fsw;
-   reg         ri;
-   reg [64:0]  w5, hm, sm;
-   reg [4:0]   ix;
    always @* begin
       pw_v = 1'b0;  pw_w = 2'd0;  pw_i = 5'd0;  pw_z = 64'd0;  pb_v = 1'b0;  pb_i = 7'd0;  pb_b = 1'b0;
       pf_v = 1'b0;  pf_d = vd;
       a_n = a_in;  n_n = n_in;  s_n = s_in;  xr_n = 64'd0;  xs_n = 1'b0;
       act = 1'b0;  x = x_q;  y = y_q;  z = 64'd0;  a = 65'd0;
-      w5 = 65'd0;  hm = 65'd0;  sm = 65'd0;  ix = 5'd0;
-      // THE SHIFTER: every shift and rotate at SEW, the narrowing shift and vwsll are one funnel,
-      // {shh, shl} >> ssa, the operand stage's amount: a rotate right is the element repeated above
-      // itself; the rounding increment is of x's bits below the amount (a signed source's are the same)
-      fz  = f6[0] ? sx(x, sew + 2'd1) : x;                           // a narrowing's wide source
+      // THE SHIFTER: the rotates at SEW and vwsll are one funnel, {shh, shl} >> ssa, the operand
+      // stage's amount: a rotate right is the element repeated above itself
       shh = 64'd0;  shl = x;
-      if (c_nar) begin shh = {64{f6[0] & fz[63]}};  shl = fz; end
-      else if (c_wsll) begin shh = x;  shl = 64'd0; end
+      if (c_wsll) begin shh = x;  shl = 64'd0; end
       else if (f6[5:1] == 5'b01010) begin
          shh = (sew == 2'd3) ? x : 64'd0;  shl = (sew == 2'd3) ? x : x | (x << (7'd8 << sew));
-      end else if (f6 == 6'b100101) begin shh = x;  shl = 64'd0; end
-      else if ((f6 == 6'b101001) | (f6 == 6'b101011)) begin shl = sx(x, sew);  shh = {64{shl[63]}}; end
+      end
       fsw = {shh, shl} >> ssa;  fsh = fsw[63:0];
-      ri  = rinc(x, ssa[5:0], vxrm);
       if (c_mun & ~f1[4]) begin
          // vmsbf (bits below the first), vmsof (the first), vmsif (both), of the active elements
          pf_v = 1'b1;  pf_d = (vd & ~am) | (am & ((f1[1:0] == 2'b01) ? mbl : (f1[1:0] == 2'b10) ? mf : (mbl | mf)));
@@ -366,23 +349,6 @@ module smolrv64_vu
          if (c_wsll) z = fsh;
          else z = f6[1] ? x - y : x + y;
          if (act_q) wput(sew + 2'd1, jq, zx(z, sew + 2'd1));
-      end else if (c_nar) begin
-         // register pr's elements ph * n / 2 .. of SEW, from the wide source vs2 + 2 pr + ph (vb); the
-         // wide element is at most 64 bits (SEW 32): the shift, the rounding and the clip at 65
-         z   = fz;
-         w5  = {f6[0] & fz[63], fsh};                 // the shifter's: fz >> its amount, at 65 bits
-         if (f6[1]) begin
-            // clipped: unsigned, any bit at or past SEW; signed, the bits from SEW - 1 up not all its sign
-            w5 = w5 + {64'd0, ri};
-            hm = {1'b1, ~zx(~64'd0, sew)};
-            sm = {1'b1, ~(zx(~64'd0, sew) >> 1)};
-            if (~f6[0]) begin
-               if ((w5 & hm) != 65'd0) begin w5 = {1'b0, zx(~64'd0, sew)};  if (act_q) s_n = 1'b1; end
-            end else if (((w5 & sm) != 65'd0) & ((w5 & sm) != sm)) begin
-               w5 = w5[64] ? {1'b1, ~(zx(~64'd0, sew) >> 1)} : {1'b0, zx(~64'd0, sew) >> 1};  if (act_q) s_n = 1'b1;
-            end
-         end
-         if (act_q) wput(sew, ix_q, zx(w5[63:0], sew));
       end else if (c_cmpr) begin
          // vcompress, uop (pr, pq): register pq's element jq, when its vs1 bit is set (below vl), goes to
          // its place among the set bits (the count so far); written when that is in register pr
@@ -408,7 +374,7 @@ module smolrv64_vu
          end else begin
             // one ALU: vadc and vsbc write every body element, v0's bit (b_q,
             // only theirs is set) the select or the carry; the rest their active elements
-            a = alu(f6, opm, sew, x, y, b_q, vxrm, fsh, ri);
+            a = alu(f6, opm, sew, x, y, b_q, vxrm, fsh);
             if (c_cy ? body_q : act_q) wput(sew, jq, a[63:0]);
             if (act_q & ~c_cy) s_n = s_n | a[64];
          end
@@ -430,7 +396,7 @@ module smolrv64_vu
    always @(posedge clk) if (run & ~done) begin
       if (j < nst) begin
          jq <= j;
-         x_q <= ox;  y_q <= oy;  ssa <= ossa;  ei_q <= oei;  ix_q <= oix;  act_q <= oact;  body_q <= obody;  b_q <= ob;
+         x_q <= ox;  y_q <= oy;  ssa <= ossa;  ei_q <= oei;  act_q <= oact;  body_q <= obody;  b_q <= ob;
          mb <= vb & am;  n0_q <= n_0;
       end
       if (ev) begin
@@ -471,6 +437,9 @@ module smolrv64_vu
                              & (((insn_in[31:26] == 6'b010010) & (insn_in[14:12] == 3'b010) & (insn_in[19:18] == 2'b00))
                                 | (insn_in[14:12] == 3'b001) | (insn_in[14:12] == 3'b101)))
       $fatal(1, "smolrv64_vu: vzext, vsext or an FP move starts here: %08x", insn_in);
+   // the multiplies, divides and shifts are smolrv64_vmd's
+   always @(posedge clk) if (start & vop_md(insn_in))
+      $fatal(1, "smolrv64_vu: a multiply, divide or shift starts here: %08x", insn_in);
 endmodule
 
 `default_nettype wire

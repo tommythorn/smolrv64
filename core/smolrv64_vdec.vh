@@ -568,11 +568,14 @@ function automatic vop_fsew(input [31:0] i, input [1:0] sew);
                                                              | (v1 == 5'b10110) | (v1 == 5'b10111)));
    end
 endfunction
-// a multiply or divide: smolrv64_vmd's, several cycles
+// a multiply, divide or shift: smolrv64_vmd's, several cycles. The shifts: vsll, vsrl, vsra, vssrl,
+// vssra, vnsrl, vnsra, vnclipu and vnclip (.vv, .vx, .vi; the narrowing ones' .wv, .wx, .wi)
 function automatic vop_md(input [31:0] i);
    vop_md = (i[6:0] == 7'b1010111)
           & ((((i[14:12] == 3'b010) | (i[14:12] == 3'b110)) & (i[31] & ~i[30] | (i[31:29] == 3'b111)))
-             | (((i[14:12] == 3'b000) | (i[14:12] == 3'b100)) & (i[31:26] == 6'b100111)));
+             | (((i[14:12] == 3'b000) | (i[14:12] == 3'b100)) & (i[31:26] == 6'b100111))
+             | (((i[14:12] == 3'b000) | (i[14:12] == 3'b100) | (i[14:12] == 3'b011))
+                & ((i[31:26] == 6'b100101) | (i[31:29] == 3'b101))));
 endfunction
 // THE QUICK OPERATIONS, smolrv64_core's F stage's in one cycle as the moves are: unmasked vadd,
 // vsub, vrsub, vminu, vmin, vmaxu, vmax, vand, vor, vxor, the eight integer compares, and

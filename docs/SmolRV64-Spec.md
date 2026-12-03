@@ -1309,7 +1309,7 @@ stores byte by byte); `+st_corrupt=<n>` covers the chunks too. Directed test:
 
 **The vector unit's operations** (`docs/PLAN-2026-11-25-vector.md` §9): every OP-V integer
 instruction and Zvbb, masked or not, but `vmerge`, `vid.v`, `vzext`, `vsext`, the quick operations, the permutations but `vcompress` and the mask operations, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
-at most five sources each, executed by `smolrv64_vu` or, for a multiply or divide, `smolrv64_vmd`.
+at most five sources each, executed by `smolrv64_vu` or, for a multiply, divide or shift, `smolrv64_vmd`.
 `smolrv64_vu` holds the F stage, through the one gate `smolrv64_vfp` shares (`f_mc`, `mc_run`);
 `smolrv64_vmd` takes a uop and F moves on, as for the FPU. `smolrv64_vu` registers the uop (its decode, and the body
 and active bits of the register's elements) as it starts, then walks the register an element a
@@ -1319,7 +1319,13 @@ elements holds F n + 4 cycles; a uop whose result is the register at once (a red
 and vmsbf/vmsof/vmsif) 5. `smolrv64_vmd` multiplies a uop's whole register at once, through a bank of
 signed multipliers per SEW (16 of 9 x 9, 8 of 17 x 17, 4 of 33 x 33) registered as deep as the
 width needs (1, 1 and 3 times); SEW 64 takes the 33 x 33 bank twice, an element's four half-by-half
-products a pass, summed a cycle later. It places every element into the result in one cycle:
+products a pass, summed a cycle later. A shift (`vsll`, `vsrl`, `vsra`, `vssrl`, `vssra`, and the
+narrowing `vnsrl`, `vnsra`, `vnclipu`, `vnclip`) is a multiply by a power of two, each element's from
+its amount k (its low log2 W bits at the element's width W): a left shift is the low half of
+x * 2^k, a right shift `vsmul`'s window of x * 2^(W - 1 - k) (bits W - 1 to 2W - 2), rounded by
+vxrm from the bits below it as `vsmul` is for the scaling shifts and the clips. A narrowing uop runs
+at W = 2 SEW and writes half a destination register, the other half the old destination's (the
+pair's first uop's result). It places every element into the result in one cycle:
 a multiply's result is ready 3 cycles after it starts at SEW 8 and 16, 5 at 32 and 7 at 64. It
 divides an element at a time, a quotient bit a cycle. It holds four uops, each in a slot (its tag,
 the old destination that becomes its result, the addend, its elements' activity decided as it
@@ -1330,9 +1336,10 @@ runs out of them at the latest when its window waits on the unit), held while an
 integer destination is in flight; a dead uop's result is dropped there, and its ROB index holds
 the release meanwhile (the FPU's in-flight table). On the 2g board (`PHOTO=1` vbench) the GB6 Photo
 Library loop body (4 rows: a `vle8.v` m2, two `vwmul.vx` and two `vwadd.wv` each) takes 155.2
-cycles an iteration. Out of
-context at 6.0 ns: `smolrv64_vu` 7.0 K LUTs and no DSPs (+0.381 ns), `smolrv64_vmd` 7.2 K LUTs and 24
-DSPs (+0.837 ns). Narrowing is two uops a destination register; a reduction runs through
+cycles an iteration; with `SHIFT=1` an m1 `vsll.vi` at e8 rewriting one destination takes 5.06
+cycles, 1.27 with four destinations rotating, `vnclip.wi` to e8 10.1 and `vsra.vi` at e64 9.1. Out of
+context at 6.0 ns: `smolrv64_vu` 5.9 K LUTs and no DSPs (+0.854 ns), `smolrv64_vmd` 9.1 K LUTs and 24
+DSPs (+0.655 ns). Narrowing is two uops a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place
 16. Conformance: Simmerv's vector differential tests under the lockstep (`tools/vtest.sh`).
