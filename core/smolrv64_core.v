@@ -3374,7 +3374,9 @@ module smolrv64_core
    // vmv<nr>r.v writes every element past vstart, vmv.s.x element 0 when vl is not 0, vmv.v.* those
    // below vl; vmv.x.s returns element 0 sign-extended into an x register. vmerge (.vvm, .vxm, .vim)
    // writes those as vmv.v.* but an element whose v0 bit is clear takes vs2's; vid.v writes each
-   // active one (its v0 bit set when masked) with its index. The quick operations, the
+   // active one (its v0 bit set when masked) with its index. The FP moves are these with an
+   // f-register (vfmv.f.s, NaN-boxed; vfmv.s.f, vfmv.v.f, vfmerge, its scalar the canonical NaN when
+   // not boxed), and vzext/vsext write each active element extended from vs2's. The quick operations, the
    // permutations, the mask operations and an element-wise access's uops (below) are this stage's too; every other operation is smolrv64_vu's (fv_op),
    // its uop's sources v0 (f_vm) besides these. A whole-register load's pack merges VH0 into chunk h of its register by element of the encoding's
    // EEW (prestart bytes keep the old), a store's extract returns chunk h into VH0: their place is
@@ -3393,13 +3395,21 @@ module smolrv64_core
    wire         fv_h   = f_vpos[4];                                  // ...its chunk
    wire [1:0]   fv_esz = fv_pk ? fv_f3[1:0] : fv_sew;                // an element's log2 bytes
    wire [7:0]   fv_vs  = f_vpos[VP_VZ] ? 8'd0 : {1'b0, csr_vstart};  // vz: vstart is 0
-   wire         fv_xs  = fv_v & (fv_op6 == 6'b010000) & (fv_f3 == 3'b010) & (f_insn[19:15] == 5'd0);  // vmv.x.s
-   wire         fv_sx  = fv_v & (fv_op6 == 6'b010000) & (fv_f3 == 3'b110);  // vmv.s.x
+   wire         fv_xs  = fv_v & (fv_op6 == 6'b010000) & ((fv_f3 == 3'b010) | (fv_f3 == 3'b001))
+                       & (f_insn[19:15] == 5'd0);                                // vmv.x.s, vfmv.f.s
+   wire         fv_sx  = fv_v & (fv_op6 == 6'b010000) & ((fv_f3 == 3'b110) | (fv_f3 == 3'b101));  // vmv.s.x, vfmv.s.f
    wire         fv_nr  = fv_v & (fv_op6 == 6'b100111);                      // vmv<nr>r.v
-   wire         fv_mg  = fv_v & (fv_op6 == 6'b010111) & ~f_insn[25]
-                       & ((fv_f3 == 3'b000) | (fv_f3 == 3'b011) | (fv_f3 == 3'b100));  // vmerge
+   wire         fv_mg  = fv_v & (fv_op6 == 6'b010111)
+                       & ((fv_f3 == 3'b101) | (~f_insn[25] & ((fv_f3 == 3'b000) | (fv_f3 == 3'b011) | (fv_f3 == 3'b100))));  // vmerge, vfmerge, vfmv.v.f
    wire         fv_id  = fv_v & (fv_op6 == 6'b010100) & (fv_f3 == 3'b010) & (f_insn[19:15] == 5'b10001);  // vid.v
+   wire         fv_xt  = fv_v & (fv_op6 == 6'b010010) & (fv_f3 == 3'b010) & (f_insn[19:18] == 2'b00);  // vzext, vsext
    wire [8:0]   fv_evl = (fv_nr | fv_pk) ? 9'd256 : fv_sx ? {8'd0, f_vl != 8'd0} : {1'b0, f_vl};
+   // an f-register scalar (OPFVF) not NaN-boxed to SEW is the canonical NaN (fv_fs; fv_fq in every
+   // element), applied after the scalar's replication so the quick operations' path is the x scalar's
+   wire         fv_fn  = (fv_f3 == 3'b101) & (((fv_sew == 2'd2) & (f_rs1_val[63:32] != 32'hffff_ffff))
+                                             | ((fv_sew == 2'd1) & (f_rs1_val[63:16] != 48'hffff_ffff_ffff)));
+   wire [63:0]  fv_fs  = ~fv_fn ? f_rs1_val : (fv_sew == 2'd2) ? 64'h7fc0_0000 : 64'h7e00;
+   wire [127:0] fv_fq  = (fv_sew == 2'd2) ? {4{32'h7fc0_0000}} : {8{16'h7e00}};
    // the scalar: a .i form's immediate, else rs1 (VH0, or VH2 in a gather's last pass, the one OPIVI
    // uop whose place has x set)
    wire [63:0]  fv_sc  = ((fv_f3 == 3'b011) & ~f_vpos[8]) ? {{59{f_insn[19]}}, f_insn[19:15]} : f_rs1_val;
@@ -3408,19 +3418,29 @@ module smolrv64_core
    wire         vq_wd  = (fv_f3[1:0] == 2'b10) & (fv_op6[5:3] == 3'b110);
    wire         vq_ws  = fv_op6[0];
    wire [1:0]   vq_ns  = fv_sew - 2'd1;
-   // a narrow register's half h, each element extended to the wide SEW w
-   function automatic [127:0] vq_ext(input [127:0] v, input h, input [1:0] w, input sg);
+   // part p (of 2^k) of a narrow register, each element of SEW w - k extended to SEW w: a widening
+   // uop's half (k = 1), vzext's and vsext's (.vf2, .vf4, .vf8: k = 1, 2, 3)
+   function automatic [127:0] vq_ext(input [127:0] v, input [2:0] p, input [1:0] k, input [1:0] w, input sg);
       reg [63:0]  n;
-      reg [127:0] e1, e2, e3;
-      integer     k;
+      reg [127:0] e1, e2, e3, e4, e5, e6;
+      integer     q;
       begin
-         n = h ? v[127:64] : v[63:0];
-         for (k = 0; k < 8; k = k + 1) e1[k*16 +: 16] = {{8{sg & n[k*8+7]}}, n[k*8 +: 8]};
-         for (k = 0; k < 4; k = k + 1) e2[k*32 +: 32] = {{16{sg & n[k*16+15]}}, n[k*16 +: 16]};
-         for (k = 0; k < 2; k = k + 1) e3[k*64 +: 64] = {{32{sg & n[k*32+31]}}, n[k*32 +: 32]};
-         vq_ext = (w == 2'd1) ? e1 : (w == 2'd2) ? e2 : e3;
+         n = (k == 2'd1) ? (p[0] ? v[127:64] : v[63:0])
+           : (k == 2'd2) ? {32'd0, v[{p[1:0], 5'd0} +: 32]} : {48'd0, v[{p, 4'd0} +: 16]};
+         for (q = 0; q < 8; q = q + 1) e1[q*16 +: 16] = {{8{sg & n[q*8+7]}}, n[q*8 +: 8]};       // 8 to 16
+         for (q = 0; q < 4; q = q + 1) e2[q*32 +: 32] = {{16{sg & n[q*16+15]}}, n[q*16 +: 16]};  // 16 to 32
+         for (q = 0; q < 2; q = q + 1) e3[q*64 +: 64] = {{32{sg & n[q*32+31]}}, n[q*32 +: 32]};  // 32 to 64
+         for (q = 0; q < 4; q = q + 1) e4[q*32 +: 32] = {{24{sg & n[q*8+7]}}, n[q*8 +: 8]};      // 8 to 32
+         for (q = 0; q < 2; q = q + 1) e5[q*64 +: 64] = {{48{sg & n[q*16+15]}}, n[q*16 +: 16]};  // 16 to 64
+         for (q = 0; q < 2; q = q + 1) e6[q*64 +: 64] = {{56{sg & n[q*8+7]}}, n[q*8 +: 8]};      // 8 to 64
+         vq_ext = (w == 2'd1) ? e1 : (w == 2'd2) ? ((k == 2'd1) ? e2 : e4)
+                : (k == 2'd1) ? e3 : (k == 2'd2) ? e5 : e6;
       end
    endfunction
+   // vzext and vsext: uop r writes register r from part r mod f of vs2's register r / f (vop_at), f
+   // (.vf8, .vf4, .vf2: 8, 4, 2) = 2^k, vs1[0] signed
+   wire [1:0]   fv_xk  = ~f_insn[17:16] + 2'd1;
+   wire [127:0] fv_xv  = vq_ext(f_vb, f_vpos[2:0], fv_xk, fv_sew, f_insn[15]);
    wire [63:0]  fv_scw = ~vq_wd ? fv_sc : vq_ws ? (vq_ns == 2'd0 ? {{56{fv_sc[7]}}, fv_sc[7:0]}
                                                   : vq_ns == 2'd1 ? {{48{fv_sc[15]}}, fv_sc[15:0]} : {{32{fv_sc[31]}}, fv_sc[31:0]})
                                        : (vq_ns == 2'd0 ? {56'd0, fv_sc[7:0]} : vq_ns == 2'd1 ? {48'd0, fv_sc[15:0]} : {32'd0, fv_sc[31:0]});
@@ -3451,8 +3471,8 @@ module smolrv64_core
    wire         vq_sg  = (vq_cmp | vq_mm) & fv_op6[0];              // signed (vmslt/vmsle/vmsgt, vmin/vmax)
    wire         vq_ci  = vq_sb | vq_rs;                             // the subtracts' + 1
    // a widening one's x is vs2's half (but a .w form's, vs2 itself wide) and its y vs1's, extended
-   wire [127:0] vq_x   = (vq_wd & ~fv_op6[2]) ? vq_ext(f_vb, f_vpos[0], fv_sew, vq_ws) : f_vb;
-   wire [127:0] vq_y   = (fv_f3 == 3'b000) ? f_va : (fv_f3 == 3'b010) ? vq_ext(f_va, f_vpos[0], fv_sew, vq_ws) : fv_rep;
+   wire [127:0] vq_x   = (vq_wd & ~fv_op6[2]) ? vq_ext(f_vb, {2'b00, f_vpos[0]}, 2'd1, fv_sew, vq_ws) : f_vb;
+   wire [127:0] vq_y   = (fv_f3 == 3'b000) ? f_va : (fv_f3 == 3'b010) ? vq_ext(f_va, {2'b00, f_vpos[0]}, 2'd1, fv_sew, vq_ws) : fv_rep;
    reg  [127:0] vq_sm, vq_p, vq_q;
    reg  [143:0] vq_a, vq_b;
    reg  [15:0]  vq_eqb, vq_eqt, vq_ct, vq_lt, vq_ce;
@@ -3574,10 +3594,6 @@ module smolrv64_core
    wire [2:0]   vp_qq  = f_vpos[5:3];
    wire [7:0]   vp_rb  = {5'd0, vp_r} << vq_nl;                      // register r's first element
    wire [7:0]   vp_qb  = {5'd0, vp_qq} << vq_nl;                     // ...and q's
-   // an f-register scalar not NaN-boxed to SEW is the canonical NaN
-   wire [63:0]  vp_s   = (fv_f3 != 3'b101) ? f_rs1_val
-                       : ((fv_sew == 2'd2) & (f_rs1_val[63:32] != 32'hffff_ffff)) ? 64'h7fc0_0000
-                       : ((fv_sew == 2'd1) & (f_rs1_val[63:16] != 48'hffff_ffff_ffff)) ? 64'h7e00 : f_rs1_val;
    wire [127:0] vp_vm  = f_vm >> vp_rb;                              // register r's v0 bits
    // per uop, one adder each, relative to register r's first element (a lane compares them with its
    // own e): the body [lo, hi), a slide's distance d (lane e's source is element e + d of register q
@@ -3644,7 +3660,7 @@ module smolrv64_core
          vp_e  = vpe[3:0] >> fv_sew;
          vp_bi = vpe[3:0] & vq_msk;
          vp_sb = (vp_j[vp_e] << fv_sew) | vp_bi;
-         vp_res[vpe*8 +: 8] = ~vp_w[vp_e] ? f_vd[vpe*8 +: 8] : vp_sc[vp_e] ? vp_s[vp_bi[2:0]*8 +: 8]
+         vp_res[vpe*8 +: 8] = ~vp_w[vp_e] ? f_vd[vpe*8 +: 8] : vp_sc[vp_e] ? fv_fs[vp_bi[2:0]*8 +: 8]
                             : vp_z[vp_e] ? 8'd0 : f_vb[vp_sb*8 +: 8];
       end
    end
@@ -3692,9 +3708,10 @@ module smolrv64_core
                        : eg(f_vb, fe_w, fe_e[4:0]);
    wire [127:0] fe_out = ((fe_rl == 2'd3) & ~f_insn[5]) ? (fe_act ? ep(f_vd, fe_w, fe_e[4:0], f_rs1_val) : f_vd)
                        : {64'd0, fe_x};
-   wire [127:0] fv_new = fv_q ? vq_new : fv_pk ? {2{f_rs1_val}} : (fv_f3 == 3'b000) ? f_va : fv_nr ? f_vb : fv_rep;
+   wire [127:0] fv_new = fv_q ? vq_new : fv_pk ? {2{f_rs1_val}} : (fv_f3 == 3'b000) ? f_va : fv_nr ? f_vb : fv_xt ? fv_xv : fv_fn ? fv_fq : fv_rep;
    // the vector unit's other operations
-   wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0) & ~fv_q & ~fv_p & ~fv_ml & ~fv_mx & ~fv_mg & ~fv_id;
+   wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0) & ~fv_q & ~fv_p & ~fv_ml & ~fv_mx & ~fv_mg & ~fv_id
+                       & ~fv_xs & ~fv_sx & ~fv_xt;
    assign       f_vu   = f_valid & fv_op & ~f_md & ~f_vf;
    reg          mc_run;
    initial      mc_run = 1'b0;
@@ -3811,14 +3828,15 @@ module smolrv64_core
          fv_res[fvb*8 +: 8] = ((fv_iq[fvb] < 12'd8) & (fv_pe >= fv_vs) & ({1'b0, fv_pe} < fv_pv))
                             ? f_rs1_val[fv_iq[fvb][2:0]*8 +: 8] : f_vd[fvb*8 +: 8];
       else
-         fv_res[fvb*8 +: 8] = ((fv_ei >= fv_vs) & ({1'b0, fv_ei} < fv_evl) & (~fv_pk | (fvb[3] == fv_h)) & ~(fv_id & fv_off))
+         fv_res[fvb*8 +: 8] = ((fv_ei >= fv_vs) & ({1'b0, fv_ei} < fv_evl) & (~fv_pk | (fvb[3] == fv_h)) & ~((fv_id | fv_xt) & fv_off))
                             ? ((fv_mg & fv_off) ? f_vb[fvb*8 +: 8]
                                : fv_id ? (((fvb[3:0] & vq_msk) == 4'd0) ? {1'b0, fv_mi} : 8'd0) : fv_new[fvb*8 +: 8])
                             : f_vd[fvb*8 +: 8];
    end
    wire [127:0] fv_out = ((fv_q & vq_cmp) | fv_ml) ? vq_mres : fv_p ? vp_res : fv_res;   // mask bits, a permutation's whole register
-   wire [63:0]  fv_x = (fv_sew == 2'd0) ? {{56{f_vb[7]}}, f_vb[7:0]} : (fv_sew == 2'd1) ? {{48{f_vb[15]}}, f_vb[15:0]}
-                     : (fv_sew == 2'd2) ? {{32{f_vb[31]}}, f_vb[31:0]} : f_vb[63:0];
+   // element 0: vmv.x.s's sign-extended, vfmv.f.s's (OPFVV) NaN-boxed
+   wire [63:0]  fv_x = (fv_sew == 2'd0) ? {{56{f_vb[7]}}, f_vb[7:0]} : (fv_sew == 2'd1) ? {{48{fv_f3[0] | f_vb[15]}}, f_vb[15:0]}
+                     : (fv_sew == 2'd2) ? {{32{fv_f3[0] | f_vb[31]}}, f_vb[31:0]} : f_vb[63:0];
    reg  [63:0] fi_res;
    always @* begin
       case (ff_cls)

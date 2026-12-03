@@ -1237,7 +1237,12 @@ committed vtype at the SYSQ. Directed test: `core/directed/vset.S`.
 (`vrf`, a LUTRAM read at the F port's tags). The vector unit is the F stage's: one uop a cycle,
 in-core, single-cycle. Its instructions are the moves: `vmv.v.v`, `vmv.v.x`, `vmv.v.i`,
 `vmv<nr>r.v`, `vmv.s.x` and `vmv.x.s`, `vmerge` (`.vvm`, `.vxm`, `.vim`: as `vmv.v.*`, but an
-element whose v0 bit is clear takes vs2's), `vid.v` (each active element its index), and **the quick operations** (`is_vq`), unmasked: `vadd`,
+element whose v0 bit is clear takes vs2's), `vid.v` (each active element its index), `vzext` and
+`vsext` (`.vf2`, `.vf4`, `.vf8`: register r of the destination from part r mod f of the source's
+register r / f, each active element extended), the FP moves `vfmv.f.s` (element 0 NaN-boxed into an
+f register), `vfmv.s.f`, `vfmv.v.f` and `vfmerge.vfm` (the f-register scalar, the canonical NaN when it
+is not NaN-boxed to SEW, applied after the scalar's replication so the quick operations' scalar path
+is the x register's), and **the quick operations** (`is_vq`), unmasked: `vadd`,
 `vsub`, `vrsub`, `vand`, `vor`, `vxor`, `vminu`, `vmin`, `vmaxu`, `vmax`, the eight integer
 compares (`vmseq` .. `vmsgt`) in their `.vv`, `.vx` and `.vi` forms, `vrgather.vx` and
 `.vi`, and the widening adds and subtracts (`vwaddu`, `vwadd`, `vwsubu`, `vwsub`: `.vv`, `.vx`, `.wv`,
@@ -1251,7 +1256,8 @@ signed). A compare writes its register's elements' bits of the mask destination.
 passes: uop q of the first writes VH2 (the reduction's hidden register) with the element from vs2's
 register q when q holds it, zero from q = 0 past VLMAX, and otherwise VH2's old value (its rs3);
 uop r of the last writes VH2's element into every element of register r, as `vmv.v.x` does.
-On the 2g board (`ELEM=1` vbench) `vid.v` and `vmerge.vvm` at e32 m1 take 2.0 cycles each.
+On the 2g board (`ELEM=1` vbench) `vid.v`, `vmerge.vvm` and `vzext.vf4` at e32 m1 take 2.0 cycles each,
+and (`PERM=1`) an SLP extract, `vslidedown.vi` then `vfmv.f.s`, 3.0.
 **The permutations** are the F stage's too, a uop a cycle: the slides (`vslideup`, `vslidedown`,
 `vslide1up`, `vslide1down`, `vfslide1up`, `vfslide1down`), `vrgather.vv`, `vrgatherei16.vv` and a
 masked `vrgather.vx`/`.vi`, LMUL² uops, one a destination register r and source register q.
@@ -1302,15 +1308,15 @@ stores byte by byte); `+st_corrupt=<n>` covers the chunks too. Directed test:
 `core/directed/vwr.S` (Sv39 page faults at the second register of a load and of a store).
 
 **The vector unit's operations** (`docs/PLAN-2026-11-25-vector.md` §9): every OP-V integer
-instruction and Zvbb, masked or not, but `vmerge`, `vid.v`, the quick operations, the permutations but `vcompress` and the mask operations, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
+instruction and Zvbb, masked or not, but `vmerge`, `vid.v`, `vzext`, `vsext`, the quick operations, the permutations but `vcompress` and the mask operations, cracked by one table (`smolrv64_vdec.vh` `vop_*`) into uops of
 at most five sources each, executed by `smolrv64_vu` or, for a multiply or divide, `smolrv64_vmd`.
 `smolrv64_vu` holds the F stage, through the one gate `smolrv64_vfp` shares (`f_mc`, `mc_run`);
 `smolrv64_vmd` takes a uop and F moves on, as for the FPU. `smolrv64_vu` registers the uop (its decode, and the body
 and active bits of the register's elements) as it starts, then walks the register an element a
 cycle through one 64-bit element datapath in three stages: the operand stage, the step, and the
 place stage that writes the step's element, bit or register into the destination. A uop of n
-elements holds F n + 4 cycles; a uop whose result is the register at once (the moves to and from
-element 0 and vmsbf/vmsof/vmsif) 5. `smolrv64_vmd` multiplies a uop's whole register at once, through a bank of
+elements holds F n + 4 cycles; a uop whose result is the register at once (a reduction's last pass
+and vmsbf/vmsof/vmsif) 5. `smolrv64_vmd` multiplies a uop's whole register at once, through a bank of
 signed multipliers per SEW (16 of 9 x 9, 8 of 17 x 17, 4 of 33 x 33) registered as deep as the
 width needs (1, 1 and 3 times); SEW 64 takes the 33 x 33 bank twice, an element's four half-by-half
 products a pass, summed a cycle later. It places every element into the result in one cycle:
@@ -1325,13 +1331,14 @@ integer destination is in flight; a dead uop's result is dropped there, and its 
 the release meanwhile (the FPU's in-flight table). On the 2g board (`PHOTO=1` vbench) the GB6 Photo
 Library loop body (4 rows: a `vle8.v` m2, two `vwmul.vx` and two `vwadd.wv` each) takes 155.2
 cycles an iteration. Out of
-context at 6.0 ns: `smolrv64_vu` 6.9 K LUTs and no DSPs (+0.439 ns), `smolrv64_vmd` 7.2 K LUTs and 24
+context at 6.0 ns: `smolrv64_vu` 7.0 K LUTs and no DSPs (+0.381 ns), `smolrv64_vmd` 7.2 K LUTs and 24
 DSPs (+0.837 ns). Narrowing is two uops a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place
 16. Conformance: Simmerv's vector differential tests under the lockstep (`tools/vtest.sh`).
 
-**Vector floating point** (`docs/PLAN-2026-11-25-vector.md` §10): every OPFVV/OPFVF instruction at
+**Vector floating point** (`docs/PLAN-2026-11-25-vector.md` §10): every OPFVV/OPFVF instruction but
+the FP moves and the FP slides (the F stage's) at
 SEW 32 and 64, and Zvfhmin's conversions at 16 (Zvfh's arithmetic at SEW 16 is illegal), executed by
 `smolrv64_vfp`, which holds the F stage and shares the FPU's fp_fma (a register's elements an element
 a cycle) and fp_divsqrt (one at a time) with the scalar FP ops: while it holds F no scalar op issues,

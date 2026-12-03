@@ -9,8 +9,8 @@
 // every byte it does not write keeps vd's: the agnostic policies are undisturbed), or a scalar (xr when
 // xsel: an x-register's or VH2's), and whether a fixed-point element saturated (sat: vxsat's sticky
 // bit). The moves, the packs and extracts of the memory accesses, the unit-stride end, an
-// element-wise access's uops, the mask-logical operations, vcpop, vfirst, vmerge and vid.v stay
-// smolrv64_core's.
+// element-wise access's uops, the mask-logical operations, vcpop, vfirst, vmerge, vid.v, vzext,
+// vsext and the FP moves (vfmv.f.s, vfmv.s.f, vfmv.v.f, vfmerge) stay smolrv64_core's.
 //
 // Element e of a group of SEW (1 << sew bytes) is element e mod n of register e / n, n = 16 >> sew;
 // uop r writes register r. An element is ACTIVE when it is at or past vstart, below vl and, for a
@@ -70,23 +70,16 @@ module smolrv64_vu
    wire c_madc = opi & ((f6 == 6'b010001) | (f6 == 6'b010011));
    wire c_mun  = opm & (f3 == 3'b010) & (f6 == 6'b010100);
    wire c_xun  = opm & (f3 == 3'b010) & (f6 == 6'b010010);
-   wire c_ext  = c_xun & (f1[4:3] == 2'b00);
    wire c_red  = opm & (f3 == 3'b010) & (f6[5:3] == 3'b000);
    wire c_wred = opi & (f3 == 3'b000) & (f6[5:1] == 5'b11000);
    wire c_wsll = opi & (f6 == 6'b110101);
    wire c_wide = (opm & (f6[5:3] == 3'b110)) | c_wsll;
    wire c_wv   = opm & (f6[5:2] == 4'b1101);                       // a .w form: vs2 is wide
    wire c_nar  = opi & (f6[5:2] == 4'b1011);
-   wire ffv    = opv & (f3 == 3'b101);                             // OPFVF: an f-register scalar
-   wire c_fmv  = opv & (f6 == 6'b010000) & ((f3 == 3'b001) | ffv);  // vfmv.f.s, vfmv.s.f
    wire c_cmpr = opm & (f6 == 6'b010111);
    // the immediate is unsigned for the shifts, clips and rotates
    wire        imu = (f6[5:3] == 3'b101) | (f6 == 6'b100101) | (f6[5:1] == 5'b01010) | c_wsll;
-   // an f-register scalar not NaN-boxed to SEW is the canonical NaN
-   wire [63:0] fs1  = ((sew == 2'd2) & (s1[63:32] != 32'hffff_ffff)) ? 64'h7fc0_0000
-                    : ((sew == 2'd1) & (s1[63:16] != 48'hffff_ffff_ffff)) ? 64'h7e00 : s1;
-   wire [63:0] ss1  = ffv ? fs1 : s1;
-   wire [63:0] scal = fvi ? (imu ? {59'd0, f1} : {{59{f1[4]}}, f1}) : ss1;
+   wire [63:0] scal = fvi ? (imu ? {59'd0, f1} : {{59{f1[4]}}, f1}) : s1;
 
    // the rounding increment of v >> d, by vxrm (the spec's roundoff)
    function automatic rinc(input [63:0] v, input [5:0] d, input [1:0] rm);
@@ -209,7 +202,7 @@ module smolrv64_vu
          bd[e] <= (e >= (pos_in[15] ? 8'd0 : {1'b0, vstart_csr})) & (e < vl);
          am[e] <= (e >= (pos_in[15] ? 8'd0 : {1'b0, vstart_csr})) & (e < vl) & (insn_in[25] | vm[e]);
       end
-   wire         c_one = c_fmv | (c_mun & ~f1[4]) | ((c_red | c_wred) & px);
+   wire         c_one = (c_mun & ~f1[4]) | ((c_red | c_wred) & px);
    wire [4:0]   nst   = c_one ? 5'd1 : (c_wide | c_nar) ? ne >> 1 : ne;   // the steps
 
    // ---- the walk: the operand stage takes element j, the step element jq a cycle behind ----
@@ -242,16 +235,16 @@ module smolrv64_vu
    wire [127:0] mng   = ~mb + 128'd1;
    wire [127:0] mf    = mb & mng;
    wire [127:0] mbl   = ~(mb | mng);
-   wire         c_cy = (opi & ((f6 == 6'b010000) | (f6 == 6'b010010))) | (ffv & (f6 == 6'b010111));
+   wire         c_cy = opi & ((f6 == 6'b010000) | (f6 == 6'b010010));
 
    // ---- the operand stage: element j's operands at the class's index and width ----
-   // x: vs2's element (vzext/vsext's: the narrow one, extended); y: the second operand; b: the
+   // x: vs2's element; y: the second operand; b: the
    // class's bit (v0's, vs2's for viota, vcompress's "it moves")
    reg [63:0]  ox, oy;
    reg [7:0]   oei;
    reg [4:0]   oix;
    reg         oact, obody, ob;
-   reg [1:0]   nw, gw;
+   reg [1:0]   gw;
    reg [4:0]   gix;
    reg [63:0]  gx;
    reg [6:0]   osn, onr, ossa;
@@ -263,13 +256,10 @@ module smolrv64_vu
       if (c_cmpr) oei = ({5'd0, pq} << nl) + {3'd0, j};
       obody = bd[oei[6:0]];
       oact  = am[oei[6:0]];
-      // vzext/vsext.vf8 (vs1 0001x), vf4 (0010x), vf2 (0011x): the narrow width
-      nw = sew - ((f1[2:1] == 2'b01) ? 2'd3 : (f1[2:1] == 2'b10) ? 2'd2 : 2'd1);
       // THE ONE ELEMENT OF vb the uop reads, at its class's width and index: vs2's element j (a
-      // widening's oix of SEW, a narrowing's j of 2 * SEW), vzext/vsext's oei at the narrow width
+      // widening's oix of SEW, a narrowing's j of 2 * SEW)
       gw  = (c_wide & ~c_wv) ? sew : (c_wide | c_nar) ? sew + 2'd1 : sew;
       gix = (c_wide & ~c_wv) ? oix : j;
-      if (c_ext) begin gw = nw;  gix = oei[4:0] & ((5'd16 >> nw) - 5'd1); end
       gx  = eg(vb, gw, gix);
       ox  = gx;
       oy  = fvv ? eg(va, sew, oix) : zx(scal, sew);
@@ -280,13 +270,10 @@ module smolrv64_vu
          oy = f6[0] ? sx(oy, sew) : oy;
       end else if (c_cmpr) begin
          ob = (oei < vl) & va[oei[6:0]];
-      end else if (c_ext) begin
-         // vzext/vsext: element oei of the group at SEW / f, in vs2's register oei / (n * f) (vb)
-         ox = f1[0] ? sx(gx, nw) : gx;
       end else if (c_mun & (f1 == 5'b10000)) begin
          ob = vb[oei[6:0]];                                                       // viota
       end else if (c_cy) begin
-         ob = um | vm[oei[6:0]];                                                  // vfmerge's select, vadc's carry
+         ob = um | vm[oei[6:0]];                                                  // vadc's carry
       end
       // THE SHIFT AMOUNT (0 .. 64) of the step's funnel (below), from y: every shift and rotate at SEW,
       // the narrowing shift's of 2 * SEW, vwsll's 64 - k (a left shift by k is {x, 0} >> 64 - k), a
@@ -346,13 +333,7 @@ module smolrv64_vu
       else if ((f6 == 6'b101001) | (f6 == 6'b101011)) begin shl = sx(x, sew);  shh = {64{shl[63]}}; end
       fsw = {shh, shl} >> ssa;  fsh = fsw[63:0];
       ri  = rinc(x, ssa[5:0], vxrm);
-      if (c_fmv) begin
-         // vfmv.f.s: element 0, NaN-boxed into the f-register; vfmv.s.f: the scalar into element 0
-         if (ffv) begin if ((vl != 8'd0) & (vst < vl)) wput(sew, 5'd0, fs1); end
-         else begin
-            xr_n = (sew == 2'd2) ? {32'hffff_ffff, x[31:0]} : (sew == 2'd1) ? {48'hffff_ffff_ffff, x[15:0]} : x;  xs_n = 1'b1;
-         end
-      end else if (c_mun & ~f1[4]) begin
+      if (c_mun & ~f1[4]) begin
          // vmsbf (bits below the first), vmsof (the first), vmsif (both), of the active elements
          pf_v = 1'b1;  pf_d = (vd & ~am) | (am & ((f1[1:0] == 2'b01) ? mbl : (f1[1:0] == 2'b10) ? mf : (mbl | mf)));
       end else if (c_mask) begin
@@ -411,7 +392,7 @@ module smolrv64_vu
          end
       end else begin
          // ---- element-wise, single width ----
-         if (c_xun & ~c_ext) begin
+         if (c_xun) begin
             case (f1)
               5'b01000: z = brev8(x);
               5'b01001: z = rev8w(x, sew);
@@ -421,13 +402,11 @@ module smolrv64_vu
               default:  z = {57'd0, popw(x)};
             endcase
             if (act_q) wput(sew, jq, zx(z, sew));
-         end else if (c_ext) begin
-            if (act_q) wput(sew, jq, zx(x, sew));
          end else if (c_mun & (f1 == 5'b10000)) begin
             if (act_q) wput(sew, jq, {56'd0, n_in});                    // viota
             n_n = n_in + {7'd0, act_q & b_q};
          end else begin
-            // one ALU: vadc, vsbc and vfmerge write every body element, v0's bit (b_q,
+            // one ALU: vadc and vsbc write every body element, v0's bit (b_q,
             // only theirs is set) the select or the carry; the rest their active elements
             a = alu(f6, opm, sew, x, y, b_q, vxrm, fsh, ri);
             if (c_cy ? body_q : act_q) wput(sew, jq, a[63:0]);
@@ -487,6 +466,11 @@ module smolrv64_vu
                                                                     | (insn_in[14:12] == 3'b100)))
                                 | ((insn_in[31:26] == 6'b010100) & (insn_in[14:12] == 3'b010) & (insn_in[19:15] == 5'b10001))))
       $fatal(1, "smolrv64_vu: vmerge or vid.v starts here: %08x", insn_in);
+   // and so are vzext, vsext and every OPFVV and OPFVF operation this unit had (the FP moves)
+   always @(posedge clk) if (start & (insn_in[6:0] == 7'b1010111)
+                             & (((insn_in[31:26] == 6'b010010) & (insn_in[14:12] == 3'b010) & (insn_in[19:18] == 2'b00))
+                                | (insn_in[14:12] == 3'b001) | (insn_in[14:12] == 3'b101)))
+      $fatal(1, "smolrv64_vu: vzext, vsext or an FP move starts here: %08x", insn_in);
 endmodule
 
 `default_nettype wire
