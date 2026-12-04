@@ -27,7 +27,7 @@ psmem_f : source tags, the FP scheduler
 # ---- the physical register file: the largest array in the design ------------------------
 ish[*].mem x{IW} : PRF integer shards, one per lane; sharded by WRITER so each has ONE write port
 fp[*].mem x2 : PRF FP file, a shard per writer (the load landing's, the F stage's), so each has ONE write port
-vrf : the vector file (SH_V), 64 x 128 bits: written by the vector unit's landing alone, read at the F port's three tags
+m x1 : the vector file (SH_V), smolrv64_vrf's 64 x 128 bits: written through its one write port on core_clk2x (two landings a cycle), read at the F port's four tags
 
 # ---- rename: free lists and maps, initialised by the bitstream and never reset ----------
 # A `for` loop over every entry in the reset branch pinned all five into flops (~3,400 bits)

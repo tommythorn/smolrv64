@@ -85,6 +85,7 @@ module smolrv64_core
     parameter        PABITS   = `SMOLRV64_PABITS,  // the physical-address width (smolrv64_width.vh)
     parameter        LQ_IB    = `SMOLRV64_LQB)   // the load queue's index width: 1<<LQ_IB entries
    (input  wire                    clk,
+    input  wire                    clk2x,           // twice clk, its edges on clk's: the vector file's write
     input  wire                    reset,
     // ---- instruction memory: the fetch ring's stream into the I$ (rv_icache) ----
     output wire [PCW-1:0]          imem_addr,       // the fetch PC's PA (diagnostics)
@@ -3414,13 +3415,8 @@ module smolrv64_core
    // the scalar: a .i form's immediate, else rs1 (VH0, or VH2 in a gather's last pass, the one OPIVI
    // uop whose place has x set)
    wire [63:0]  fv_sc  = ((fv_f3 == 3'b011) & ~f_vpos[8]) ? {{59{f_insn[19]}}, f_insn[19:15]} : f_rs1_val;
-   // a widening add's or subtract's uop (is_vqw; its place's SEW is the destination's): signed, its
-   // narrow operands' SEW, and the half of a narrow register its uop r takes (r's low bit)
-   wire         vq_wd  = (fv_f3[1:0] == 2'b10) & (fv_op6[5:3] == 3'b110);
-   wire         vq_ws  = fv_op6[0];
-   wire [1:0]   vq_ns  = fv_sew - 2'd1;
-   // part p (of 2^k) of a narrow register, each element of SEW w - k extended to SEW w: a widening
-   // uop's half (k = 1), vzext's and vsext's (.vf2, .vf4, .vf8: k = 1, 2, 3)
+   // part p (of 2^k) of a narrow register, each element of SEW w - k extended to SEW w: vzext's and
+   // vsext's (.vf2, .vf4, .vf8: k = 1, 2, 3)
    function automatic [127:0] vq_ext(input [127:0] v, input [2:0] p, input [1:0] k, input [1:0] w, input sg);
       reg [63:0]  n;
       reg [127:0] e1, e2, e3, e4, e5, e6;
@@ -3442,77 +3438,24 @@ module smolrv64_core
    // (.vf8, .vf4, .vf2: 8, 4, 2) = 2^k, vs1[0] signed
    wire [1:0]   fv_xk  = ~f_insn[17:16] + 2'd1;
    wire [127:0] fv_xv  = vq_ext(f_vb, f_vpos[2:0], fv_xk, fv_sew, f_insn[15]);
-   wire [63:0]  fv_scw = ~vq_wd ? fv_sc : vq_ws ? (vq_ns == 2'd0 ? {{56{fv_sc[7]}}, fv_sc[7:0]}
-                                                  : vq_ns == 2'd1 ? {{48{fv_sc[15]}}, fv_sc[15:0]} : {{32{fv_sc[31]}}, fv_sc[31:0]})
-                                       : (vq_ns == 2'd0 ? {56'd0, fv_sc[7:0]} : vq_ns == 2'd1 ? {48'd0, fv_sc[15:0]} : {32'd0, fv_sc[31:0]});
    reg  [127:0] fv_rep;                                              // the scalar at SEW, in every element
    always @* case (fv_sew)
-      2'd0:    fv_rep = {16{fv_scw[7:0]}};
-      2'd1:    fv_rep = {8{fv_scw[15:0]}};
-      2'd2:    fv_rep = {4{fv_scw[31:0]}};
-      default: fv_rep = {2{fv_scw}};
+      2'd0:    fv_rep = {16{fv_sc[7:0]}};
+      2'd1:    fv_rep = {8{fv_sc[15:0]}};
+      2'd2:    fv_rep = {4{fv_sc[31:0]}};
+      default: fv_rep = {2{fv_sc}};
    endcase
-   // THE QUICK OPERATIONS (is_vq), on the whole register in one cycle: x is vs2's register, y vs1's
-   // or the scalar (VH0's, the immediate) in every element. ONE ADDER serves the arithmetic, the
-   // compares and min/max: the register's 16 bytes, each followed by a gap bit, in two halves (no
-   // element crosses the 64-bit boundary). A gap inside an element propagates the carry (1 + 0); a gap
-   // before an element's first byte starts the element (0 + 0 to add, 1 + 1 for a subtract's + 1),
-   // and its sum bit is the carry out of the element below it, as the half's last gap's (0 + 0) is. A
-   // compare and min/max subtract y from x with each element's sign bit flipped when signed, so an
-   // element's carry out is x >= y. A gather by x[rs1] or the immediate is two passes: uop q of the
-   // first returns into VH2 the element from vs2's register q when q holds it, zero from q = 0 when it
-   // is past VLMAX, and VH2's old value (rs3) otherwise; uop r of the last puts VH2's (rs1) in every
-   // element of register r of the destination, as vmv.v.x does.
+   // THE QUICK OPERATIONS (is_vq), on the whole register in one cycle: smolrv64_vq. A gather by
+   // x[rs1] or the immediate is two passes: uop q of the first returns into VH2 the element from vs2's
+   // register q when q holds it, zero from q = 0 when it is past VLMAX, and VH2's old value (rs3)
+   // otherwise; uop r of the last puts VH2's (rs1) in every element of register r of the destination.
    wire         fv_q   = fv_v & is_vq(f_insn);
    wire [3:0]   vq_msk = (4'd1 << fv_sew) - 4'd1;                   // an element's bytes, less one
-   wire         vq_cmp = (fv_op6[5:3] == 3'b011);
-   wire         vq_mm  = (fv_op6[5:2] == 4'b0001);                  // vminu, vmin, vmaxu, vmax
-   wire         vq_rs  = (fv_op6 == 6'b000011);                     // vrsub
-   wire         vq_sb  = (fv_op6 == 6'b000010) | vq_cmp | vq_mm | (vq_wd & fv_op6[1]);   // x - y
-   wire         vq_sg  = (vq_cmp | vq_mm) & fv_op6[0];              // signed (vmslt/vmsle/vmsgt, vmin/vmax)
-   wire         vq_ci  = vq_sb | vq_rs;                             // the subtracts' + 1
-   // a widening one's x is vs2's half (but a .w form's, vs2 itself wide) and its y vs1's, extended
-   wire [127:0] vq_x   = (vq_wd & ~fv_op6[2]) ? vq_ext(f_vb, {2'b00, f_vpos[0]}, 2'd1, fv_sew, vq_ws) : f_vb;
-   wire [127:0] vq_y   = (fv_f3 == 3'b000) ? f_va : (fv_f3 == 3'b010) ? vq_ext(f_va, {2'b00, f_vpos[0]}, 2'd1, fv_sew, vq_ws) : fv_rep;
-   reg  [127:0] vq_sm, vq_p, vq_q;
-   reg  [143:0] vq_a, vq_b;
-   reg  [15:0]  vq_eqb, vq_eqt, vq_ct, vq_lt, vq_ce;
-   integer      vqb, vqk;
-   always @* begin
-      for (vqb = 0; vqb < 16; vqb = vqb + 1)
-         vq_sm[vqb*8 +: 8] = {vq_sg & ((vqb[3:0] & vq_msk) == vq_msk), 7'd0};
-      vq_p = vq_rs ? vq_y : vq_x ^ vq_sm;
-      vq_q = vq_rs ? ~vq_x : vq_sb ? ~(vq_y ^ vq_sm) : vq_y;
-      for (vqb = 0; vqb < 16; vqb = vqb + 1) begin
-         vq_a[vqb*9 +: 8] = vq_p[vqb*8 +: 8];
-         vq_b[vqb*9 +: 8] = vq_q[vqb*8 +: 8];
-         if ((vqb == 7) | (vqb == 15)) begin vq_a[vqb*9+8] = 1'b0;  vq_b[vqb*9+8] = 1'b0; end
-         else if (((vqb[3:0] + 4'd1) & vq_msk) == 4'd0) begin vq_a[vqb*9+8] = vq_ci;  vq_b[vqb*9+8] = vq_ci; end
-         else begin vq_a[vqb*9+8] = 1'b1;  vq_b[vqb*9+8] = 1'b0; end
-      end
-   end
-   wire [71:0]  vq_slo = vq_a[71:0] + vq_b[71:0] + {71'd0, vq_ci};
-   wire [71:0]  vq_shi = vq_a[143:72] + vq_b[143:72] + {71'd0, vq_ci};
-   wire [143:0] vq_s   = {vq_shi, vq_slo};
-   // by byte: x's equals y's; at an element's last byte, the element's equality and carry out (x >= y),
-   // and the compare's bit; at every byte, its element's x < y
-   always @* begin
-      for (vqb = 0; vqb < 16; vqb = vqb + 1) vq_eqb[vqb] = (f_vb[vqb*8 +: 8] == vq_y[vqb*8 +: 8]);
-      for (vqb = 0; vqb < 16; vqb = vqb + 1) begin
-         vq_eqt[vqb] = 1'b1;
-         for (vqk = 0; vqk < 16; vqk = vqk + 1)
-            if ((vqk[3:0] & ~vq_msk) == (vqb[3:0] & ~vq_msk)) vq_eqt[vqb] = vq_eqt[vqb] & vq_eqb[vqk];
-         vq_ct[vqb] = vq_s[vqb*9+8];
-         case (fv_op6[2:0])
-           3'b000:          vq_ce[vqb] = vq_eqt[vqb];                     // vmseq
-           3'b001:          vq_ce[vqb] = ~vq_eqt[vqb];                    // vmsne
-           3'b010, 3'b011:  vq_ce[vqb] = ~vq_ct[vqb];                     // vmsltu, vmslt
-           3'b100, 3'b101:  vq_ce[vqb] = ~vq_ct[vqb] | vq_eqt[vqb];       // vmsleu, vmsle
-           default:         vq_ce[vqb] = vq_ct[vqb] & ~vq_eqt[vqb];       // vmsgtu, vmsgt
-         endcase
-      end
-      for (vqb = 0; vqb < 16; vqb = vqb + 1) vq_lt[vqb] = ~vq_ct[vqb[3:0] | vq_msk];
-   end
+   wire [127:0] vq_res;
+   smolrv64_vq u_vq
+     (.insn(f_insn), .pos(f_vpos), .va(f_va), .vb(f_vb), .vd(f_vd), .sc(fv_sc), .vl(f_vl), .vs(fv_vs),
+      .res(vq_res));
+   integer      vqb;
    // a gather's first pass: its element (offs), past the group at VLMAX, taken when its register is q
    wire [8:0]   vq_off  = (fv_f3 == 3'b011) ? {4'd0, f_insn[19:15]} : (f_rs1_val > 64'd255) ? 9'h1ff : {1'b0, f_rs1_val[7:0]};
    wire [7:0]   vq_vlm  = vlmax_of({2'b00, fv_sew, f_vpos[12:10]});
@@ -3553,30 +3496,7 @@ module smolrv64_core
    end
    wire [7:0]   mk_n   = pop128(mk_x);
    wire [63:0]  mk_xr  = ~f_insn[15] ? {56'd0, mk_n} : (mk_x != 128'd0) ? {57'd0, mk_fi} : ~64'd0;
-   reg  [127:0] vq_new, vq_mres;
-   reg  [7:0]   vq_k;
-   always @* begin
-      for (vqb = 0; vqb < 16; vqb = vqb + 1) begin
-         case (fv_op6)
-           6'b000000, 6'b000010, 6'b000011, 6'b110000, 6'b110001, 6'b110010, 6'b110011,
-           6'b110100, 6'b110101, 6'b110110, 6'b110111: vq_new[vqb*8 +: 8] = vq_s[vqb*9 +: 8];
-           6'b000100, 6'b000101:           vq_new[vqb*8 +: 8] = vq_lt[vqb] ? f_vb[vqb*8 +: 8] : vq_y[vqb*8 +: 8];
-           6'b000110, 6'b000111:           vq_new[vqb*8 +: 8] = vq_lt[vqb] ? vq_y[vqb*8 +: 8] : f_vb[vqb*8 +: 8];
-           6'b001001:                      vq_new[vqb*8 +: 8] = f_vb[vqb*8 +: 8] & vq_y[vqb*8 +: 8];
-           6'b001010:                      vq_new[vqb*8 +: 8] = f_vb[vqb*8 +: 8] | vq_y[vqb*8 +: 8];
-           6'b001011:                      vq_new[vqb*8 +: 8] = f_vb[vqb*8 +: 8] ^ vq_y[vqb*8 +: 8];
-           default:                        vq_new[vqb*8 +: 8] = fv_rep[vqb*8 +: 8];   // a gather's last pass
-         endcase
-      end
-      // a compare's mask bits: the instruction's element k is register k >> log2 n's element k mod n,
-      // written when register pr is that register and k is in the body; a mask-logical op's, every
-      // body bit
-      for (vqb = 0; vqb < 128; vqb = vqb + 1) begin
-         vq_k = vqb[7:0];
-         vq_mres[vqb] = (fv_bd[vqb] & (fv_ml | ((vq_k >> vq_nl) == {5'd0, f_vpos[2:0]})))
-                      ? (fv_ml ? mk_l[vqb] : vq_ce[((vq_k[3:0] << fv_sew) | vq_msk) & 4'd15]) : f_vd[vqb];
-      end
-   end
+   wire [127:0] mk_res = (fv_bd & mk_l) | (~fv_bd & f_vd);              // a mask-logical op's: every body bit
    // THE PERMUTATIONS (vop_cls 7 and 8 but the quick gathers and vcompress, smolrv64_vu's: the slides,
    // vslide1up/down and vfslide1up/down, vrgather.vv, vrgatherei16, a masked vrgather.vx/.vi), in one
    // cycle a uop. Uop (r, q) writes each active element of register r of the destination whose source
@@ -3730,7 +3650,7 @@ module smolrv64_core
                        : eg(f_vb, fe_w, fe_e[4:0]);
    wire [127:0] fe_out = ((fe_rl == 2'd3) & ~f_insn[5]) ? (fe_act ? ep(f_vd, fe_w, fe_e[4:0], f_rs1_val) : f_vd)
                        : {64'd0, fe_x};
-   wire [127:0] fv_new = fv_q ? vq_new : fv_pk ? {2{f_rs1_val}} : (fv_f3 == 3'b000) ? f_va : fv_nr ? f_vb : fv_xt ? fv_xv : fv_fn ? fv_fq : fv_rep;
+   wire [127:0] fv_new = fv_pk ?{2{f_rs1_val}} : (fv_f3 == 3'b000) ? f_va : fv_nr ? f_vb : fv_xt ? fv_xv : fv_fn ? fv_fq : fv_rep;
    // the vector unit's other operations
    wire         fv_op  = fv_v & (vop_cls(f_insn) != 4'd0) & ~fv_q & ~fv_p & ~fv_ml & ~fv_mx & ~fv_mg & ~fv_id
                        & ~fv_xs & ~fv_sx & ~fv_xt;
@@ -3863,7 +3783,7 @@ module smolrv64_core
                                : fv_id ? (((fvb[3:0] & vq_msk) == 4'd0) ? {1'b0, fv_mi} : 8'd0) : fv_new[fvb*8 +: 8])
                             : f_vd[fvb*8 +: 8];
    end
-   wire [127:0] fv_out = ((fv_q & vq_cmp) | fv_ml) ? vq_mres : fv_p ? vp_res : fv_res;   // mask bits, a permutation's whole register
+   wire [127:0] fv_out = fv_q ? vq_res : fv_ml ? mk_res : fv_p ? vp_res : fv_res;   // the whole register
    // element 0: vmv.x.s's sign-extended, vfmv.f.s's (OPFVV) NaN-boxed
    wire [63:0]  fv_x = (fv_sew == 2'd0) ? {{56{f_vb[7]}}, f_vb[7:0]} : (fv_sew == 2'd1) ? {{48{fv_f3[0] | f_vb[15]}}, f_vb[15:0]}
                      : (fv_sew == 2'd2) ? {{32{fv_f3[0] | f_vb[31]}}, f_vb[31:0]} : f_vb[63:0];
@@ -4570,18 +4490,19 @@ module smolrv64_core
       if (ff_we)      vlf[cmt_vst[3:0]] <= {1'b0, sy_xve};
       else if (vl_we) vlf[ft_prd[3:0]] <= fl_data[7:0];
       else if (sv_we) vlf[sv_vst[3:0]] <= sv_vl;
-   // THE VECTOR FILE (SH_V): 64 registers of 128 bits, written by the vector unit's landing (rule B2),
-   // read at j's tags (flops) for rs1, rs2, rs3 (v0) and the old destination
+   // THE VECTOR FILE (SH_V, smolrv64_vrf): 64 registers of 128 bits, written by the vector unit's
+   // landing (rule B2) through its first landing, read at j's tags (flops) for rs1, rs2, rs3 (v0) and
+   // the old destination
    localparam integer VRB = $clog2(RN_NV);
-   (* ram_style = "distributed" *) reg [127:0] vrf [0:RN_NV-1];
-   integer     vrk;
-   initial for (vrk = 0; vrk < RN_NV; vrk = vrk + 1) vrf[vrk] = 128'd0;
    wire        vr_we = fp_land & ft_rd_v & (ft_sh == SH_V);
-   always @(posedge clk) if (vr_we) vrf[ft_prd[VRB-1:0]] <= {icr_hi, icr_data};
+   wire [4*128-1:0] vrr;
+   smolrv64_vrf #(.NR(RN_NV), .RB(VRB), .NRD(4)) u_vrf
+     (.clk(clk), .clk2x(clk2x), .reset(reset), .we({1'b0, vr_we}), .wa({{VRB{1'b0}}, ft_prd[VRB-1:0]}),
+      .wd({128'd0, icr_hi, icr_data}), .ra({j_ps4[VRB-1:0], j_ps3[VRB-1:0], j_ps2[VRB-1:0], j_ps1[VRB-1:0]}),
+      .rd(vrr));
    // a register still in icr is read there (the F stage's early wake, ew_v)
    wire         icr_vr = icr_v & icr_tag[FTAGW-2] & (icr_tag[RN_PBITS-1 -: 3] == SH_V);
-   wire [127:0] vrr_a = vrf[j_ps1[VRB-1:0]], vrr_b = vrf[j_ps2[VRB-1:0]], vrr_m = vrf[j_ps3[VRB-1:0]],
-                vrr_d = vrf[j_ps4[VRB-1:0]];
+   wire [127:0] vrr_a = vrr[0 +: 128], vrr_b = vrr[128 +: 128], vrr_m = vrr[256 +: 128], vrr_d = vrr[384 +: 128];
    function automatic [127:0] vby(input [RN_PBITS-1:0] p, input [127:0] r);
       vby = (icr_vr & (icr_tag[RN_PBITS-1:0] == p)) ? {icr_hi, icr_data} : r;
    endfunction

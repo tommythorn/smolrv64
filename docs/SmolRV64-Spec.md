@@ -1234,7 +1234,12 @@ fault-only-first trim rewrites the entry and refetches what follows. `csrr vtype
 committed vtype at the SYSQ. Directed test: `core/directed/vset.S`.
 
 **The vector file and the moves.** The vector registers rename into SH_V, 64 registers of 128 bits
-(`vrf`, a LUTRAM read at the F port's tags). The vector unit is the F stage's: one uop a cycle,
+(`smolrv64_vrf`, a LUTRAM read at the F port's tags). Its write port runs on `core_clk2x`, twice
+`probe_clk` with its edges on `probe_clk`'s (§13): the F stage's landing writes on a `probe_clk`
+edge, as a write on `probe_clk` would, and the file has a second landing on the edge between, half a
+cycle earlier, that nothing drives yet; a read of that register in its landing's cycle would take the
+landing's register (the bypass), so a path out of the file has a `probe_clk` cycle from either edge
+(`smolrv64_shell.xdc`). The vector unit is the F stage's: one uop a cycle,
 in-core, single-cycle. Its instructions are the moves: `vmv.v.v`, `vmv.v.x`, `vmv.v.i`,
 `vmv<nr>r.v`, `vmv.s.x` and `vmv.x.s`, `vmerge` (`.vvm`, `.vxm`, `.vim`: as `vmv.v.*`, but an
 element whose v0 bit is clear takes vs2's), `vid.v` (each active element its index), `vzext` and
@@ -1242,7 +1247,7 @@ element whose v0 bit is clear takes vs2's), `vid.v` (each active element its ind
 register r / f, each active element extended), the FP moves `vfmv.f.s` (element 0 NaN-boxed into an
 f register), `vfmv.s.f`, `vfmv.v.f` and `vfmerge.vfm` (the f-register scalar, the canonical NaN when it
 is not NaN-boxed to SEW, applied after the scalar's replication so the quick operations' scalar path
-is the x register's), and **the quick operations** (`is_vq`), unmasked: `vadd`,
+is the x register's), and **the quick operations** (`is_vq`, `smolrv64_vq`), unmasked: `vadd`,
 `vsub`, `vrsub`, `vand`, `vor`, `vxor`, `vminu`, `vmin`, `vmaxu`, `vmax`, the eight integer
 compares (`vmseq` .. `vmsgt`) in their `.vv`, `.vx` and `.vi` forms, `vrgather.vx` and
 `.vi`, and the widening adds and subtracts (`vwaddu`, `vwadd`, `vwsubu`, `vwsub`: `.vv`, `.vx`, `.wv`,
@@ -2307,7 +2312,7 @@ shipping configuration (`SIZE_KB`=128, `SMOLRV64_HW`=8, `PAW`=64 into the caches
 | `u_la`, `u_sa` `wb[0..IW-1].mem` | `smolrv64_mwram` (in `smolrv64_core`) | 16, 32 a bank | 64 | 9 216 | LUTRAM | the lanes' arrived VAs, a bank per lane (1W, its lane), 1R at M's pick; `lvt` (2 bits an entry, flops) names the bank that wrote the entry last (§8) |
 | `la_v`, `sa_v` | `smolrv64_core` | 16, 32 | 1 | 48 | flops | an entry's address has arrived and M has not taken it |
 | `u_iq_f` entry | `smolrv64_iq` | 8 | 2+5×10 = 52 | 416 | flops | FP and vector uops, reorders, `NSRC`=5 (§6.1) |
-| `vrf` | `smolrv64_core` | 64 | 128 | 8 192 | LUTRAM | the vector file (SH_V): 1W (the vector unit's landing), 4R (the F port's rs1, rs2, rs3 (v0) and old destination) |
+| `u_vrf` `m` | `smolrv64_vrf` (in `smolrv64_core`) | 64 | 128 | 8 192 | LUTRAM | the vector file (SH_V): 1W on `core_clk2x`, two landings a cycle (the vector unit's; the second tied off), 4R (the F port's rs1, rs2, rs3 (v0) and old destination) |
 | `vlf` | `smolrv64_core` | 16 | 8 | 128 | flops | the VL file (SH_VL): written by a VL uop's landing or `vsetvl`'s fire, read by the F port and at the committed version |
 | `vtc[0..IW-1].vt` | `smolrv64_core` | 64 a column | 24 | 6 144 | LUTRAM | each entry's vector decode state after its instruction, whether it retires a vector instruction, and a vector access's chunk: its first element (§7.v); 1W (dispatch), 2R (the head's row: the committed state, a trap's vstart; the restarting branch's row) |
 | `plmem` (payload) | `smolrv64_core` | 38 (10+10+10+8) | 274 | 10 412 | LUTRAM | one array per scheduler: 1W dispatch, 1R issue each; the immediate is stored as its low 32 bits, which it sign-extends (the queue's write asserts it), and a fetch fault's address as one bit, set for a straddler's pc+2 (`imm` and `fault_tval` are rebuilt from them) |
@@ -2867,7 +2872,8 @@ abort at that retire (the check's self-test; it does on retire 35, the boot's fi
 
 | | |
 |---|---|
-| `probe_clk` | 166.67 MHz (6.000 ns), `PROBE_CLK_DIV8=48`: a BUFGCE_DIV of the 333.33 MHz DDR4 `ui_clk` (an MMCM was tried and reverted, 2026-08-20; only integer multiples of 3.000 ns time) |
+| `probe_clk` | 166.67 MHz (6.000 ns), `PROBE_CLK_DIV8=48`: a BUFGCE_DIV of the 333.33 MHz DDR4 `ui_clk` (an MMCM was tried and reverted, 2026-08-20; only integer multiples of 3.000 ns time, and `PROBE_CLK_DIV8` a multiple of 48 for `core_clk2x`) |
+| `core_clk2x` | twice `probe_clk` (333.33 MHz), a second BUFGCE_DIV of `ui_clk` on `probe_clk`'s clock root, so its edges are `probe_clk`'s and the ones between: the vector file's write port (`smolrv64_vrf`) |
 | DDR4 | Two x16 parts, 32 bits at 2666 MT/s (`ui_clk` 333.33 MHz). One controller configuration serves 8 Gb parts (MT40A512M16LY-075, 2 GiB) and 16 Gb parts (MT40A1G16RC-062E, 4 GiB): the custom part `ddr4_part.csv` has 17 row bits, CL19/CWL14 at 750 ps, and each timing the worse of the two (tRFC 550 ns, tXPR 560 ns, tRCD/tRP 14.25 ns). The AXI address is 32 bits, PA − `0x8000_0000` (`src/dram_window.vh`); an 8 Gb part ignores row bit 16 (A16), so on a 2 GiB board the upper 2 GiB repeats the lower and its device tree describes 2 GiB (`ubuntu-nfs.dts`). A 16 Gb board boots either; `ubuntu-nfs-4g.dts` and `ubuntu-sd-4g.dts` describe 4 GiB. |
 | Timing | `probe_clk` WNS **+0.023 ns**, TNS 0.000, 0 failing endpoints on the default directive (the 2026-09-07 release build 384fd599: the two-wide stack with the six T1 cuts; +0.019 on W7, +0.056 on the counter split) |
 | Margin | 50 ps against a placement spread of 81-400 ps (rule I2): closed, **not robustly**. History, because each step was paid for: +0.029 at 10/12 dynamic issue; +0.124 at 8/8 (reverted -- it cost 4.1% geomean on GB5); +0.069 with FP four-in-flight, which *gained* 40 ps by deleting `fpu_inflight`/`fb_busy` from M; +0.028 with the FP scheduler and stage F, which cost 41 ps; +0.038 at `NF`=5; **+0.015 at `NF`=8** once the frontend's `apc` cone was cut (rule I6) -- the minimum-8 policy is affordable and was never the scheduler's fault. Area of the release build 384fd599: 83,093 LUTs (38.3% of the XCKU5P), 49,498 flip-flops, 122 of 480 block RAM tiles, 28 DSPs, no UltraRAM. |

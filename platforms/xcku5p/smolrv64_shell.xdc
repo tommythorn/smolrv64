@@ -34,6 +34,16 @@ set_false_path \
 # an auto-derived name follows the net at the source pin and a lookup that matches nothing
 # fails SILENTLY.
 set_property USER_CLOCK_ROOT X1Y1 [get_nets -of_objects [get_pins -hier -filter {NAME =~ *probe_clk_buf/O}]]
+# core_clk2x (twice probe_clk) on the same root, so the two trees' edges stay together.
+set_property USER_CLOCK_ROOT X1Y1 [get_nets -of_objects [get_pins -hier -filter {NAME =~ *core_clk2x_buf/O}]]
+
+# The vector file (smolrv64_vrf u_vrf) writes on core_clk2x, a landing at a probe_clk edge and one at
+# the edge between. A read of any register but the one the edge between writes does not move, and
+# that one's reader takes the core's bypass in that cycle, so a path out of the file has a probe_clk
+# cycle from either edge.
+set_max_delay [get_property PERIOD [get_clocks -of_objects [get_pins -hier -filter {NAME =~ *probe_clk_buf/O}]]] \
+    -from [get_cells -hier -filter {NAME =~ *u_vrf/m_reg* && IS_PRIMITIVE}] \
+    -to [get_clocks -of_objects [get_pins -hier -filter {NAME =~ *probe_clk_buf/O}]]
 
 # fbdiag self-reset: probe_clk -> ui_clk 2-FF synchronizer.  These are RELATED clocks, so
 # without this exception Vivado times the crossing, and an off-integer period ratio collapses

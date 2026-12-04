@@ -14,10 +14,11 @@
 //
 // probe_clk is a BUFGCE_DIV integer divide of ui_clk.  The knob keeps its eighths-of-a-
 // nanosecond meaning (period = PROBE_CLK_DIV8 / 8 ns) so build.tcl, the Makefile and
-// tools/check-dts-timebase.py are unchanged, but ONLY MULTIPLES OF 24 ARE LEGAL:
+// tools/check-dts-timebase.py are unchanged, but ONLY MULTIPLES OF 48 ARE LEGAL (probe_clk is an
+// even divide of ui_clk, so that core_clk2x, twice it, is one too):
 //
 //     probe_clk = ui_clk / (PROBE_CLK_DIV8 / 24)
-//     24 -> 333.33   48 -> 166.67   72 -> 111.11   96 -> 83.33   120 -> 66.67
+//     48 -> 166.67   96 -> 83.33   144 -> 55.56   192 -> 41.67
 //
 // THE MMCM THAT USED TO SIT HERE BOUGHT NOTHING.  It was added (8e71c72e) to make Fmax
 // continuous, on the reasoning that "nothing depended on the phase relationship, because
@@ -45,7 +46,7 @@
 // build.tcl hard-errors on it: it named a different ladder, and a stale `PROBE_CLK_DIV=3`
 // silently meaning 66.7 MHz is exactly the class of build divergence that has cost us days.
 `ifndef PROBE_CLK_DIV8
- `define PROBE_CLK_DIV8 120
+ `define PROBE_CLK_DIV8 48
 `endif
 `define PROBE_CLK_HZ ((1_000_000_000 / `PROBE_CLK_DIV8) * 8)
 `define PROBE_CLK_DIVIDE   (`PROBE_CLK_DIV8 / 24)   // ui_clk divisor, 1..8
@@ -205,6 +206,19 @@ module smolrv64_shell #(
       .CE  (1'b1),
       .CLR (probe_mmcm_rst),
       .O   (probe_clk)
+   );
+
+   // ui_clk / (PROBE_CLK_DIVIDE / 2) -> core_clk2x, twice probe_clk: the same buffer from the same net
+   // on the same clock root (smolrv64_shell.xdc), so its edges are probe_clk's and the ones between.
+   // The vector file's write port (smolrv64_vrf) runs on it.
+   wire core_clk2x;
+   BUFGCE_DIV #(
+      .BUFGCE_DIVIDE (`PROBE_CLK_DIVIDE / 2)
+   ) core_clk2x_buf (
+      .I   (ui_clk),
+      .CE  (1'b1),
+      .CLR (probe_mmcm_rst),
+      .O   (core_clk2x)
    );
 
    // No lock to wait for: a BUFGCE_DIV output is correct from its first edge (it is a
@@ -1282,7 +1296,7 @@ module smolrv64_shell #(
    wire        sn_m_valid, sn_m_keep, sn_m_ack, sn_m_rel, sn_p_valid, sn_p_keep, sn_p_ack, sn_p_rel;
    wire [25:0] sn_m_line, sn_p_line;
    rv_soc_top #(.RESET_PC(64'h7000_0000)) probe_core (
-      .clk(probe_clk), .reset(probe_reset), .fbdiag_reset_req(fbdiag_reset_req),
+      .clk(probe_clk), .clk2x(core_clk2x), .reset(probe_reset), .fbdiag_reset_req(fbdiag_reset_req),
       .retire(core_retire), .dmem_wen(), .dmem_waddr(), .dmem_wdata(), .dmem_wmask(),
       .ddr_q_valid(pq_valid), .ddr_q_ready(pq_ready), .ddr_q_id(pq_id), .ddr_q_we(pq_we),
       .ddr_q_addr(pq_addr), .ddr_q_wmask(pq_wmask), .ddr_q_wdata(pq_wdata),

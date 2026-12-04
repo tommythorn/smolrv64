@@ -226,11 +226,12 @@ if {1} {
         # (0.125 ns at DIV8=71) and the placer wrecks the design chasing it.  Measured
         # 2026-08-20: 64/68/70/71 gave WNS -1.080/-1.198/-2.249/-2.372 while 72 and 120 MET.
         # Refuse it here rather than let someone discover it 45 minutes into a build -- twice.
-        if {![string is integer -strict $_d8] || $_d8 % 24 != 0 || $_d8 < 24 || $_d8 > 192} {
-            error "PROBE_CLK_DIV8=$_d8 is not a legal probe_clk.  It must be a MULTIPLE OF 24\
- in 24..192, because probe_clk = ui_clk/(DIV8/24) and any period that is not an integer\
- multiple of ui_clk's 3.000 ns cannot be timed.  Legal: 24=333.33, 48=166.67, 72=111.11,\
- 96=83.33, 120=66.67, 144=55.56, 168=47.62, 192=41.67 MHz."
+        # And an even multiple: the vector file's write clock, core_clk2x, is ui_clk/(DIV8/48).
+        if {![string is integer -strict $_d8] || $_d8 % 48 != 0 || $_d8 < 48 || $_d8 > 192} {
+            error "PROBE_CLK_DIV8=$_d8 is not a legal probe_clk.  It must be a MULTIPLE OF 48\
+ in 48..192, because probe_clk = ui_clk/(DIV8/24), any period that is not an integer\
+ multiple of ui_clk's 3.000 ns cannot be timed, and core_clk2x (twice probe_clk) must be\
+ a divide of ui_clk too.  Legal: 48=166.67, 96=83.33, 144=55.56, 192=41.67 MHz."
         }
         set _mhz [expr {1000.0 * 8 / $_d8}]
         puts [format "PROBE_CLK_DIV8 override: probe_clk = ui_clk/%d = %.2f MHz (the shipping clock is 48 = 166.67 MHz)." [expr {$_d8 / 24}] $_mhz]

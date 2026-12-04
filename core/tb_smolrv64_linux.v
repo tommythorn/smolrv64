@@ -32,6 +32,7 @@ module tb;
    reg [63:0] off_dtb, off_initrd;
 
    reg clk = 0; always #5 clk = ~clk;
+   reg clk2x = 1'b1; always #2.5 clk2x = ~clk2x;   // its rising edges on clk's
    reg reset;
    wire [`SMOLRV64_IW-1:0] retire;
    wire        dmem_wen;
@@ -125,7 +126,7 @@ module tb;
       .w_done(ddr_w_valid & ddr_w_ready), .w_id(ddr_w_id),
       .raddr(8'd0), .rdata(hpm_rdata), .clr(1'b0));
    rv_soc_top #(.RESET_PC(`TB_RESET_PC), .DC_KB(`TB_DC_KB), .SIZE_KB(`TB_IC_KB)) dut
-     (.clk(clk), .reset(reset), .retire(retire),
+     (.clk(clk), .clk2x(clk2x), .reset(reset), .retire(retire),
       .dmem_wen(dmem_wen), .dmem_waddr(dmem_waddr), .dmem_wdata(dmem_wdata),
       .dmem_wmask(dmem_wmask),
       .ddr_q_valid(ddr_q_valid), .ddr_q_ready(ddr_q_ready), .ddr_q_id(ddr_q_id), .ddr_q_we(ddr_q_we),
@@ -216,7 +217,7 @@ module tb;
    // ddr_port_sync into a ui_clk of twice the core's, our controller (ddr4_mem) and the PHY-only
    // model, whose DRAM is lram at the controller's map (src/ddr4_phy_model.vh). The DMA masters'
    // port is idle: the testbench's DMA writes lram itself.
-   reg ui_clk = 1'b1;  always #2.5 ui_clk = ~ui_clk;          // its rising edges on clk's
+   wire ui_clk = clk2x;
    wire        mq_valid, mq_ready, mq_we, mr_valid, mr_ready, mr_last, mw_valid, mw_ready;
    wire [4:0]  mq_id, mr_id, mw_id;  wire [57:0] mq_addr;  wire [63:0] mq_wmask;  wire [511:0] mq_wdata;
    wire [1:0]  mr_beat;  wire [127:0] mr_data;
