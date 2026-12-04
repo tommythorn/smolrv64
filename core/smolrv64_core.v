@@ -3961,7 +3961,10 @@ module smolrv64_core
          end else begin
             f_insn    <= qf_insn;   f_rd    <= qf_rd;    f_rd_v <= qf_rd_v;
             f_prd     <= qf_prd;    f_rob   <= j_rob;
-            f_rs1_val <= xf_rs1;    f_rs2_val <= xf_rs2; f_rs3_val <= xf_rs3;  f_vpos <= qf_vpos;
+            // an x0 scalar is zero (vx_zero: no move-in, no rs1), but in a gather's last pass (its
+            // place's x: VH2)
+            f_rs1_val <= (vx_zero(qf_insn) & ~qf_vpos[8]) ? 64'd0 : xf_rs1;
+            f_rs2_val <= xf_rs2; f_rs3_val <= xf_rs3;  f_vpos <= qf_vpos;
          end
          // the vector file's reads and vl, by j's tags: read whatever the op (a register flop addresses each)
          f_va <= vrf_a;  f_vb <= vrf_b;  f_vm <= vrf_m;  f_vd <= vrf_d;  f_vl <= vlf[j_ps5[3:0]];

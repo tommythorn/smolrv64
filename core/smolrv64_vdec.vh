@@ -98,10 +98,15 @@ endfunction
 function automatic is_vmv(input [31:0] i);
    is_vmv = is_vmvv(i) | is_vmvr(i) | is_vmvsx(i) | is_vmvxs(i);
 endfunction
-// one whose scalar comes from an x register: uop 0 moves it into the hidden register VH0 (an
-// FMV.D.X, through a lane like any int-to-FP op), the vector uops read it there
+// A SCALAR FROM AN X REGISTER (the .vx forms, OPIVX and OPMVX): uop 0 moves it into the hidden
+// register VH0 (an FMV.D.X, through a lane like any int-to-FP op), the vector uops read it there.
+// x0's needs no move-in: the uops read no rs1, and the F stage's scalar is zero (vx_zero)
+function automatic vx_zero(input [31:0] i);
+   vx_zero = (i[6:0] == 7'b1010111) & ((i[14:12] == 3'b100) | (i[14:12] == 3'b110)) & (i[19:15] == 5'd0);
+endfunction
+// a move whose scalar is moved in
 function automatic vmv_x(input [31:0] i);
-   vmv_x = (is_vmvv(i) & (i[14:12] == 3'b100)) | is_vmvsx(i);
+   vmv_x = ((is_vmvv(i) & (i[14:12] == 3'b100)) | is_vmvsx(i)) & ~vx_zero(i);
 endfunction
 localparam [6:0] VH0 = 7'd96;                      // the first hidden register
 localparam [6:0] VH1 = 7'd97;                      // ...the second: a unit-stride access's base
@@ -598,9 +603,9 @@ function automatic is_vq(input [31:0] i);
             | is_vqw(i);
    end
 endfunction
-// it moves an x-register in first: the .vx forms (OPIVX, OPMVX)
+// it moves an x-register in first: the .vx forms (OPIVX, OPMVX) but x0's
 function automatic vop_x(input [31:0] i);
-   vop_x = (i[6:0] == 7'b1010111) & ((i[14:12] == 3'b100) | (i[14:12] == 3'b110));
+   vop_x = (i[6:0] == 7'b1010111) & ((i[14:12] == 3'b100) | (i[14:12] == 3'b110)) & ~vx_zero(i);
 endfunction
 function automatic [UX_W:0] vop_n(input [31:0] i, input [VST_W-1:0] s);
    reg [3:0] c, l;

@@ -1280,7 +1280,8 @@ register it writes (LMUL, or nr; a compare a uop a source register, a scalar-ind
 a permutation or `vcompress` LMUL²), each keeping the instruction's
 word (the last retires it) with its place, `{vz, SEW, the register of the group}`, in the record's
 immediate, which the F side's payload carries. A scalar from an x register is moved in first by
-an FMV.D.X uop into VH0, through a lane as any int-to-FP op. A vector uop's sources, the F
+an FMV.D.X uop into VH0, through a lane as any int-to-FP op; x0 is not moved in: the uops read no
+rs1 and the F stage takes zero for the scalar (`vx_zero`). A vector uop's sources, the F
 scheduler's five, are its rs1 (a vector register or VH0), rs2, the register its destination
 displaces (rename's `pold`: the elements it does not write keep their value, tail and prestart
 alike) and the vl version, whose entry a VL uop sets pending at dispatch and clears as it lands.
