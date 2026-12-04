@@ -751,7 +751,7 @@ without waiting for the branch to reach the head:
   D19). The load and store queues drop their dead
   entries, their youngest, and step their tails back; the LSU drops a dead load's response by
   tag. The FPU and the vector multiply unit have no per-op kill: a table of their ops in flight
-  (by ROB index) holds the release until no dead one is left.
+  (by ROB index, 12: the FPU's 4 and the vector multiply unit's 8) holds the release until no dead one is left.
 - **The release** (`fr_rel`): once the walk has reached the branch, the kill has held for
   `KREL` = 6 cycles (an op in transit dies at its next register) and neither the FPU nor the
   vector multiply unit holds a dead op,
@@ -1327,7 +1327,7 @@ vxrm from the bits below it as `vsmul` is for the scaling shifts and the clips. 
 at W = 2 SEW and writes half a destination register, the other half the old destination's (the
 pair's first uop's result). It places every element into the result in one cycle:
 a multiply's result is ready 3 cycles after it starts at SEW 8 and 16, 5 at 32 and 7 at 64. It
-divides an element at a time, a quotient bit a cycle. It holds four uops, each in a slot (its tag,
+divides an element at a time, a quotient bit a cycle. It holds eight uops, each in a slot (its tag,
 the old destination that becomes its result, the addend, its elements' activity decided as it
 starts) from start to return; a uop starts behind others only at their SEW, so one may start
 every cycle and results come out in order, and a divide or a SEW-64 multiply runs alone. The
@@ -1339,7 +1339,7 @@ Library loop body (4 rows: a `vle8.v` m2, two `vwmul.vx` and two `vwadd.wv` each
 cycles an iteration; with `SHIFT=1` an m1 `vsll.vi` at e8 rewriting one destination takes 5.06
 cycles, 1.27 with four destinations rotating, `vnclip.wi` to e8 10.1 and `vsra.vi` at e64 9.1. Out of
 context at 6.0 ns: `smolrv64_vu` 5.9 K LUTs and no DSPs (+0.854 ns), `smolrv64_vmd` 9.1 K LUTs and 24
-DSPs (+0.655 ns). Narrowing is two uops a destination register; a reduction runs through
+DSPs (+0.639 ns). Narrowing is two uops a destination register; a reduction runs through
 VH2, a third FP-kind hidden register. v0 is read through a fourth vector-file read port. A saturating
 uop sets vxsat as it retires (a sixth flag bit beside fflags). The uop index is 10 bits and the place
 16. Conformance: Simmerv's vector differential tests under the lockstep (`tools/vtest.sh`).

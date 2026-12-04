@@ -51,7 +51,9 @@ module smolrv64_vmd
 `include "smolrv64_vdec.vh"
 `include "smolrv64_velem.vh"
    localparam integer PIPE = 5;
-   localparam integer NQ   = 4;
+   localparam integer NQ   = 8;
+   localparam integer QB   = $clog2(NQ);                     // a slot's index bits; a pointer has one more
+   localparam [QB:0]  P1   = 1;
    // bank b's depth: its products registered bdep(b) times
    function automatic integer bdep(input integer b);
       bdep = (b < 2) ? 1 : (b == 2) ? 3 : PIPE;
@@ -133,7 +135,7 @@ module smolrv64_vmd
       acti[j] = (ix0 + j[7:0] >= vsi) & (ix0 + j[7:0] < vl) & (insn[25] | vmx[j]);
 
    // ---- the slots: allocated at start (wp), placed (pp), returned (rp) in that order ----
-   reg  [2:0]   wp, pp, rp;
+   reg  [QB:0]  wp, pp, rp;
    reg  [TW-1:0] s_tag [0:NQ-1];
    reg  [127:0] s_v [0:NQ-1];                                // vd: the elements the uop leaves keep it
    reg  [127:0] s_r [0:NQ-1];                                // the result
@@ -142,8 +144,8 @@ module smolrv64_vmd
    reg  [6:0]   s_dec [0:NQ-1];                              // {widening, vsmul, sgn[3:1], vxrm}
    reg  [5:0]   s_sh [0:NQ-1];                               // a shift's {shift, narrowing, left, rounded, h, signed}
    reg  [NQ-1:0] s_dn, s_sat;                                // placed, and its saturation
-   initial begin wp = 3'd0;  pp = 3'd0;  rp = 3'd0;  s_dn = {NQ{1'b0}}; end
-   wire [1:0]   wi = wp[1:0], pi = pp[1:0], ri = rp[1:0];
+   initial begin wp = {(QB+1){1'b0}};  pp = {(QB+1){1'b0}};  rp = {(QB+1){1'b0}};  s_dn = {NQ{1'b0}}; end
+   wire [QB-1:0] wi = wp[QB-1:0], pi = pp[QB-1:0], ri = rp[QB-1:0];
    assign busy = (wp != rp);
    assign rv   = s_dn[ri];
    assign rtag = s_tag[ri];
@@ -162,7 +164,7 @@ module smolrv64_vmd
       df <= insn[27:26];  act <= acti;
    end
    // the unit takes a uop while a slot is free: alone when it runs alone, else behind uops at its SEW
-   assign ready = ((wp - rp) != NQ[2:0]) & ((wp == pp) | (~x0 & ~xi & (bwi == sew)));
+   assign ready = ((wp - rp) != NQ[QB:0]) & ((wp == pp) | (~x0 & ~xi & (bwi == sew)));
    wire [7:0]   nel = 8'd16 >> sew;
    reg  [4:0]   de;                                          // a divide's element
    reg  [6:0]   dc;                                          // ...and its cycle: 0 load, 1 .. SEW bits, then place
@@ -178,11 +180,11 @@ module smolrv64_vmd
       if (start) ps <= 1'b0;
       else if (s0v) ps <= 1'b1;
       if (flush) begin
-         wp <= 3'd0;  pp <= 3'd0;  rp <= 3'd0;  s_dn <= {NQ{1'b0}};  dvr <= 1'b0;  s0v <= 1'b0;  pv <= {PIPE{1'b0}};
+         wp <= {(QB+1){1'b0}};  pp <= {(QB+1){1'b0}};  rp <= {(QB+1){1'b0}};  s_dn <= {NQ{1'b0}};  dvr <= 1'b0;  s0v <= 1'b0;  pv <= {PIPE{1'b0}};
       end else begin
-         if (start) begin wp <= wp + 3'd1;  s_dn[wi] <= 1'b0; end
-         if (place) begin pp <= pp + 3'd1;  s_dn[pi] <= 1'b1; end
-         if (ret) begin rp <= rp + 3'd1;  s_dn[ri] <= 1'b0; end
+         if (start) begin wp <= wp + P1;  s_dn[wi] <= 1'b0; end
+         if (place) begin pp <= pp + P1;  s_dn[pi] <= 1'b1; end
+         if (ret) begin rp <= rp + P1;  s_dn[ri] <= 1'b0; end
          dvr <= start ? dvi : dvr & ~place;
          s0v <= start ? ~dvi : s0v & (sew == 2'd3) & ~ps;
          pv  <= {pv[PIPE-2:0], s0v & ~ps} & pmask;
@@ -214,14 +216,14 @@ module smolrv64_vmd
    wire [63:0]  eb = ps ? m2[127:64] : m2[63:0];
    // the placing uop's slot, read a cycle ahead from pp's next value: a uop places two or more
    // cycles after it starts, so its slot is written before the read
-   wire [1:0]   pn  = flush ? 2'd0 : pi + {1'b0, place};
+   wire [QB-1:0] pn = flush ? {QB{1'b0}} : pi + {{(QB-1){1'b0}}, place};
    reg  [127:0] pa, pd0;
    reg  [15:0]  pac;
    reg  [6:0]   pdc;
    reg  [5:0]   psh;
    always @(posedge clk) begin pa <= s_a[pn];  pd0 <= s_v[pn];  pac <= s_act[pn];  pdc <= s_dec[pn];  psh <= s_sh[pn]; end
    reg          st1;                                         // a uop started last cycle, into slot wi1
-   reg  [1:0]   wi1;
+   reg  [QB-1:0] wi1;
    always @(posedge clk) begin st1 <= start & ~flush;  wi1 <= wi; end
    always @(posedge clk) if (!flush & place & st1 & (wi1 == pi))
       $fatal(1, "smolrv64_vmd: slot %0d places a cycle after its uop started (read a cycle ahead)", pi);

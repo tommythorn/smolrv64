@@ -3182,8 +3182,8 @@ module smolrv64_core
    // THE F PORT'S UNITS' OPS IN FLIGHT, by ROB index: the FPU and the vector multiply unit
    // (smolrv64_vmd) have no per-op kill, so a dead op in either holds the release until its result
    // has landed (in its own register, before the walk's registers are handed out again). Added as a
-   // unit accepts an op, removed as its result arrives. The FPU holds at most 4, smolrv64_vmd 4.
-   localparam integer NFQ = 8;
+   // unit accepts an op, removed as its result arrives. The FPU holds at most 4, smolrv64_vmd 8.
+   localparam integer NFQ = 12;
    reg  [NFQ-1:0]      fq_v;
    reg  [ROB_IDXB-1:0] fq_rob [0:NFQ-1];
    initial fq_v = {NFQ{1'b0}};
@@ -3213,7 +3213,7 @@ module smolrv64_core
          for (fqi = 0; fqi < NFQ; fqi = fqi + 1) if (fq_hit[fqi]) fq_v[fqi] <= 1'b0;
       if (vr_go)
          for (fqi = 0; fqi < NFQ; fqi = fqi + 1) if (fq_vhit[fqi]) fq_v[fqi] <= 1'b0;
-      if (fp_disp | md_go) begin fq_v[fq_free[2:0]] <= 1'b1;  fq_rob[fq_free[2:0]] <= f_rob; end
+      if (fp_disp | md_go) begin fq_v[fq_free] <= 1'b1;  fq_rob[fq_free] <= f_rob; end
       if (reset | redirect) fq_v <= {NFQ{1'b0}};      // the units flush with the redirect
    end
    always @(posedge clk) if (!reset) begin
