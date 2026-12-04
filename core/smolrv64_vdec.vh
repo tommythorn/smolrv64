@@ -630,6 +630,12 @@ function automatic is_vq(input [31:0] i);
             | is_vqw(i);
    end
 endfunction
+// THE F2 LANE'S (smolrv64_core): a quick operation that reads no scalar register: .vv, .vi, .wv, and
+// a .vx or .wx of x0 (its scalar zero), but a gather's passes (VH2)
+function automatic is_f2(input [31:0] i);
+   is_f2 = is_vq(i) & ((i[14:12] == 3'b000) | (i[14:12] == 3'b010) | (i[14:12] == 3'b011) | vx_zero(i))
+         & (i[31:26] != 6'b001100);
+endfunction
 // it moves an x-register in first: the .vx forms (OPIVX, OPMVX) but x0's
 function automatic vop_x(input [31:0] i);
    vop_x = (i[6:0] == 7'b1010111) & ((i[14:12] == 3'b100) | (i[14:12] == 3'b110)) & ~vx_zero(i);

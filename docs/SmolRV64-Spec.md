@@ -66,7 +66,7 @@ compared for age (§6.1).
 
 What may reorder is deliberately narrow, but it is no longer only the ALU. **Pure ALU ops
 and FP arithmetic both reorder freely**, in the lanes' schedulers (`ln[k].u_iq`) and `u_iq_f`
-respectively. **Slot k's ALU op goes to lane k** (lanes plan step 5.2a): an integer scheduler
+(and the F2 lane's `u_iq_f2`) respectively. **Slot k's ALU op goes to lane k** (lanes plan step 5.2a): an integer scheduler
 per lane, four, each with its own ALU and shard, and no steering. **The lanes rotate** (§3.2):
 consecutive instructions go to consecutive lanes, so every lane takes every fourth instruction. An ALU op completes at issue; an FP op goes to stage F. Neither ever enters M.
 
@@ -171,12 +171,12 @@ group, each lane's scheduler against its dispatch-stage register and the IR's op
 position (room for the op at position k with every slot before it of its kind too) the SQ against
 the IR's stores, the LQ's banks with room against the IR's loads, each of which may take a bank's
 last entry (§8), and the
-F stage against its FIFO (below) and the IR's FP ops, a full stage still taking one a cycle while
-the scheduler has room for two (`crd`, `CR_*`; this
+F and F2 stages against their FIFOs (below) and the IR's FP ops, a full stage still taking one a
+cycle while both schedulers have room for two (`crd`, `CR_*`; this
 cycle's frees are not credited). The IR loads every cycle and
 dispatches the next, and a lane's dispatch-stage register never waits for its scheduler; both are
-always-on assertions. **The F stage is a FIFO of 8** (`FQ`) whose head is the register its
-scheduler fills from: a burst of FP ops waits there while dispatch goes on, and the head waits for
+always-on assertions. **The F stage is a FIFO of 8** (`FQ`, `smolrv64_fq`; the F2 lane's, §7.v, is a
+second, the two holding 8 together) whose head is the register its scheduler fills from: a burst of FP ops waits there while dispatch goes on, and the head waits for
 the scheduler's room. A group's FP ops enter together, in program order: the first into the head
 when it and the FIFO are empty, the rest at the FIFO's tail, whose distributed RAM is banked four
 ways by entry so that each of a row's consecutive entries has a bank of its own. The FIFO's entries watch a registered copy of the wake buses, a cycle late:
@@ -205,7 +205,7 @@ held a group until its room appeared and dispatched it in that cycle.
 |---|---|
 | *(operands)* | **no longer a dispatch stall.** Waiting for operands happens in the scheduler now (§2.1); dispatch is blocked by structural resources only. |
 | `~cr_rob` | no free ROB row within the 58 the ROB fills at IW=4 (`ROB_CAP`, §6) beyond the IR group's (`st_rob`) |
-| `~cr_i/l/f` | the member's scheduler (its lane's, rotated by `lc`) has no entry beyond its dispatch-stage register and the IR's op — integer 10 each; the head-op register holds one (`cr_l`: none in flight, none in the IR); for FP (`cr_f`), the F FIFO (8) and the FP scheduler (8, §6.1) have no room beyond the FIFO's ops and the IR's; `~cr_ld`/`~cr_st`, no LQ or SQ entry beyond the IR's (`st_iq`, `st_lq`, `st_sq`) |
+| `~cr_i/l/f` | the member's scheduler (its lane's, rotated by `lc`) has no entry beyond its dispatch-stage register and the IR's op — integer 10 each; the head-op register holds one (`cr_l`: none in flight, none in the IR); for FP (`cr_f`), the F and F2 stages (8 together) and their schedulers (8 each, §6.1) have no room beyond the stages' ops and the IR's; `~cr_ld`/`~cr_st`, no LQ or SQ entry beyond the IR's (`st_iq`, `st_lq`, `st_sq`) |
 | `rn_stall` | any rename shard below its low-water mark (4 free registers for a lane's, 2 x `IW` for an FP shard), or the map's sweep after a squash (`st_rn`) |
 | `cr_ser`, `cr_csr` | a serializing op -- a fence, `fence.i`, an AMO, an xret, `ecall`/`ebreak`/`wfi`/`sfence.vma`, a trap from dispatch -- is **alone in flight**: it pops only when the ROB AND the store queue have drained (`drained`, rule C5) and the IR is empty, and nothing pops behind it until it commits. A CSR op does not drain: it waits only for the CSR op before it (`csr_infl`, or one in the IR) (`st_srz`) |
 
@@ -1234,11 +1234,11 @@ fault-only-first trim rewrites the entry and refetches what follows. `csrr vtype
 committed vtype at the SYSQ. Directed test: `core/directed/vset.S`.
 
 **The vector file and the moves.** The vector registers rename into SH_V, 64 registers of 128 bits
-(`smolrv64_vrf`, a LUTRAM read at the F port's tags). Its write port runs on `core_clk2x`, twice
-`probe_clk` with its edges on `probe_clk`'s (§13): the F stage's landing writes on a `probe_clk`
-edge, as a write on `probe_clk` would, and the file has a second landing on the edge between, half a
-cycle earlier, that nothing drives yet; a read of that register in its landing's cycle would take the
-landing's register (the bypass), so a path out of the file has a `probe_clk` cycle from either edge
+(`smolrv64_vrf`, a LUTRAM read at the F port's tags and the F2 lane's, below). Its write port runs on
+`core_clk2x`, twice `probe_clk` with its edges on `probe_clk`'s (§13): the F stage's landing writes
+on a `probe_clk` edge, as a write on `probe_clk` would, and the F2 lane's (`icr2`) on the edge
+between, half a cycle earlier; a read of that register in its landing's cycle takes `icr2` (the
+bypass, `vby`), so a path out of the file has a `probe_clk` cycle from either edge
 (`smolrv64_shell.xdc`). The vector unit is the F stage's: one uop a cycle,
 in-core, single-cycle. Its instructions are the moves: `vmv.v.v`, `vmv.v.x`, `vmv.v.i`,
 `vmv<nr>r.v`, `vmv.s.x` and `vmv.x.s`, `vmerge` (`.vvm`, `.vxm`, `.vim`: as `vmv.v.*`, but an
@@ -1296,7 +1296,21 @@ else the old destination's. The result lands through `icr` like the in-core FP o
 vector file, and its tag wakes on the FE port; the FP scheduler's third wake port takes it a cycle
 earlier, as `icr` takes it (`smolrv64_vmd`'s too), and j's vector-file reads take a register still
 in `icr` from there, so a dependent vector op runs 2 cycles after its producer. `vmv.x.s` returns element 0 sign-extended into an
-x register. A vector instruction's last uop sets VS Dirty and clears vstart as it retires. The
+x register.
+
+**The F2 lane** (`docs/PLAN-2026-12-03-dual-f.md`) runs a second vector uop a cycle beside F: the
+quick operations that read no scalar register (`is_f2`: `.vv`, `.vi`, `.wv`, and a `.vx` or `.wx` of
+x0; not a gather's passes). Dispatch steers them by the uop's word to its own stage (`u_fq2`,
+`smolrv64_fq` as F's `u_fq`, eight ops in program order), scheduler (`u_iq_f2`, 8 entries, four
+sources: rs1, rs2, the old destination and the vl version), select register (j2, which addresses the
+vector file's three F2 reads and the VL file), execute stage (f2, a second `smolrv64_vq`; the scalar
+a `.vi` form's immediate, else zero) and result register (`icr2`). The two stages share F's credits
+(`cr_f`): they hold eight together, and the one extra when both schedulers have room for two. F2
+never waits: `icr2` takes every result and lands it the next cycle through the vector file's second
+landing and its own ROB completion port. It broadcasts once, as `icr2` takes the result (`wk2`):
+`u_iq_f`'s fourth wake port and `u_iq_f2`'s, both stages' registered wakes, the dispatch cycle's fold
+and the pending table's third F-side clear; a reader in the landing's cycle takes `icr2`, so a
+dependent op on either lane runs 2 cycles after its producer. A dead op dies at F2's next register. A vector instruction's last uop sets VS Dirty and clears vstart as it retires. The
 lockstep compares every vector register a uop writes, all 16 bytes, against Simmerv's after its
 instruction (`probe_vwrite`; `+vw_corrupt=<n>` is the check's self-test). Directed tests:
 `core/directed/vmv.S`, `core/directed/viop.S`.
@@ -2312,11 +2326,13 @@ shipping configuration (`SIZE_KB`=128, `SMOLRV64_HW`=8, `PAW`=64 into the caches
 | `u_la`, `u_sa` `wb[0..IW-1].mem` | `smolrv64_mwram` (in `smolrv64_core`) | 16, 32 a bank | 64 | 9 216 | LUTRAM | the lanes' arrived VAs, a bank per lane (1W, its lane), 1R at M's pick; `lvt` (2 bits an entry, flops) names the bank that wrote the entry last (§8) |
 | `la_v`, `sa_v` | `smolrv64_core` | 16, 32 | 1 | 48 | flops | an entry's address has arrived and M has not taken it |
 | `u_iq_f` entry | `smolrv64_iq` | 8 | 2+5×10 = 52 | 416 | flops | FP and vector uops, reorders, `NSRC`=5 (§6.1) |
-| `u_vrf` `m` | `smolrv64_vrf` (in `smolrv64_core`) | 64 | 128 | 8 192 | LUTRAM | the vector file (SH_V): 1W on `core_clk2x`, two landings a cycle (the vector unit's; the second tied off), 4R (the F port's rs1, rs2, rs3 (v0) and old destination) |
+| `u_iq_f2` entry | `smolrv64_iq` | 8 | 2+4×10 = 42 | 336 | flops | the F2 lane's quick operations, reorders, `NSRC`=4 |
+| `psmem_f2`, `plmem_f2` | `smolrv64_core` | 8 | 40, `FPW` | 1 088 | LUTRAM | the F2 lane's source tags and payload by scheduler entry: 1W (the stage's move), 1R (the pick) |
+| `u_vrf` `m` | `smolrv64_vrf` (in `smolrv64_core`) | 64 | 128 | 8 192 | LUTRAM | the vector file (SH_V): 1W on `core_clk2x`, two landings a cycle (the vector unit's; the F2 lane's `icr2`), 7R (the F port's rs1, rs2, rs3 (v0) and old destination; the F2 lane's rs1, rs2 and old destination) |
 | `vlf` | `smolrv64_core` | 16 | 8 | 128 | flops | the VL file (SH_VL): written by a VL uop's landing or `vsetvl`'s fire, read by the F port and at the committed version |
 | `vtc[0..IW-1].vt` | `smolrv64_core` | 64 a column | 24 | 6 144 | LUTRAM | each entry's vector decode state after its instruction, whether it retires a vector instruction, and a vector access's chunk: its first element (§7.v); 1W (dispatch), 2R (the head's row: the committed state, a trap's vstart; the restarting branch's row) |
 | `plmem` (payload) | `smolrv64_core` | 38 (10+10+10+8) | 274 | 10 412 | LUTRAM | one array per scheduler: 1W dispatch, 1R issue each; the immediate is stored as its low 32 bits, which it sign-extends (the queue's write asserts it), and a fetch fault's address as one bit, set for a straddler's pc+2 (`imm` and `fault_tval` are rebuilt from them) |
-| `ipend`, `fpend` | `smolrv64_pending` | 256, 256 | 1 | 512 | flops | readiness, a table per side indexed by {shard, index} (the F side's: SH_FL, SH_FF, SH_V, SH_VL): 33R, 16 that read both and let the number's side pick (the slots' rs1/rs2, 8; the lanes' operands, 8) and 17 of the F side's alone (the slots' rs3, old vd and vl version, 12; the F FIFO head's sources, 5), and each writeback its own register (the integrity check); 4 sets, 6 clears into the integer table (the lanes', the streams' integer landings) and 2 into the F side's (the streams'), bulk-clear |
+| `ipend`, `fpend` | `smolrv64_pending` | 256, 256 | 1 | 512 | flops | readiness, a table per side indexed by {shard, index} (the F side's: SH_FL, SH_FF, SH_V, SH_VL): 33R, 16 that read both and let the number's side pick (the slots' rs1/rs2, 8; the lanes' operands, 8) and 22 of the F side's alone (the slots' rs3, old vd and vl version, 12; the F and F2 stages' next heads' sources, 5 each, for their checks), and each writeback its own register (the integrity check); 4 sets, 6 clears into the integer table (the lanes', the streams' integer landings) and 3 into the F side's (the streams', the F2 lane's), bulk-clear |
 | `u_pa` `wb[0..1].mem` | `smolrv64_mwram` (in `smolrv64_lq`) | 16 a bank | 33 (`PABITS`) | 1 056 | LUTRAM | the load queue's PA, a bank per writer (M's fill, the walker's answer), 3R (the start's entry, the landing's two candidates); `lvt` (a bit an entry, flops) names the writer |
 | `pcl[0..IW-1].mem` | `smolrv64_core` | 64 each | 2 | 512 | LUTRAM | which stream produces a pending integer register (§11): 1W each at dispatch, 5R (the schedulers' reported operands) |
 | `hps[0..IW-1].mem` | `smolrv64_core` | 64 each | 48 | 12 288 | LUTRAM | every op's {seq, PC} by ROB row and column: 1W each at dispatch (the tail's row), 1R the head's row; the queue-fault record's PC and seq (a faulting or replaying load or store is the ROB head). `pch` (`smolrv64_lq`, 16 × 8 flops) keeps a load's wait-table bits, which every entry reports |
@@ -2335,9 +2351,9 @@ low on `ld_land`/`fp_land`, and an assertion fires the moment that stops being t
 landing load and M's CSR result, and FE's are the FPU, the CTF link and the MD stage, muxed
 before the shard with M yielding.)
 
-The **ROB completion ports** are `NW` = 2 x `NL` + 5 (13 at IW=4): M's, the FPU's landing, the store
-queue's commit, the MD stage's, the restart's, each lane's own (its column only), and each lane's CTI
-port, a cycle after the CTI executes (a CTI's compare and target decide whether it completes now or
+The **ROB completion ports** are `NW` = 2 x `NL` + 6 (14 at IW=4): M's, the FPU's landing, the store
+queue's commit, the MD stage's, the restart's, each lane's own (its column only), each lane's CTI
+port, a cycle after the CTI executes, and the F2 lane's landing (a CTI's compare and target decide whether it completes now or
 at its squash, so they stay out of every entry's done). The only yield left is M's, to a landing
 load or FP result.
 

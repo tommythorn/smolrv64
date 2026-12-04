@@ -56,7 +56,7 @@ if [ ! -x "$BIN" ] || [ "${BUILD:-0}" = 1 ] || [ -n "$STALE" ]; then
       -DSMOLRV64_COSIM ${VDEFS:-} \
       -CFLAGS "-O2 -I$SIMMERV_INC" -LDFLAGS "$SIMMERV_LIB -lpthread -ldl -lm $EXTRA_LD" \
       -I. -I../src --top-module tb --Mdir obj_dir_smolrv64_cosim -o tb_smolrv64_cosim \
-      smolrv64_core.v smolrv64_pending.v smolrv64_bankq.v smolrv64_mwram.v smolrv64_frontend.v smolrv64_fring.v smolrv64_predictor.v smolrv64_exec.v smolrv64_lsu.v smolrv64_vu.v smolrv64_vmd.v smolrv64_vfp.v smolrv64_vq.v smolrv64_vrf.v \
+      smolrv64_core.v smolrv64_pending.v smolrv64_bankq.v smolrv64_mwram.v smolrv64_frontend.v smolrv64_fring.v smolrv64_predictor.v smolrv64_exec.v smolrv64_lsu.v smolrv64_vu.v smolrv64_vmd.v smolrv64_vfp.v smolrv64_vq.v smolrv64_vrf.v smolrv64_fq.v \
       $PROBE_SRCS ../src/alu.v -f ../src/fpu_sources.f \
       tb_smolrv64_riscv.v ../src/probe_cosim.cpp > /tmp/corecosimbuild.log 2>&1
    if [ $? -ne 0 ]; then echo "BUILD FAILED:"; grep -E '%Error' /tmp/corecosimbuild.log | head -20; exit 1; fi

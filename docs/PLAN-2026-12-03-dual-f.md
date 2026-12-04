@@ -113,6 +113,33 @@ To measure (increment 0), each with its workload named:
 | vector file, today (1W 4R) | `ooc_vrf2x` MODE 0, 6.0 ns | 592 LUTs (all LUTRAM), WNS +3.391 |
 | vector file, double-pumped write, 7R | `ooc_vrf2x` MODE 1, write port on a 3.0 ns phase-aligned clock | 1,104 LUTs (1,036 LUTRAM), WNS +1.138 (the 3.0 ns write) |
 | vector file, LVT, 2W 7R | `ooc_vrf2x` MODE 2, 6.0 ns | 2,723 LUTs (2,072 LUTRAM), WNS +2.300 |
-| quick-op datapath (`core/smolrv64_vq.v`) | OOC between flops, 6.0 ns | pending; yosys `synth_xilinx`: ~2.8 K LUTs, 70 CARRY4 |
+| quick-op datapath (`core/smolrv64_vq.v`) | OOC between flops, 6.0 ns | 1,926 LUTs, 50 CARRY8, WNS +1.462 |
 | result path, wake/ROB ports | estimate from the above; confirmed by increment 2's build | -- |
 | MAC loop | lockstep bench `photo.S` at increment 2 | -- |
+
+## 7. Increment 2, first results (lockstep benches, M5)
+
+The F2 lane as built (`wip/f2`): `smolrv64_fq` (F's FIFO and head as a module, F2 a second
+instance), `is_f2` steering at dispatch, the two stages sharing F's credits, `u_iq_f2` (8 entries, 4
+sources), j2, f2, `icr2` into the vector file's second landing, one broadcast at icr2's take (`wk2`:
+`u_iq_f`'s fourth wake port, the pending table's third F-side clear), a ROB completion port. vtest
+5869 OK, riscv 240/0, directed PASS.
+
+| bench (lockstep, riscv bench) | F alone | with F2 |
+|---|---|---|
+| `photo.S` (64 iterations of the MAC loop) | 96 us (150 cycles an iteration) | 71 us (~111) |
+| `ycc` | 8034 cycles | 7032 |
+| `ups` | 8901 cycles | 8064 |
+
+**What bounds the MAC loop now is SH_V's size, not F.** The riscv bench's `+dstall` count:
+photo's dispatch stalls 1,878 cycles of ~7,100 on rename, 1,851 of them with SH_V's free list at its
+low-water mark (ups 611, ycc 469); F's credits stall it 69. The loop keeps 32 architectural vector
+registers live (two m8 accumulators, two m4 products, four m2 rows), so 32 of SH_V's 64 physical
+registers, less the low-water mark's 8, carry the ~120 vector renames an iteration. With F it was
+F's 150 uops an iteration that hid this; F2 exposes it. Doubling the stages' FIFOs (FQ 16) moves
+photo by nothing (72 us).
+
+A larger SH_V is not vector-only: a physical register is {shard, 6-bit index} with every shard code
+taken (lanes 0..3, FL, FF, V, VL), so more than 64 vector registers widens every tag (the integer
+schedulers' wake compares included) or needs a second vector shard code. The options are Tommy's.
+

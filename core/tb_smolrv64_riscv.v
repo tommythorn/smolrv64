@@ -209,18 +209,38 @@ module tb;
    // +ftrace=<n>: the F stage a cycle, for n cycles from +ffrom=<cycle>: its uop and what it did --
    // D an FPU dispatch, T taken into icr, M taken by smolrv64_vmd, else held (r: smolrv64_vmd's
    // result has icr, i: icr is not free, u: a multi-cycle unit runs, m: smolrv64_vmd is not ready,
-   // f: the FPU does not take it), "-" empty; L a landing (its shard)
+   // f: the FPU does not take it), "-" empty; L a landing (its shard); then the F2 lane's stage (its uop,
+   // "-" empty) and K its landing from icr2
    integer ftrace = 0, ffrom = 0, fcyc = 0;
    initial begin if ($value$plusargs("ftrace=%d", ftrace)) ;  if ($value$plusargs("ffrom=%d", ffrom)) ; end
    always @(posedge clk) if (!reset) begin
       fcyc = fcyc + 1;
       if (ftrace > 0 && fcyc >= ffrom) begin
          ftrace = ftrace - 1;
-         $display("[%0d] F %s %h %h %s%s", fcyc, !dut.f_valid ? "-" : dut.fp_disp ? "D" : dut.icr_take ? "T" : dut.md_go ? "M"
+         $display("[%0d] F %s %h %h %s%s | F2 %s %s", fcyc, !dut.f_valid ? "-" : dut.fp_disp ? "D" : dut.icr_take ? "T" : dut.md_go ? "M"
                   : dut.f_md ? "m" : dut.vmd_rv ? "r" : !dut.icr_free ? "i" : (dut.f_mc && !dut.mc_done) ? "u" : "f",
-                  dut.f_insn, dut.f_vpos, dut.fp_land ? "L" : " ", dut.fp_land ? (dut.ft_sh == 3'd6 ? "v" : dut.ft_sh == 3'd7 ? "l" : dut.ft_sh[2] ? "f" : "x") : " ");
+                  dut.f_insn, dut.f_vpos, dut.fp_land ? "L" : " ", dut.fp_land ? (dut.ft_sh == 3'd6 ? "v" : dut.ft_sh == 3'd7 ? "l" : dut.ft_sh[2] ? "f" : "x") : " ",
+                  dut.f2_v ? $sformatf("%h", dut.f2_insn) : "-       ", dut.icr2_v ? "K" : " ");
       end
    end
+
+   // +dstall: the dispatch stalls by cause (smolrv64_core's st_* buckets), printed at the end; the
+   // scheduler bucket split into the F side's credit (cr_f) and the rest
+   integer dstall = 0, ds_rob = 0, ds_f = 0, ds_q = 0, ds_rn = 0, ds_sq = 0, ds_lq = 0, dsk;
+   integer ds_sh [0:7];                         // ...the rename bucket by shard low
+   initial for (dsk = 0; dsk < 8; dsk = dsk + 1) ds_sh[dsk] = 0;
+   initial if ($test$plusargs("dstall")) dstall = 1;
+   always @(posedge clk) if (!reset && dstall != 0) begin
+      if (dut.st_rob) ds_rob = ds_rob + 1;
+      if (dut.st_iq & dut.fe_hd_gc[dut.GC_FC] & ~dut.cr_f[0]) ds_f = ds_f + 1;
+      else if (dut.st_iq) ds_q = ds_q + 1;
+      if (dut.st_rn) begin ds_rn = ds_rn + 1;  for (dsk = 0; dsk < 8; dsk = dsk + 1) if (dut.rn_shard_low[dsk]) ds_sh[dsk] = ds_sh[dsk] + 1; end
+      if (dut.st_sq) ds_sq = ds_sq + 1;
+      if (dut.st_lq) ds_lq = ds_lq + 1;
+   end
+   final if (dstall != 0)
+      $display("DSTALL rob %0d f-credit %0d other-iq %0d rename %0d (shards low %0d %0d %0d %0d %0d %0d %0d %0d) sq %0d lq %0d",
+               ds_rob, ds_f, ds_q, ds_rn, ds_sh[0], ds_sh[1], ds_sh[2], ds_sh[3], ds_sh[4], ds_sh[5], ds_sh[6], ds_sh[7], ds_sq, ds_lq);
 
    // apply stores after the monitor has seen them
    always @(posedge clk) if (!reset && dmem_wen) begin

@@ -635,14 +635,16 @@ module smolrv64_core
    // the ROB's completion ports: a lane's op at issue (a multiply in its reserved slot, a
    // mispredicting CTI at its squash; a load or store never), the FP and MD landings, the store
    // queue, M's port (which carries the landing loads). Lanes 1.. take ports 4.. (the lane
-   // generate assigns them).
-   localparam integer ROB_NW = 2*NL + 5;    // ...and each lane's CTI port, a cycle after it executes
+   // generate assigns them). The last is icr2's landing (the F2 lane).
+   localparam integer ROB_NW = 2*NL + 6;    // ...and each lane's CTI port, a cycle after it executes
    wire [ROB_NW-1:0]          rob_wv;
    wire [ROB_NW*ROB_IDXB-1:0] rob_wix;
    assign rob_wv[3:0] = {sq_k_take, fp_land & ~(fp_wb & few_int & ~(|by2)), l_wv[0], rob_w_valid & ~(ldw_int & ~(|by0))};
    assign rob_wix[4*ROB_IDXB-1:0] = {sq_kc_rob, ft_rob, l_wix[0], rob_w_idx};
    assign rob_wv[NL + 4 -: 2] = {md_wb & ~(md_wr & few_int & ~(|by2)), cf_red_fire | fr_rel};
    assign rob_wix[(NL + 5)*ROB_IDXB-1 -: 2*ROB_IDXB] = {md_rob, fr_rob};
+   assign rob_wv[ROB_NW-1] = icr2_v;
+   assign rob_wix[(ROB_NW-1)*ROB_IDXB +: ROB_IDXB] = icr2_rob;
    wire [IBF:0]        rf_free;
 `include "smolrv64_credits.vh"
    wire [CRW-1:0]      crd;               // the dispatch credits
@@ -759,8 +761,8 @@ module smolrv64_core
    end endgenerate
    initial if ((RN_NFL != RN_NINT) | (RN_NFF != RN_NINT) | (RN_NV != RN_NINT))
       $fatal(1, "smolrv64_core: the pending table's shards are one size: FL %0d, FF %0d, V %0d, integer %0d", RN_NFL, RN_NFF, RN_NV, RN_NINT);
-   smolrv64_pending #(.PBITS(RN_PBITS), .IDXB(RN_IDXB), .SHN(RN_NINT), .NL(NL), .NS(IW), .NWB(NWB_C), .NWBF(2),
-                      .NQ(2*IW + 2*NL), .NQF(3*IW + FNS)) u_pend
+   smolrv64_pending #(.PBITS(RN_PBITS), .IDXB(RN_IDXB), .SHN(RN_NINT), .NL(NL), .NS(IW), .NWB(NWB_C + 1), .NWBF(3),
+                      .NQ(2*IW + 2*NL), .NQF(3*IW + 2*FNS)) u_pend
      (.clk(clk), .reset(reset),
       // EVERY CANDIDATE'S PENDING BIT IS SET, TAKEN OR NOT: the set enable is the slot's own
       // valid and destination, never the dispatch take, whose
@@ -770,9 +772,9 @@ module smolrv64_core
       // and it is set again when it is taken. A VL uop sets its version's entry of the VL file
       // (the ring's next: no older op reads it, no younger one has dispatched).
       .a_v(pnd_av), .a_preg(pnd_ap),
-      .w_v(wkv), .w_preg(wkp), .err(pend_err),
+      .w_v({wk2_v, wkv}), .w_preg({wk2_p, wkp}), .err(pend_err),   // F2's write: an F-side port
       .q({l_psv, pnd_qx}),   .r({pnd_q[3*IW +: 2*NL], pnd_rx}),
-      .qf({fpq_h1, pnd_qf}), .rf({fpq_h1r, pnd_rf}),
+      .qf({fpq2_h1, fpq_h1, pnd_qf}), .rf({fpq2_h1r, fpq_h1r, pnd_rf}),
       .flush(redirect));
 
    // THE SHADOW CHECK. At the cycle an instruction is actually consumed out of X, every
@@ -942,6 +944,7 @@ module smolrv64_core
    wire [FNS-1:0]          s_fr  [0:IW-1];          // ...and their readiness, the dispatch cycle's wakes folded in
    wire [VST_W-1:0]       s_vst [0:IW-1];           // the vector decode state after its instruction
    wire [IW-1:0]          s_vacc;                   // a vector access's load or store
+   wire [IW-1:0]          s_f2;                     // an FC op of the F2 lane's (is_f2)
    genvar gs;
    generate for (gs = 0; gs < IW; gs = gs + 1) begin: sl
       `IR_DECL(q_)
@@ -1017,7 +1020,7 @@ module smolrv64_core
       assign s_fpl[gs]  = {q_insn, q_imm32[VP_W-1:0], q_rd, q_rd_v, prd_g};
       assign s_takev[gs] = fe_dv[gs] & d_take;       // a group dispatches whole
       assign s_cls_i[gs] = q_gc[GC_I];  assign s_cls_l[gs] = q_gc[GC_L];  assign s_cls_fc[gs] = q_gc[GC_FC];
-      assign s_cls_m[gs] = q_gc[GC_M];
+      assign s_cls_m[gs] = q_gc[GC_M];  assign s_f2[gs] = is_f2(q_insn);
       assign s_ld_nb[gs] = ld_nb;  assign s_st_nb[gs] = st_nb;  assign s_dcr[gs] = dcr;
       assign s_rs1v[gs*`AREG_W +: `AREG_W] = q_rs1;  assign s_rs2v[gs*`AREG_W +: `AREG_W] = q_rs2;
       assign s_rs3v[gs*`AREG_W +: `AREG_W] = q_rs3;
@@ -1074,10 +1077,13 @@ module smolrv64_core
    wire [NWB_C-1:0]          wkv  = {wk_fe, wk_ld, wkv_l};
    wire [NWB_C*RN_PBITS-1:0] wkp  = {wa_fe, wa_ld, wkp_l};
    // The FP pipe's sources are f-registers only (cls_fc: an int->FP op leaves through a lane with
-   // its operand's value), and only the LD and FE streams write one (smolrv64_pending asserts no
-   // lane does): the FP scheduler, the F FIFO and its head watch those two ports alone.
-   wire [1:0]                wkv_fp = {wk_fe, wk_ld};
-   wire [2*RN_PBITS-1:0]     wkp_fp = {wa_fe, wa_ld};
+   // its operand's value), and only the LD and FE streams and the F2 lane write one (smolrv64_pending
+   // asserts no lane does): the F side's stages and schedulers watch those three ports alone. F2's
+   // (wk2) is a vector register as icr2 takes it, a cycle before it lands.
+   wire                      wk2_v;
+   wire [RN_PBITS-1:0]       wk2_p;
+   wire [2:0]                wkv_fp = {wk2_v, wk_fe, wk_ld};
+   wire [3*RN_PBITS-1:0]     wkp_fp = {wk2_p, wa_fe, wa_ld};
    // What can wake an integer consumer: a lane's write, a load bypassed into a lane's slot
    // (by0), an FP-pipe result bypassed into one (by2). The other halves of wk_ld and wk_fe
    // are FP-destination writes, and they carry M's and the FPU's live completion cones (the
@@ -1119,41 +1125,26 @@ module smolrv64_core
    // below, computed from the early slot pregs so it stays off the mux->register path); every
    // later stuck cycle ORs a fresh wkv snoop of the stage's own pregs; and the move cycle is
    // caught by the scheduler's own fill hit(d_ps). See docs/SmolRV64-Spec.md 15.
-   // THE F STAGE HOLDS FQ OPS: a head register, the one the scheduler fills from, and behind it a
-   // FIFO of FQ-1 in distributed RAM (one write, one read; nothing moves but the pointers). At
-   // FQ = 1 it is the one-deep stage above, which the credits keep from ever waiting; at 8 it holds
-   // a burst of FP ops while dispatch goes on, and the head waits for the scheduler's room:
-   // GB5's FP slices take 16-20% fewer cycles, as many as a 16-entry scheduler saves, with none of
-   // a scheduler's wakeup.
+   // THE F STAGE HOLDS FQ OPS (smolrv64_fq): a head register, the one the scheduler fills from, and
+   // behind it a FIFO of FQ-1. At FQ = 1 it is the one-deep stage above, which the credits keep from
+   // ever waiting; at 8 it holds a burst of FP ops while dispatch goes on, and the head waits for the
+   // scheduler's room: GB5's FP slices take 16-20% fewer cycles, as many as a 16-entry scheduler saves,
+   // with none of a scheduler's wakeup.
    localparam integer FQ = 8, FQB = $clog2(FQ + 1);
-   localparam integer FSQN = (FQ > 1) ? FQ - 1 : 1, FSQB = (FSQN > 1) ? $clog2(FSQN) : 1;
-   reg                     stg_v_f;
-   reg  [ROB_IDXB-1:0]     stg_rob_f;
-   reg  [FNS*RN_PBITS-1:0] stg_ps_f;
-   reg  [FNS-1:0]          stg_r_f;
-   reg  [FPW-1:0]          stg_pl_f;
+   wire                    stg_v_f;
+   wire [ROB_IDXB-1:0]     stg_rob_f;
+   wire [FNS*RN_PBITS-1:0] stg_ps_f;
+   wire [FNS-1:0]          stg_r_f;                  // ...its readiness as the scheduler takes it
+   wire [FPW-1:0]          stg_pl_f;
    wire [RN_PBITS-1:0]     stg_prd_f = stg_pl_f[RN_PBITS-1:0];
-   wire [FNS-1:0]          wkq_f;                    // the head's sources in last cycle's wakes (below)
-   initial stg_v_f = 1'b0;
+   wire [FQB-1:0]          fpq_n;                    // the ops it holds
+   wire                    fq_dk;                    // ...a dead one among them
    // AN FP OP'S PAYLOAD is what F reads of it: the instruction (decode_fp), a vector uop's place
    // (smolrv64_vdec.vh's vpos) and its destination (the FPU's tag carries rd), the physical register
    // lowest.
    localparam integer FPW = 32 + VP_W + `AREG_W + 1 + RN_PBITS;   // {insn, vpos, rd, rd_v, prd}
-   // the FIFO behind the head: the payloads in distributed RAM, banked by the entry's low bits so
-   // that a group's FP ops, consecutive entries, write one bank each; the sources, their readiness
-   // and the ROB slot in flops (every entry's sources watch the wakes, the kill reads every ROB slot)
-   localparam integer FSQW = FPW;
-   localparam integer FBN = 1 << $clog2(IW);              // the banks: next_pow2(IW)
-   reg  [ROB_IDXB-1:0]     fsq_rob [0:(1<<FSQB)-1];
-   reg  [FNS*RN_PBITS-1:0] fsq_ps  [0:(1<<FSQB)-1];
-   reg  [FNS-1:0]          fsq_r   [0:(1<<FSQB)-1];
-   reg  [FSQB-1:0]          fsq_hd, fsq_tl;
-   reg  [FSQB:0]            fsq_n;
-   initial begin fsq_hd = {FSQB{1'b0}}; fsq_tl = {FSQB{1'b0}}; fsq_n = {(FSQB+1){1'b0}}; end
-   wire [FSQW-1:0]          fsq_o;                                  // the FIFO's oldest, the next head
-   wire [FQB-1:0]          fpq_n = {{(FQB-1){1'b0}}, stg_v_f} + {{(FQB-FSQB-1){1'b0}}, fsq_n};
    // The scheduler accepts the stage op when it has room; back-pressure to the frontend below.
-   wire mv_f  = stg_v_f  & rf_ready;
+   wire mv_f;
 
    function automatic is_mulop(input [31:0] i);     // MUL, MULH*, MULW: OP or OP-32, M, funct3 < 4
       is_mulop = ((i[6:2] == 5'b01100) | (i[6:2] == 5'b01110)) & (i[31:25] == 7'b0000001) & ~i[14];
@@ -1187,15 +1178,15 @@ module smolrv64_core
    // (workloads/blurbench) is a 4-deep serial fadds chain whose taps are independent, and
    // it ran at exactly its critical path (39.50 cyc/px against 5 levels x 8 cycles) because
    // in-order issue would not let the NEXT iteration's multiplies start early.
-   // Its third wake port is the F stage's own (ew_v, ew_p, below): a vector register as icr takes it.
+   // Its fourth wake port is the F stage's own (ew_v, ew_p, below): a vector register as icr takes it.
    wire                ew_v;
    wire [RN_PBITS-1:0] ew_p;
-   smolrv64_iq #(.NENT(NF),.IDXB(IBF),.NSRC(FNS),.ROBB(ROB_IDXB),.PBITS(RN_PBITS),.NWB(3),
+   smolrv64_iq #(.NENT(NF),.IDXB(IBF),.NSRC(FNS),.ROBB(ROB_IDXB),.PBITS(RN_PBITS),.NWB(4),
              .FIXEDL(0),.INORDER(0),.OLDEST(1)) u_iq_f
      (.clk(clk),.reset(reset),
       .d_valid(mv_f),.d_ready(rf_ready),
       .d_rob(stg_rob_f),
-      .d_ps(stg_ps_f),.d_r(stg_r_f | wkq_f),
+      .d_ps(stg_ps_f),.d_r(stg_r_f),
       .d_prd(stg_prd_f),.d_long(1'b0),.d_hx(1'b0),.d_ag(1'b0),.d_mk(1'b0),.mk_any(),.d_ent(rf_d_ent),
       .wb_v({ew_v, wkv_fp}),.wb_preg({ew_p, wkp_fp}),.s_v(1'b0),.s_preg({RN_PBITS{1'b0}}),.sv_v(1'b0),.sv_ok(1'b0),.iss_spec(),.iss_hq(),
       .unit_busy(j_v & ~j_adv),.hx_busy(1'b0),.ag_only(1'b0),   // j_* can't take: occupied and its op not draining
@@ -1208,30 +1199,13 @@ module smolrv64_core
    // Stage-aware: a slot may dispatch iff its target pipe's dispatch stage is empty OR drains
    // into the scheduler this cycle (~stg_v | sched_room). A stuck stage (scheduler full) thus
    // holds dispatch at the frontend rather than losing the op behind the stage register.
-   wire f_room    = (fpq_n < FQ[FQB-1:0]) | rf_ready;
-   // the group's FP ops, any number, each ranked by its program position among them (the F stage
-   // holds them in program order: the kill drops a suffix); the first in program order is the one
-   // the head may take, and what its slot hands the F stage
-   wire [IW-1:0]         s_tf = s_takev & s_cls_fc;
-   wire [3:0]            n_tf = ones_nl(s_tf);
-   reg  [3:0]            f_rk [0:IW-1];
-   reg  [ROB_IDXB-1:0]   f_rob_in;
-   reg  [FNS*RN_PBITS-1:0] f_ps_in;
-   reg  [FNS-1:0]        f_r_in;
-   reg  [FPW-1:0]        f_pl_in;
-   integer               fsk, fsj;
-   always @* begin
-      f_rob_in = s_rob[0];  f_ps_in = s_fps[0];  f_r_in = s_fr[0];  f_pl_in = s_fpl[0];
-      for (fsk = 0; fsk < IW; fsk = fsk + 1) begin
-         f_rk[fsk] = 4'd0;
-         for (fsj = 0; fsj < IW; fsj = fsj + 1)
-            if (s_tf[fsj] & (s_pos[fsj] < s_pos[fsk])) f_rk[fsk] = f_rk[fsk] + 4'd1;
-         if (s_tf[fsk] & (f_rk[fsk] == 4'd0)) begin
-            f_rob_in = s_rob[fsk];  f_ps_in = s_fps[fsk];  f_r_in = s_fr[fsk];
-            f_pl_in = s_fpl[fsk];
-         end
-      end
-   end
+   // The F and F2 stages share their credits (below): together they hold FQ ops, and either takes one
+   // more when both schedulers take their heads.
+   wire [FQB:0] fsq_tot = {1'b0, fpq_n} + {1'b0, f2q_n};
+   wire f_room    = (fsq_tot < FQ[FQB:0]) | (rf_ready & r2_ready);
+   // the group's FP ops but F2's, any number: the F stage ranks them by program position (it holds
+   // them in program order: the kill drops a suffix)
+   wire [IW-1:0]         s_tf = s_takev & s_cls_fc & ~s_f2;
 
    // ISSUE ARBITRATION, one per cycle into the single issue register. Long-latency classes
    // win: they are gated on M being free anyway, so they only bid when they can make
@@ -1355,28 +1329,8 @@ module smolrv64_core
       begin
          wk = 1'b0;
          for (i = 0; i < NWB_C; i = i + 1) wk = wk | (wkv[i] & (wkp[i*RN_PBITS +: RN_PBITS] == p));
+         wk = wk | (wk2_v & (wk2_p == p));
       end
-   endfunction
-   // THE F STAGE'S WAKES ARE A CYCLE OLD: a registered copy of the FP wake ports (wkv_fp, wkp_fp)
-   // that the FIFO's entries and its head compare against, so the stage adds no load to the live
-   // buses or the pending table; the head's own live snoop (snp_f) is the one same-cycle compare
-   reg  [1:0]                wkv_q;
-   reg  [2*RN_PBITS-1:0]     wkp_q;
-   initial wkv_q = 2'b00;
-   always @(posedge clk) begin wkv_q <= reset ? 2'b00 : wkv_fp;  wkp_q <= wkp_fp; end
-   function automatic [FNS-1:0] wkq3;   // which of an F-side op's sources a broadcast named LAST cycle
-      input [FNS*RN_PBITS-1:0] ps;
-      integer i, j;
-      begin
-         wkq3 = {FNS{1'b0}};
-         for (j = 0; j < FNS; j = j + 1)
-            for (i = 0; i < 2; i = i + 1)
-               if (wkv_q[i] & (wkp_q[i*RN_PBITS +: RN_PBITS] == ps[j*RN_PBITS +: RN_PBITS])) wkq3[j] = 1'b1;
-      end
-   endfunction
-   function automatic wk_fp;            // wk() over the FP wake ports
-      input [RN_PBITS-1:0] p;
-      wk_fp = (wkv_fp[0] & (wkp_fp[0 +: RN_PBITS] == p)) | (wkv_fp[1] & (wkp_fp[RN_PBITS +: RN_PBITS] == p));
    endfunction
    function automatic wk_i;             // wk() over the integer wakes (wkv_i)
       input [RN_PBITS-1:0] p;
@@ -1386,129 +1340,93 @@ module smolrv64_core
          for (i = 0; i < NWB_C; i = i + 1) wk_i = wk_i | (wkv_i[i] & (wkp[i*RN_PBITS +: RN_PBITS] == p));
       end
    endfunction
-   // THE FIFO'S ENTRIES WATCH LAST CYCLE'S WAKES. An entry takes the readiness it had at dispatch
-   // (every writeback up to that cycle; an unused source counts as ready) and ORs in each cycle the
-   // registered copy's match of its sources (wkq3), so it holds every writeback up to two cycles back;
-   // the cycle it becomes the head it adds the copy's match (one cycle back). The head adds the copy's
-   // match of its own sources (wkq_f, the cycle before) to what it hands the scheduler, ORs both
-   // matches into its readiness every cycle it stays, and the op the scheduler takes is caught by its
-   // fill's hit(d_ps) (this cycle): the same readiness, in every cycle, as reading the pending table.
-   // F: the group's first FP op goes into the head when the head is free this cycle and nothing
-   // waits behind it; the rest, and all of them otherwise, go behind the ops that wait, in program
-   // order: FP op k at the tail plus its rank (less the one the head took).
-   reg  [FNS-1:0] snp_f;
-   integer fpk;
-   always @* for (fpk = 0; fpk < FNS; fpk = fpk + 1) snp_f[fpk] = wk_fp(stg_ps_f[fpk*RN_PBITS +: RN_PBITS]);
-   always @(posedge clk) if (!reset & stg_v_f)
-      for (fpk = 0; fpk < FNS; fpk = fpk + 1)
-         if (~stg_r_f[fpk] & ~stg_ps_f[fpk*RN_PBITS + RN_PBITS - 1])
-            $fatal(1, "smolrv64_core: the F stage waits on p%h, not an F-side register", stg_ps_f[fpk*RN_PBITS +: RN_PBITS]);
-   assign     wkq_f   = wkq3(stg_ps_f);
-   wire [FNS-1:0] fsq_hr = fsq_r[fsq_hd] | wkq3(fsq_ps[fsq_hd]);   // the next head's readiness
-   assign     fpq_h1  = fsq_ps[fsq_hd];
-   wire       fsq_any  = (fsq_n != {(FSQB+1){1'b0}});
-   wire       hd_free = ~stg_v_f | mv_f;                  // the head is empty or leaves this cycle
-   wire       hd_ft   = hd_free & fsq_any;                 // the FIFO's oldest becomes the head
-   wire       push_hd = (|s_tf) & hd_free & ~fsq_any;      // ...or the group's first FP op does
-   wire [3:0] n_ft    = n_tf - {3'd0, push_hd};             // the FP ops the FIFO takes
-   reg  [IW-1:0]   ft_v;                                    // slot k's FP op goes into the FIFO...
-   reg  [FSQB-1:0] ft_ix [0:IW-1];                          // ...at this entry
-   reg  [3:0]      ft_off;
-   integer         ftk;
-   always @* for (ftk = 0; ftk < IW; ftk = ftk + 1) begin
-      ft_v[ftk]  = s_tf[ftk] & ~(push_hd & (f_rk[ftk] == 4'd0));
-      ft_off     = f_rk[ftk] - {3'd0, push_hd};
-      ft_ix[ftk] = fsq_tl + ft_off[FSQB-1:0];
-   end
-   initial if (FSQB > 3) $fatal(1, "smolrv64_core: the F FIFO's pointers outgrow the 4-bit FP-op counts");
-   // the kill: a dead op is the youngest of the stage's (everything younger than the restart dies),
-   // so the dead ones are the head-or-FIFO's suffix and nothing is dispatched while it is in force
-   reg  [FSQN-1:0] fsq_dead;
-   reg  [FSQB:0]   fsq_alive;                               // the FIFO's ops before the first dead one
-   integer        fsqk;
-   always @* begin
-      fsq_alive = fsq_n;
-      for (fsqk = FSQN - 1; fsqk >= 0; fsqk = fsqk - 1) begin
-         fsq_dead[fsqk] = (fsqk < fsq_n) & dead(fsq_rob[fsq_hd + fsqk[FSQB-1:0]]);
-         if (fsq_dead[fsqk]) fsq_alive = fsqk[FSQB:0];
-      end
-   end
-   wire       fsq_kill = |fsq_dead;
-   always @(posedge clk) begin
-      if (reset) begin
-         stg_v_f <= 1'b0;  fsq_n <= {(FSQB+1){1'b0}};  fsq_hd <= {FSQB{1'b0}};  fsq_tl <= {FSQB{1'b0}};
-      end else begin
-         if (hd_ft) begin
-            stg_v_f   <= 1'b1;
-            stg_rob_f <= fsq_rob[fsq_hd];
-            stg_ps_f  <= fsq_ps[fsq_hd];
-            stg_r_f   <= fsq_hr;
-            stg_pl_f  <= fsq_o;
-         end else if (push_hd) begin
-            stg_v_f   <= 1'b1;
-            stg_rob_f <= f_rob_in;
-            stg_ps_f  <= f_ps_in;
-            stg_r_f   <= f_r_in;
-            stg_pl_f  <= f_pl_in;
-         end else if (mv_f) stg_v_f <= 1'b0;
-         else if (stg_v_f) stg_r_f <= stg_r_f | snp_f | wkq_f;
-         for (ftk = 0; ftk < IW; ftk = ftk + 1) if (ft_v[ftk]) fsq_rob[ft_ix[ftk]] <= s_rob[ftk];
-         fsq_tl <= fsq_tl + n_ft[FSQB-1:0];
-         if (hd_ft) fsq_hd <= fsq_hd + 1'b1;
-         fsq_n <= fsq_n + n_ft[FSQB:0] - {{FSQB{1'b0}}, hd_ft};
-         // the kill, after the arms above: the head (if it stays) and the FIFO's dead suffix
-         if (stg_v_f & ~mv_f & dead(stg_rob_f)) stg_v_f <= 1'b0;
-         if (fsq_kill) begin
-            // the next head was dead: it is not taken, and the FIFO empties back to it
-            if (hd_ft & (fsq_alive == {(FSQB+1){1'b0}})) begin stg_v_f <= 1'b0;  fsq_hd <= fsq_hd; end
-            fsq_n  <= fsq_alive - {{FSQB{1'b0}}, hd_ft & (fsq_alive != {(FSQB+1){1'b0}})};
-            fsq_tl <= fsq_hd + fsq_alive[FSQB-1:0];
-         end
-         // Flush LAST (rule I11: redirect never gates an enable; flush arm wins on order). Both
-         // pointers restart together, whatever the arms above did to them.
-         if (redirect) begin
-            stg_v_f <= 1'b0;  fsq_n <= {(FSQB+1){1'b0}};  fsq_hd <= {FSQB{1'b0}};  fsq_tl <= {FSQB{1'b0}};
-         end
-      end
-   end
-   // the banks: a group's FP ops take consecutive entries, so each bank takes at most one of them
-   wire [IW-1:0]      ft_wv;
-   wire [IW*FSQB-1:0] ft_wp;
-   wire [IW*FSQW-1:0] ft_wd;
-   genvar gfb;
-   generate for (gfb = 0; gfb < IW; gfb = gfb + 1) begin: fsqw
-      assign ft_wv[gfb] = ft_v[gfb];  assign ft_wp[gfb*FSQB +: FSQB] = ft_ix[gfb];
-      assign ft_wd[gfb*FSQW +: FSQW] = s_fpl[gfb];
+   // the slots' F-side fields, flat, for the F stage (smolrv64_fq)
+   wire [IW*ROB_CB-1:0]        s_posv;
+   wire [IW*ROB_IDXB-1:0]      s_robv;
+   wire [IW*FNS*RN_PBITS-1:0]  s_fpsv;
+   wire [IW*FNS-1:0]           s_frv;
+   wire [IW*FPW-1:0]           s_fplv;
+   genvar gfs;
+   generate for (gfs = 0; gfs < IW; gfs = gfs + 1) begin: fsl
+      assign s_posv[gfs*ROB_CB +: ROB_CB] = s_pos[gfs];  assign s_robv[gfs*ROB_IDXB +: ROB_IDXB] = s_rob[gfs];
+      assign s_fpsv[gfs*FNS*RN_PBITS +: FNS*RN_PBITS] = s_fps[gfs];  assign s_frv[gfs*FNS +: FNS] = s_fr[gfs];
+      assign s_fplv[gfs*FPW +: FPW] = s_fpl[gfs];
    end endgenerate
-   smolrv64_bankq #(.W(FSQW), .DEPTH(1 << FSQB), .NW(IW), .NR(1), .NB(FBN), .PICK(1), .AB(FSQB), .WLATE(1)) u_fsq
-     (.clk(clk), .reset(reset), .wv(ft_wv), .wp(ft_wp), .wd(ft_wd), .rp(fsq_hd), .ro({$clog2(FBN){1'b0}}), .rd(fsq_o));
-   // every entry's sources against the registered wakes, then the pushed entries' dispatch state
-   integer fse;
+   smolrv64_fq #(.FQ(FQ), .IW(IW), .PB(ROB_CB), .FNS(FNS), .PBITS(RN_PBITS), .ROBB(ROB_IDXB), .FPW(FPW), .NWQ(3)) u_fq
+     (.clk(clk), .reset(reset), .redirect(redirect), .kd_v(rob_kd_v), .kh(rob_kh), .kb(rob_kb),
+      .s_t(s_tf), .s_pos(s_posv), .s_rob(s_robv), .s_ps(s_fpsv), .s_r(s_frv), .s_pl(s_fplv),
+      .wk_v(wkv_fp), .wk_p(wkp_fp), .ready(rf_ready),
+      .hv(stg_v_f), .h_rob(stg_rob_f), .h_ps(stg_ps_f), .h_r(stg_r_f), .h_pl(stg_pl_f), .mv(mv_f), .n(fpq_n),
+      .h1_ps(fpq_h1), .h1_tr(fpq_h1r), .dk(fq_dk));
+
+   // THE F2 LANE (docs/PLAN-2026-12-03-dual-f.md): an FC op that is a quick operation reading no
+   // scalar register (is_f2) dispatches here instead of to F: its own stage (smolrv64_fq), scheduler,
+   // select register (j2), execute stage (f2, smolrv64_vq) and result register (icr2), which lands
+   // into the vector file alone, through its second landing (smolrv64_vrf). F2 never waits: its
+   // scheduler's pick goes through j2 and f2 into icr2, which lands the next cycle. So it wakes, clears
+   // the pending table and broadcasts to both F-side stages once, as icr2 takes the result (wk2), a
+   // cycle before the landing, and a reader in the landing's cycle takes icr2 (vby). A dead op dies at
+   // the next register.
+   localparam integer NF2 = 8, IBF2 = $clog2(NF2);
+   localparam integer F2NS = 4;                       // its sources: rs1, rs2, the old vd, the vl version
+   wire                    stg_v_f2, mv_f2, f2q_dk, r2_ready, r2_iss_v;
+   wire [ROB_IDXB-1:0]     stg_rob_f2, r2_iss_rob;
+   wire [FNS*RN_PBITS-1:0] stg_ps_f2;
+   wire [FNS-1:0]          stg_r_f2;
+   wire [FPW-1:0]          stg_pl_f2;
+   wire [FQB-1:0]          f2q_n;
+   wire [IBF2-1:0]         r2_d_ent, r2_iss_ent;
+   wire [IBF2:0]           r2_occ, r2_free;
+   wire [FNS*RN_PBITS-1:0] fpq2_h1;
+   wire [FNS-1:0]          fpq2_h1r;
+   wire [IW-1:0]           s_tf2 = s_takev & s_cls_fc & s_f2;
+   smolrv64_fq #(.FQ(FQ), .IW(IW), .PB(ROB_CB), .FNS(FNS), .PBITS(RN_PBITS), .ROBB(ROB_IDXB), .FPW(FPW), .NWQ(3)) u_fq2
+     (.clk(clk), .reset(reset), .redirect(redirect), .kd_v(rob_kd_v), .kh(rob_kh), .kb(rob_kb),
+      .s_t(s_tf2), .s_pos(s_posv), .s_rob(s_robv), .s_ps(s_fpsv), .s_r(s_frv), .s_pl(s_fplv),
+      .wk_v(wkv_fp), .wk_p(wkp_fp), .ready(r2_ready),
+      .hv(stg_v_f2), .h_rob(stg_rob_f2), .h_ps(stg_ps_f2), .h_r(stg_r_f2), .h_pl(stg_pl_f2), .mv(mv_f2), .n(f2q_n),
+      .h1_ps(fpq2_h1), .h1_tr(fpq2_h1r), .dk(f2q_dk));
+   // the sources it schedules on: rs1, rs2, the old vd, the vl version (an F2 op has no rs3)
+   function automatic [F2NS*RN_PBITS-1:0] f2_src(input [FNS*RN_PBITS-1:0] ps);
+      f2_src = {ps[3*RN_PBITS +: 2*RN_PBITS], ps[0 +: 2*RN_PBITS]};
+   endfunction
+   // its wakes: a vector register as icr or icr2 takes it, and the FE stream's landings (a vector
+   // register from icr, a VL uop's version)
+   smolrv64_iq #(.NENT(NF2),.IDXB(IBF2),.NSRC(F2NS),.ROBB(ROB_IDXB),.PBITS(RN_PBITS),.NWB(3),
+             .FIXEDL(0),.INORDER(0),.OLDEST(1)) u_iq_f2
+     (.clk(clk),.reset(reset),
+      .d_valid(mv_f2),.d_ready(r2_ready),
+      .d_rob(stg_rob_f2),
+      .d_ps(f2_src(stg_ps_f2)),.d_r({stg_r_f2[4:3], stg_r_f2[1:0]}),
+      .d_prd(stg_pl_f2[RN_PBITS-1:0]),.d_long(1'b0),.d_hx(1'b0),.d_ag(1'b0),.d_mk(1'b0),.mk_any(),.d_ent(r2_d_ent),
+      .wb_v({ew_v, wk2_v, wk_fe}),.wb_preg({ew_p, wk2_p, wa_fe}),.s_v(1'b0),.s_preg({RN_PBITS{1'b0}}),.sv_v(1'b0),.sv_ok(1'b0),
+      .iss_spec(),.iss_hq(),
+      .unit_busy(1'b0),.hx_busy(1'b0),.ag_only(1'b0),   // j2 always takes
+      .iss_v(r2_iss_v),.iss_ent(r2_iss_ent),.iss_rob(r2_iss_rob),
+      .iss_take(r2_iss_v),
+      .hold_v(j2_v),.hold_ent(j2_ent),
+      .blk_v(),.blk_pr(),.flush(redirect),.kd_v(rob_kd_v),.kh(rob_kh),.kb(rob_kb),.occupancy(r2_occ),.free_n(r2_free));
+   // its source tags and payload, by entry, written as the stage moves an op in (as psmem_f, plmem_f)
+   reg  [F2NS*RN_PBITS-1:0] psmem_f2 [0:NF2-1];
+   reg  [FPW-1:0]           plmem_f2 [0:NF2-1];
+   reg  [FPW-1:0]           plf2_q;
+   always @(posedge clk) if (mv_f2) begin psmem_f2[r2_d_ent] <= f2_src(stg_ps_f2);  plmem_f2[r2_d_ent] <= stg_pl_f2; end
+   always @(posedge clk) if (r2_iss_v) plf2_q <= plmem_f2[r2_iss_ent];
+   wire [31:0] qf2_insn;  wire [VP_W-1:0] qf2_vpos;  wire [`AREG_W-1:0] qf2_rd;  wire qf2_rd_v;  wire [RN_PBITS-1:0] qf2_prd;
+   assign {qf2_insn, qf2_vpos, qf2_rd, qf2_rd_v, qf2_prd} = plf2_q;
+   // j2, the select register: its tags address the vector file's F2 reads and the VL file
+   reg                 j2_v;
+   reg [IBF2-1:0]      j2_ent;
+   reg [ROB_IDXB-1:0]  j2_rob;
+   reg [RN_PBITS-1:0]  j2_ps1, j2_ps2, j2_ps4, j2_ps5;
+   initial j2_v = 1'b0;
    always @(posedge clk) begin
-      for (fse = 0; fse < (1 << FSQB); fse = fse + 1) fsq_r[fse] <= fsq_r[fse] | wkq3(fsq_ps[fse]);
-      for (fse = 0; fse < IW; fse = fse + 1)
-         if (ft_v[fse]) begin fsq_ps[ft_ix[fse]] <= s_fps[fse];  fsq_r[ft_ix[fse]] <= s_fr[fse]; end
-   end
-   integer fsc;
-   always @(posedge clk) if (!reset) begin
-      if ({1'b0, fsq_n} + {1'b0, n_ft[FSQB:0]} > {1'b0, FSQN[FSQB:0]} + {{(FSQB+1){1'b0}}, hd_ft})
-         $fatal(1, "smolrv64_core: %0d FC ops dispatch into the F stage's FIFO holding %0d of %0d: the credits are wrong", n_ft, fsq_n, FSQN);
-      for (fsc = 0; fsc < IW; fsc = fsc + 1)
-         if (s_tf[fsc] & (f_rk[fsc] >= n_tf))
-            $fatal(1, "smolrv64_core: FP op %0d's rank %0d is not below the group's %0d", fsc, f_rk[fsc], n_tf);
-      if ((|s_tf) & (fsq_kill | (stg_v_f & dead(stg_rob_f))))
-         $fatal(1, "smolrv64_core: an FC op dispatches while the F stage holds a dead op (head %b, FIFO %b)",
-                stg_v_f & dead(stg_rob_f), fsq_dead);
-      if (fsq_any & ~stg_v_f)
-         $fatal(1, "smolrv64_core: %0d ops wait behind an empty F stage head", fsq_n);
-      if ((fsq_tl - fsq_hd) != fsq_n[FSQB-1:0])
-         $fatal(1, "smolrv64_core: the F stage FIFO's pointers (head %0d, tail %0d) disagree with its count %0d", fsq_hd, fsq_tl, fsq_n);
-      // the snoop against the pending table (query ports that only this check reads): a source the
-      // table calls ready must be ready by the snoop when its op becomes the head, or the op would
-      // wait for a wake already gone
-      if (hd_ft & (|(fpq_h1r & ~fsq_hr)))
-         $fatal(1, "smolrv64_core: the F FIFO's next head (rob %0d, sources %h) missed a wake: table %b, snoop %b",
-                fsq_rob[fsq_hd], fsq_ps[fsq_hd], fpq_h1r, fsq_hr);
+      j2_v <= r2_iss_v;
+      if (r2_iss_v) begin
+         j2_ent <= r2_iss_ent;  j2_rob <= r2_iss_rob;
+         {j2_ps5, j2_ps4, j2_ps2, j2_ps1} <= psmem_f2[r2_iss_ent];
+      end
+      if (reset | redirect) j2_v <= 1'b0;   // flush last (rule I11)
    end
 
    // =========================================================== THE LANES
@@ -4491,23 +4409,69 @@ module smolrv64_core
       else if (vl_we) vlf[ft_prd[3:0]] <= fl_data[7:0];
       else if (sv_we) vlf[sv_vst[3:0]] <= sv_vl;
    // THE VECTOR FILE (SH_V, smolrv64_vrf): 64 registers of 128 bits, written by the vector unit's
-   // landing (rule B2) through its first landing, read at j's tags (flops) for rs1, rs2, rs3 (v0) and
-   // the old destination
+   // landing (rule B2) through its first landing and by icr2's through its second, read at j's tags
+   // (flops) for rs1, rs2, rs3 (v0) and the old destination, and at j2's for rs1, rs2 and the old
+   // destination
    localparam integer VRB = $clog2(RN_NV);
    wire        vr_we = fp_land & ft_rd_v & (ft_sh == SH_V);
-   wire [4*128-1:0] vrr;
-   smolrv64_vrf #(.NR(RN_NV), .RB(VRB), .NRD(4)) u_vrf
-     (.clk(clk), .clk2x(clk2x), .reset(reset), .we({1'b0, vr_we}), .wa({{VRB{1'b0}}, ft_prd[VRB-1:0]}),
-      .wd({128'd0, icr_hi, icr_data}), .ra({j_ps4[VRB-1:0], j_ps3[VRB-1:0], j_ps2[VRB-1:0], j_ps1[VRB-1:0]}),
+   reg          icr2_v;
+   reg  [127:0] icr2_data;
+   reg  [RN_PBITS-1:0] icr2_prd;
+   reg  [ROB_IDXB-1:0] icr2_rob;
+   initial icr2_v = 1'b0;
+   wire [7*128-1:0] vrr;
+   smolrv64_vrf #(.NR(RN_NV), .RB(VRB), .NRD(7)) u_vrf
+     (.clk(clk), .clk2x(clk2x), .reset(reset), .we({icr2_v, vr_we}), .wa({icr2_prd[VRB-1:0], ft_prd[VRB-1:0]}),
+      .wd({icr2_data, icr_hi, icr_data}),
+      .ra({j2_ps4[VRB-1:0], j2_ps2[VRB-1:0], j2_ps1[VRB-1:0],
+           j_ps4[VRB-1:0], j_ps3[VRB-1:0], j_ps2[VRB-1:0], j_ps1[VRB-1:0]}),
       .rd(vrr));
-   // a register still in icr is read there (the F stage's early wake, ew_v)
+   // a register still in icr is read there (the F stage's early wake, ew_v); one landing from icr2 is
+   // read there in its landing's cycle (its wake, wk2, was the cycle before)
    wire         icr_vr = icr_v & icr_tag[FTAGW-2] & (icr_tag[RN_PBITS-1 -: 3] == SH_V);
    wire [127:0] vrr_a = vrr[0 +: 128], vrr_b = vrr[128 +: 128], vrr_m = vrr[256 +: 128], vrr_d = vrr[384 +: 128];
    function automatic [127:0] vby(input [RN_PBITS-1:0] p, input [127:0] r);
-      vby = (icr_vr & (icr_tag[RN_PBITS-1:0] == p)) ? {icr_hi, icr_data} : r;
+      vby = (icr2_v & (icr2_prd == p)) ? icr2_data : (icr_vr & (icr_tag[RN_PBITS-1:0] == p)) ? {icr_hi, icr_data} : r;
    endfunction
    wire [127:0] vrf_a = vby(j_ps1, vrr_a), vrf_b = vby(j_ps2, vrr_b), vrf_m = vby(j_ps3, vrr_m),
                 vrf_d = vby(j_ps4, vrr_d);
+   // THE F2 STAGE: the quick operation of the op j2 selected, on its registers as F's are (smolrv64_vq):
+   // the scalar is the .vi form's immediate, else zero (x0's)
+   reg          f2_v;
+   reg  [31:0]  f2_insn;
+   reg  [VP_W-1:0] f2_vpos;
+   reg  [RN_PBITS-1:0] f2_prd;
+   reg  [ROB_IDXB-1:0] f2_rob;
+   reg  [127:0] f2_va, f2_vb, f2_vd;
+   reg  [7:0]   f2_vl;
+   initial f2_v = 1'b0;
+   always @(posedge clk) begin
+      f2_v <= j2_v & ~dead(j2_rob);
+      f2_insn <= qf2_insn;  f2_vpos <= qf2_vpos;  f2_prd <= qf2_prd;  f2_rob <= j2_rob;
+      f2_va <= vby(j2_ps1, vrr[4*128 +: 128]);  f2_vb <= vby(j2_ps2, vrr[5*128 +: 128]);
+      f2_vd <= vby(j2_ps4, vrr[6*128 +: 128]);  f2_vl <= vlf[j2_ps5[3:0]];
+      if (reset | redirect) f2_v <= 1'b0;
+   end
+   wire [63:0]  f2_sc = (f2_insn[14:12] == 3'b011) ? {{59{f2_insn[19]}}, f2_insn[19:15]} : 64'd0;
+   wire [7:0]   f2_vs = f2_vpos[VP_VZ] ? 8'd0 : {1'b0, csr_vstart};   // vz: vstart is 0
+   wire [127:0] f2_res;
+   smolrv64_vq u_vq2
+     (.insn(f2_insn), .pos(f2_vpos), .va(f2_va), .vb(f2_vb), .vd(f2_vd), .sc(f2_sc), .vl(f2_vl), .vs(f2_vs),
+      .res(f2_res));
+   // icr2 takes every result, and lands it the next cycle (its ROB completion port with it)
+   assign wk2_v = f2_v;
+   assign wk2_p = f2_prd;
+   always @(posedge clk) begin
+      icr2_v <= f2_v & ~dead(f2_rob);
+      icr2_data <= f2_res;  icr2_prd <= f2_prd;  icr2_rob <= f2_rob;
+      if (reset | redirect) icr2_v <= 1'b0;
+   end
+   always @(posedge clk) if (!reset) begin
+      if (j2_v & ~is_f2(qf2_insn))
+         $fatal(1, "smolrv64_core: the F2 lane selects a uop that is not its (insn %08x)", qf2_insn);
+      if (j2_v & (qf2_prd[RN_PBITS-1 -: 3] != SH_V))
+         $fatal(1, "smolrv64_core: the F2 lane's uop writes p%h, not a vector register", qf2_prd);
+   end
    always @(posedge clk) if (!reset & vr_we & fp_go)
       $fatal(1, "smolrv64_core: a vector result lands from the FPU, not the in-core register");
    always @(posedge clk) if (!reset & vl_we & sv_we)
@@ -4720,15 +4684,15 @@ module smolrv64_core
    assign kchk = cf_red_fire & (kd_age >= KCHK) & ~fr_set_q;
    // not in a cycle that resolves an older restart: that one is walked to first
    assign fr_rel = fr_v & rob_wl_done & (kd_age >= KREL) & ~fpu_dead & ~fr_set & ~fr_set_q & ~redirect;
-   always @(posedge clk) if (!reset && fr_rel && ((stg_v_f & dead(stg_rob_f)) | fsq_kill | (j_v & dead(j_rob)) | (f_valid & dead(f_rob))
+   always @(posedge clk) if (!reset && fr_rel && (fq_dk | f2q_dk | (j2_v & dead(j2_rob)) | (f2_v & dead(f2_rob)) | (icr2_v & dead(icr2_rob)) | (j_v & dead(j_rob)) | (f_valid & dead(f_rob))
                                      | (icr_v & dead(icr_tag[RN_PBITS +: ROB_IDXB])) | (md_v & dead(md_rob)) | (sy_v & dead(sy_rob))
                                      | (ho_v & dead(ho_rec[PLW +: ROB_IDXB])) | (m_valid & m_dead)))
-      $fatal(1, "smolrv64_core: the release finds a dead op: stg_f %b j %b f %b icr %b md %b sy %b ho %b m %b",
-             {fsq_dead, stg_v_f & dead(stg_rob_f)}, j_v, f_valid, icr_v, md_v, sy_v, ho_v, m_valid);
+      $fatal(1, "smolrv64_core: the release finds a dead op: stg_f %b j %b f %b icr %b md %b sy %b ho %b m %b; F2 %b%b%b%b",
+             fq_dk, j_v, f_valid, icr_v, md_v, sy_v, ho_v, m_valid, f2q_dk, j2_v, f2_v, icr2_v);
    always @(posedge clk) if (!reset && kchk) begin
-      if (stg_v_f | fsq_any | (rf_occ != 0) | j_v | f_valid | icr_v | md_v | sy_v | ho_v | m_valid | (|la_v) | (|sa_v))
-         $fatal(1, "smolrv64_core: the kill left a live op: stg_f %b iq_f %0d j %b f %b icr %b md %b sy %b ho %b m %b la %b sa %b",
-                {fsq_n, stg_v_f}, rf_occ, j_v, f_valid, icr_v, md_v, sy_v, ho_v, m_valid, la_v, sa_v);
+      if ((fsq_tot != {(FQB+1){1'b0}}) | (rf_occ != 0) | (r2_occ != 0) | j2_v | f2_v | icr2_v | j_v | f_valid | icr_v | md_v | sy_v | ho_v | m_valid | (|la_v) | (|sa_v))
+         $fatal(1, "smolrv64_core: the kill left a live op: stg_f %0d iq_f %0d j %b f %b icr %b md %b sy %b ho %b m %b la %b sa %b",
+                fsq_tot, rf_occ, j_v, f_valid, icr_v, md_v, sy_v, ho_v, m_valid, la_v, sa_v);
       if (lq_occ != 0)
          $fatal(1, "smolrv64_core: the kill left %0d live loads", lq_occ);
 `ifndef SYNTHESIS
@@ -5449,6 +5413,12 @@ module smolrv64_core
          cs_mkind[rsi(ft_rob)] <= 2'd0;      // an FP op has no memory effect
          cs_mpa[rsi(ft_rob)]   <= {PABITS{1'b0}};
       end
+      if (icr2_v) begin                       // the F2 lane's landing
+         cs_val[rsi(icr2_rob)]   <= icr2_data[63:0];
+         cs_vhi[rsi(icr2_rob)]   <= icr2_data[127:64];
+         cs_mkind[rsi(icr2_rob)] <= 2'd0;
+         cs_mpa[rsi(icr2_rob)]   <= {PABITS{1'b0}};
+      end
       for (csk = 0; csk < NL; csk = csk + 1) begin
          // a lane's multiply in its reserved slot, and an op completed at issue (never saw M)
          if (l_m2[csk]) begin cs_val[rsi(l_mrob2[csk])] <= l_mres[csk]; cs_mkind[rsi(l_mrob2[csk])] <= 2'd0; cs_mpa[rsi(l_mrob2[csk])] <= {PABITS{1'b0}}; end
@@ -5488,18 +5458,19 @@ module smolrv64_core
       wire hit_sq  = sq_k_take & (sq_kc_rob == ix);
       wire hit_fp  = fp_land & (ft_rob == ix);
       wire hit_md  = md_wb & (md_rob == ix);
+      wire hit_f2  = icr2_v & (icr2_rob == ix);
       assign cs_val_h[gs]   = hit_csr ? sy_rdata      // the SYSQ op's value at its write
                             : hit_sq ? 64'd0          // a store writes no register
                             : hit_ld ? lsu_rd_val
                             : cs_hl[gs] ? cs_hl_v[gs]
-                            : hit_md ? md_res_q : hit_fp ? fp_wval
+                            : hit_md ? md_res_q : hit_fp ? fp_wval : hit_f2 ? icr2_data[63:0]
                             : hit_m  ? m_wb_val : cs_val[rsi(ix)];
-      assign cs_vhi_h[gs]   = hit_fp ? icr_hi : cs_vhi[rsi(ix)];
+      assign cs_vhi_h[gs]   = hit_fp ? icr_hi : hit_f2 ? icr2_data[127:64] : cs_vhi[rsi(ix)];
       assign cs_mkind_h[gs] = hit_sq ? 2'd2 : hit_ld ? 2'd1
-                            : (cs_hl[gs] | hit_md | hit_fp) ? 2'd0
+                            : (cs_hl[gs] | hit_md | hit_fp | hit_f2) ? 2'd0
                             : hit_m  ? (m_mem_op ? lsu_cos_kind : 2'd0) : cs_mkind[rsi(ix)];
       assign cs_mpa_h[gs]   = hit_sq ? sq_kc_addr : hit_ld ? lq_l_pa
-                            : (cs_hl[gs] | hit_md | hit_fp) ? {PABITS{1'b0}}
+                            : (cs_hl[gs] | hit_md | hit_fp | hit_f2) ? {PABITS{1'b0}}
                             : hit_m  ? lsu_cos_pa : cs_mpa[rsi(ix)];
       assign cs_mdata_h[gs] = hit_sq ? sq_kc_data : hit_m ? lsu_cos_data : cs_mdata[rsi(ix)];
       assign cs_msz_h[gs]   = hit_sq ? sq_kc_nb : hit_m ? lsu_cos_size : cs_msz[rsi(ix)];
@@ -5853,10 +5824,12 @@ module smolrv64_core
    // head register and the FIFO hold FQ; the IR's group lands in them this cycle; and when the
    // scheduler has room for two, one op leaves them for it now (the head, or the IR's first a cycle
    // later beside the head group's landing), so a full stage still takes one a cycle
-   wire [7:0]    cr_f_room = FQ[7:0] + {7'd0, rf_free >= 2};
+   // The F2 stage counts with it: the two hold FQ together, the one bonus when both schedulers have
+   // room for two, so each holds at most what it would alone.
+   wire [7:0]    cr_f_room = FQ[7:0] + {7'd0, (rf_free >= 2) & (r2_free >= 2)};
    reg  [IW-1:0] cr_f;
    always @* for (crk = 0; crk < IW; crk = crk + 1)
-      cr_f[crk] = {{(8-FQB){1'b0}}, fpq_n} + {4'd0, ir_f} + crk[7:0] < cr_f_room;
+      cr_f[crk] = {{(7-FQB){1'b0}}, fsq_tot} + {4'd0, ir_f} + crk[7:0] < cr_f_room;
    // A head op (an AMO, LR/SC or CBO) waits in M for the ROB head, so a CBO dispatches only once
    // every older load and store has its address (an AMO or LR/SC drains first), one head op is in
    // flight at a time (the head-op register holds one), and no load or store dispatches while one
@@ -5946,8 +5919,6 @@ module smolrv64_core
       for (crk = 0; crk < NL; crk = crk + 1)
          if (l_stg_v[crk] & ~l_ready[crk])
             $fatal(1, "smolrv64_core: lane %0d's dispatch-stage register waits for its scheduler: the credits are wrong", crk);
-      if ((FQ == 1) & stg_v_f & ~rf_ready)
-         $fatal(1, "smolrv64_core: a dispatch-stage register waits for its scheduler: the credits are wrong");
    end
    // NOT GATED ON THIS CYCLE'S REDIRECT (2026-09-05, gate V3 at -0.919 ns). The redirect is
    // M's completion, which a landing load can veto (ld_land), which the load queue's store
