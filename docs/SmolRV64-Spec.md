@@ -1364,12 +1364,16 @@ uop like a scalar FP op's.
 **Element-wise accesses** (`docs/PLAN-2026-11-25-vector.md` §11): strided, indexed, segment (but
 an unmasked unit-stride one at vz, below) and masked unit-stride loads and stores,
 fault-only-first or not. After the base's move-in into VH1 (a strided one's
-stride into VH3), every element and field (the fields padded to a power of two) is four uops: ADDR
-(its address into XH1), CTRL ({element, active} into XH4), the scalar LSU's access of one element
-(an inactive one is null), and INSERT into vd or, for a store, EXTRACT into VH0 before the access.
-ADDR, CTRL and INSERT or EXTRACT are the F stage's in-core ops, one cycle each (ADDR's address is
-one carry-save sum, a strided one's stride times the element as the stride shifted by each set
-bit of it, and one carry-propagate add): on the 2g board (`ELEM=1` vbench) `vlse64.v`
+stride into VH3), every element and field, a slot (the fields padded to a power of two), is four uops:
+ADDR (its address less its access's immediate into XH1), CTRL in a run of 16 slots' first (whether
+each of the run's slots is active into XH4's low 16 bits; an ALU nop in the run's other slots), the
+scalar LSU's access of one element (its immediate {element, the slot's position in its run}, which
+the lane adds back to XH1 and by which it picks the slot's bit of XH4: an inactive one is null, a
+fault's vstart is the element), and INSERT into vd or, for a store, EXTRACT into VH0 before the
+access. ADDR, CTRL and INSERT or EXTRACT are the F stage's in-core ops, one cycle each (ADDR's
+address is one carry-save sum, a strided one's stride times the element as the stride shifted by
+each set bit of it, the immediate's ones' complement in an operand the kind leaves zero, and one
+carry-propagate add, its carry in the 1): on the 2g board (`ELEM=1` vbench) `vlse64.v`
 m1 (2 elements) takes 8.2 cycles, `vlse32.v` m1 (4) 14.1, `vluxei64.v` m1 7.1 and `vsse64.v` m1 8.1.
 XH1–XH4 are SH_IE's registers 33–36. At most 514 uops (e8, LMUL 8). A fault-only-first load's fault
 past element 0 is a replay at the SYSQ that first writes the element into the committed version's vl;
@@ -2303,7 +2307,7 @@ shipping configuration (`SIZE_KB`=128, `SMOLRV64_HW`=8, `PAW`=64 into the caches
 | `u_la`, `u_sa` `wb[0..IW-1].mem` | `smolrv64_mwram` (in `smolrv64_core`) | 16, 32 a bank | 64 | 9 216 | LUTRAM | the lanes' arrived VAs, a bank per lane (1W, its lane), 1R at M's pick; `lvt` (2 bits an entry, flops) names the bank that wrote the entry last (§8) |
 | `la_v`, `sa_v` | `smolrv64_core` | 16, 32 | 1 | 48 | flops | an entry's address has arrived and M has not taken it |
 | `u_iq_f` entry | `smolrv64_iq` | 8 | 2+5×10 = 52 | 416 | flops | FP and vector uops, reorders, `NSRC`=5 (§6.1) |
-| `vrf` | `smolrv64_core` | 64 | 128 | 8 192 | LUTRAM | the vector file (SH_V): 1W (the vector unit's landing), 3R (the F port's rs1, rs2 and old destination) |
+| `vrf` | `smolrv64_core` | 64 | 128 | 8 192 | LUTRAM | the vector file (SH_V): 1W (the vector unit's landing), 4R (the F port's rs1, rs2, rs3 (v0) and old destination) |
 | `vlf` | `smolrv64_core` | 16 | 8 | 128 | flops | the VL file (SH_VL): written by a VL uop's landing or `vsetvl`'s fire, read by the F port and at the committed version |
 | `vtc[0..IW-1].vt` | `smolrv64_core` | 64 a column | 24 | 6 144 | LUTRAM | each entry's vector decode state after its instruction, whether it retires a vector instruction, and a vector access's chunk: its first element (§7.v); 1W (dispatch), 2R (the head's row: the committed state, a trap's vstart; the restarting branch's row) |
 | `plmem` (payload) | `smolrv64_core` | 38 (10+10+10+8) | 274 | 10 412 | LUTRAM | one array per scheduler: 1W dispatch, 1R issue each; the immediate is stored as its low 32 bits, which it sign-extends (the queue's write asserts it), and a fetch fault's address as one bit, set for a straddler's pc+2 (`imm` and `fault_tval` are rebuilt from them) |

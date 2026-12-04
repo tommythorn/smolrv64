@@ -1851,13 +1851,14 @@ module smolrv64_core
       // (8k its immediate): their count (0: none, a null access), the first one's offset in the
       // doubleword, and the element it is in, (first - o) >> EEW (o = the base mod 8), which a fault
       // there writes into vstart. A whole-register chunk is all active, at its address, its element its
-      // offset's; an element-wise access's is its own size (15) or none, its element XH4's. A
+      // offset's; an element-wise access's is its own size (15) or none, as XH4's bit for its slot's
+      // position in its run of 16 says, its element its immediate's ({element, position}). A
       // fault-only-first load's access, unit-stride or element-wise, says so: its fault past element 0
       // is the trim. A segment access's element counts fields (nf - 1 rides with it: the fault's
       // segment is the element / nf).
       wire        vsg  = is_vsg(q_insn, 1'b0) | is_vsg(q_insn, 1'b1);
       wire        vus  = is_vus(q_insn, 1'b0) | is_vus(q_insn, 1'b1) | vsg;
-      wire        vel  = is_vel(q_insn, 1'b0) | is_vel(q_insn, 1'b1);   // element-wise: rs2 is XH4, {element, active}
+      wire        vel  = is_vel(q_insn, 1'b0) | is_vel(q_insn, 1'b1);   // element-wise: rs2 is XH4, its run's activity
       wire [1:0]  vew  = q_insn[14] ? q_insn[13:12] : 2'd0;
       wire [11:0] vdk  = q_imm[11:0];
       wire [11:0] vlo  = (rs2[43:32] > vdk) ? rs2[43:32] : vdk;
@@ -1865,8 +1866,8 @@ module smolrv64_core
       wire [11:0] vcn  = vhi - vlo;
       wire [11:0] vlel = (vus ? vlo - {9'd0, rs1[2:0]} : vdk) >> vew;
       assign l_vx[gl]  = {is_vecins(q_insn), is_vff(q_insn),
-                          vus ? ((vlo < vhi) ? vcn[3:0] : 4'd0) : vel ? (rs2[0] ? 4'd15 : 4'd0) : 4'd8,
-                          vsg ? q_insn[31:29] : 3'd0, vus ? vlo[2:0] : addr[2:0], vel ? rs2[7:1] : vlel[6:0]};
+                          vus ? ((vlo < vhi) ? vcn[3:0] : 4'd0) : vel ? (rs2[q_imm[3:0]] ? 4'd15 : 4'd0) : 4'd8,
+                          vsg ? q_insn[31:29] : 3'd0, vus ? vlo[2:0] : addr[2:0], vel ? q_imm[10:4] : vlel[6:0]};
       assign l_addr[gl] = vus ? {addr[63:3], 3'b000} : addr;    assign l_tgt[gl] = target;   assign l_ttgt[gl] = taken_tgt;
       assign l_red[gl] = red;      assign l_taken[gl] = taken;
       assign l_qvv[gl] = qv;  assign l_qprdv[gl*RN_PBITS +: RN_PBITS] = qprd;  assign l_qvalv[gl*64 +: 64] = qval;
@@ -3665,12 +3666,14 @@ module smolrv64_core
       end
    end
    // AN ELEMENT-WISE ACCESS's uops (smolrv64_vdec.vh vel_*), in one cycle each, at the place {vz, SEW,
-   // the role, 0, the field f, the element e}. ADDR returns the element's address into XH1: the base
+   // the role, 0, the field f, the element e}. ADDR returns the element's address less its access's
+   // immediate ({e, its slot's position in its run of 16}: the lane adds it back) into XH1: the base
    // (VH1, rs1) plus a unit-stride segment's (e * nf + f) << EEW, a strided one's e * the stride (VH3,
    // rs2) + (f << EEW), an indexed one's index (vs2's element e at the encoding's EEW) + (f << SEW).
-   // CTRL returns {e, active} into XH4: at or past vstart, below vl, its v0 bit when masked, f below
-   // nf. A load's INSERT puts VH0 (rs1) into element e of vd when that is active; a store's EXTRACT
-   // returns element e of vs3's register (vb) into VH0.
+   // CTRL, at its run's first slot (f 0), returns into XH4 whether each of the run's 16 slots is active
+   // (slot i is element e + i / F, field i mod F, F the padded fields): at or past vstart, below vl,
+   // its v0 bit when masked, its field below nf. A load's INSERT puts VH0 (rs1) into element e of vd
+   // when that is active; a store's EXTRACT returns element e of vs3's register (vb) into VH0.
    wire [1:0]   fe_rl  = f_vpos[12:11];
    wire [2:0]   fe_f   = f_vpos[9:7];
    wire [6:0]   fe_e   = f_vpos[6:0];
@@ -3681,15 +3684,21 @@ module smolrv64_core
    wire [63:0]  fe_ix  = eg(f_vb, fe_iw, fe_e[4:0]);
    wire [10:0]  fe_us  = ({4'd0, fe_e} * {7'd0, fe_nf}) + {8'd0, fe_f};
    // the address is ONE carry-save sum and one carry-propagate add: the base, the kind's offset (a
-   // unit-stride segment's, a strided one's field, an index) and an indexed one's field, and a strided
-   // one's e * stride as the stride shifted by each set bit of e
+   // unit-stride segment's, a strided one's field, an index), an indexed one's field, a strided one's
+   // e * stride as the stride shifted by each set bit of e, and the access's immediate taken off (its
+   // ones' complement in an operand the kind leaves zero, the 1 in the last carry's free low bit)
    wire         fe_sd  = (f_insn[27:26] == 2'b10);
    wire [63:0]  fe_k   = (f_insn[27:26] == 2'b00) ? ({53'd0, fe_us} << fe_w) : fe_sd ? fe_fo : fe_ix;
-   wire [63:0]  fe_m   = (f_insn[27] | ~f_insn[26]) ? 64'd0 : fe_fo;   // an indexed one's field (01, 11)
+   wire [63:0]  fe_ni  = ~{53'd0, fe_e, vel_sl(f_insn, fe_f, fe_e)};
+   wire [63:0]  fe_m   = vel_ix(f_insn) ? fe_fo : fe_ni;                  // an indexed one's field (01, 11)
    wire [63:0]  fe_pp [0:6];
    genvar       fpi;
    generate for (fpi = 0; fpi < 7; fpi = fpi + 1) begin : g_fepp
-      assign fe_pp[fpi] = (fe_sd & fe_e[fpi]) ? f_rs2_val << fpi : 64'd0;
+      if (fpi == 0) begin : g_p0
+         assign fe_pp[fpi] = fe_sd ? (fe_e[fpi] ? f_rs2_val : 64'd0) : vel_ix(f_insn) ? fe_ni : 64'd0;
+      end else begin : g_pn
+         assign fe_pp[fpi] = (fe_sd & fe_e[fpi]) ? f_rs2_val << fpi : 64'd0;
+      end
    end endgenerate
    function automatic [127:0] csa(input [63:0] x, input [63:0] y, input [63:0] z);   // {carry, sum}
       csa = {((x & y) | (x & z) | (y & z)) << 1, x ^ y ^ z};
@@ -3701,10 +3710,23 @@ module smolrv64_core
    wire [127:0] fe_c6 = csa(fe_c4[63:0], fe_c4[127:64], fe_c5[63:0]);
    wire [127:0] fe_c7 = csa(fe_c6[63:0], fe_c6[127:64], fe_c5[127:64]);
    wire [127:0] fe_c8 = csa(fe_c7[63:0], fe_c7[127:64], fe_k);
-   wire [63:0]  fe_ad  = fe_c8[63:0] + fe_c8[127:64];
+   wire [63:0]  fe_ad  = fe_c8[63:0] + {fe_c8[127:65], 1'b1};
    wire         fe_act = ({1'b0, fe_e} >= fv_vs) & ({1'b0, fe_e} < f_vl) & (f_insn[25] | f_vm[fe_e])
                        & ({1'b0, fe_f} < fe_nf);
-   wire [63:0]  fe_x   = (fe_rl == 2'd0) ? fe_ad : (fe_rl == 2'd1) ? {56'd0, fe_e, fe_act}
+   // CTRL's run: slot i's element e + (i >> log2 F), its v0 bit from v0 shifted down to e
+   wire [1:0]   fe_fl  = vel_nfl(f_insn);
+   wire [127:0] fe_v0  = f_vm >> fe_e;
+   reg  [15:0]  fe_a16;
+   reg  [7:0]   fe_ei;
+   reg  [3:0]   fe_di;
+   integer      fei;
+   always @* for (fei = 0; fei < 16; fei = fei + 1) begin
+      fe_di = fei[3:0] >> fe_fl;
+      fe_ei = {1'b0, fe_e} + {4'd0, fe_di};
+      fe_a16[fei] = (fe_ei >= fv_vs) & (fe_ei < f_vl) & (f_insn[25] | fe_v0[fe_di])
+                  & ({1'b0, fei[2:0] & ((3'd1 << fe_fl) - 3'd1)} < fe_nf);
+   end
+   wire [63:0]  fe_x   = (fe_rl == 2'd0) ? fe_ad : (fe_rl == 2'd1) ? {48'd0, fe_a16}
                        : eg(f_vb, fe_w, fe_e[4:0]);
    wire [127:0] fe_out = ((fe_rl == 2'd3) & ~f_insn[5]) ? (fe_act ? ep(f_vd, fe_w, fe_e[4:0], f_rs1_val) : f_vd)
                        : {64'd0, fe_x};

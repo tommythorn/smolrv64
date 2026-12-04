@@ -297,13 +297,16 @@ function automatic [17:0] vsg_at(input [31:0] i, input [UX_W-1:0] ux);   // {spa
    end
 endfunction
 // THE ELEMENT-WISE ACCESSES: strided (mop 10), indexed (01, 11), the segments (nf > 1) and a masked
-// unit-stride one, fault-only-first (lumop 10000) or not. Each element and field of the group is four uops
-// through the scalar LSU after the base's move-in into VH1 (a strided one's stride into VH3 too): ADDR
-// (the vector unit: its address into XH1), CTRL (the vector unit: {the element, it is active} into
-// XH4: at or past vstart, below vl, its mask bit, a field below nf), then a load's access (rs1 XH1, rs2
-// XH4: the lane makes an inactive one null, a fault's vstart is the element) and INSERT (VH0 into its
-// element of vd), or a store's EXTRACT (its element into VH0) and access (its data VH0 as rs3). The
-// fields are padded to a power of two (the padding's uops are inactive), so a uop's place is bits.
+// unit-stride one, fault-only-first (lumop 10000) or not. Each element and field of the group, its slot
+// (element << log2 of the padded fields | field), is four uops through the scalar LSU after the base's
+// move-in into VH1 (a strided one's stride into VH3 too): ADDR (the vector unit: its address less its
+// access's immediate into XH1), CTRL in a run of 16 slots' first (the vector unit: whether each of the
+// run's slots is active into XH4's 16 low bits: at or past vstart, below vl, its mask bit, a field below
+// nf; a spare, an ALU nop, in the others), then a load's access (rs1 XH1, rs2 XH4, its immediate
+// {element, slot mod 16}: the lane makes an inactive one null, a fault's vstart is the element) and
+// INSERT (VH0 into its element of vd), or a store's EXTRACT (its element into VH0) and access (its data
+// VH0 as rs3). The fields are padded to a power of two (the padding's uops are inactive), so a uop's
+// place is bits.
 function automatic is_vel(input [31:0] i, input st);
    reg [4:0] lu;
    begin
@@ -345,9 +348,10 @@ endfunction
 function automatic [UX_W:0] vel_n(input [31:0] i, input [VST_W-1:0] s);
    vel_n = ({{(UX_W-7){1'b0}}, vlmax_of(s[12:5])} << ({1'b0, vel_nfl(i)} + 3'd2)) + 1 + {{UX_W{1'b0}}, i[27:26] == 2'b10};
 endfunction
-// uop ux's {kind, field, element}: kind 0 the base's move-in, 1 the stride's, 2 ADDR, 3 CTRL, 4 the
-// access, 5 INSERT / EXTRACT (a store's EXTRACT is before its access: its kinds 5 then 4)
-function automatic [12:0] vel_at(input [31:0] i, input [UX_W-1:0] ux);
+// uop ux's {spare, kind, field, element}: kind 0 the base's move-in, 1 the stride's, 2 ADDR, 3 CTRL, 4
+// the access, 5 INSERT / EXTRACT (a store's EXTRACT is before its access: its kinds 5 then 4); CTRL's
+// position in a slot past its run's first is a spare
+function automatic [13:0] vel_at(input [31:0] i, input [UX_W-1:0] ux);
    reg [UX_W-1:0] k;
    reg [1:0]      su, rl;
    reg [8:0]      e;
@@ -356,9 +360,19 @@ function automatic [12:0] vel_at(input [31:0] i, input [UX_W-1:0] ux);
       k  = ux - {{(UX_W-2){1'b0}}, su};
       rl = k[1:0];
       e  = k[UX_W-1:2] >> vel_nfl(i);
-      if (ux < {{(UX_W-2){1'b0}}, su}) vel_at = {ux[0] ? 3'd1 : 3'd0, 10'd0};
-      else vel_at = {(rl == 2'd0) ? 3'd2 : (rl == 2'd1) ? 3'd3 : (i[5] ? ((rl == 2'd2) ? 3'd5 : 3'd4) : ((rl == 2'd2) ? 3'd4 : 3'd5)),
+      if (ux < {{(UX_W-2){1'b0}}, su}) vel_at = {1'b0, ux[0] ? 3'd1 : 3'd0, 10'd0};
+      else vel_at = {(rl == 2'd1) & (k[5:2] != 4'd0),
+                     (rl == 2'd0) ? 3'd2 : (rl == 2'd1) ? 3'd3 : (i[5] ? ((rl == 2'd2) ? 3'd5 : 3'd4) : ((rl == 2'd2) ? 3'd4 : 3'd5)),
                      k[4:2] & ((3'd1 << vel_nfl(i)) - 3'd1), e[6:0]};
+   end
+endfunction
+// a slot's position in its run of 16, from its field and element; the access's immediate is
+// {element, this}, which ADDR takes off the address
+function automatic [3:0] vel_sl(input [31:0] i, input [2:0] f, input [6:0] e);
+   reg [9:0] s;
+   begin
+      s = ({3'd0, e} << vel_nfl(i)) | {7'd0, f};
+      vel_sl = s[3:0];
    end
 endfunction
 // THE MOVE-IN of a stride (rs2) into VH3: FMV.D.X of the instruction's rs2
