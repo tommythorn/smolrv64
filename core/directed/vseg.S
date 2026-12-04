@@ -11,6 +11,10 @@
 #   3  vlseg2e16ff.v, vl 8 from 8 bytes before the page: segment 2 is the page's, vl trims to 2
 #   4  vlseg4e8ff.v from the page itself: segment 0 faults, a load page fault, vl kept
 #   5  vlseg5e8.v, vl 8 from 3 bytes before the page: segment 0's field 3 faults (vstart 0)
+#   6  vlseg2e8.v at EMUL 4, vl 64 from 75 bytes before the page: segment 37's field 1 (chunk 2) is
+#      the page's first byte, a load page fault (vstart 37); the retry loads the rest
+#   7  vsseg2e8.v at EMUL 4, vl 64 from 53 bytes before the page: segment 26's field 1 (chunk 1), a
+#      store page fault (vstart 26); the retry stores the rest
 #
 # A trap is counted in s5 (mcause in s3, mtval in s4); with s6 nonzero the handler records vstart in
 # s9, writes s6 to the PTE at s7 and retries, else returns past the instruction. An ecall from S ends
@@ -148,6 +152,37 @@ s_start:
 	li	t1, 1
 	bne	s5, t1, fail5
 	bnez	s9, fail5
+	li	s5, 0
+	sd	x0, 0(s7)
+	sfence.vma
+	#---------------- 6: vlseg2e8.v at EMUL 4 faults at segment 37 (chunk 2), field 1
+	vsetvli	t0, x0, e8, m4, ta, ma
+	mv	s6, s8
+	li	a4, 0x40000fb5
+	vlseg2e8.v	v8, (a4)
+	li	t1, 1
+	bne	s5, t1, fail6
+	li	t1, 13
+	bne	s3, t1, fail6
+	li	t1, 0x40001000
+	bne	s4, t1, fail6
+	li	t1, 37
+	bne	s9, t1, fail6
+	li	s5, 0
+	sd	x0, 0(s7)
+	sfence.vma
+	#---------------- 7: vsseg2e8.v at EMUL 4 faults at segment 26 (chunk 1), field 1
+	mv	s6, s8
+	li	a4, 0x40000fcb
+	vsseg2e8.v	v8, (a4)
+	li	t1, 1
+	bne	s5, t1, fail7
+	li	t1, 15
+	bne	s3, t1, fail7
+	li	t1, 0x40001000
+	bne	s4, t1, fail7
+	li	t1, 26
+	bne	s9, t1, fail7
 	li	a0, 1
 	ecall
 fail1:	li	a0, 3
@@ -159,6 +194,10 @@ fail3:	li	a0, 7
 fail4:	li	a0, 9
 	ecall
 fail5:	li	a0, 11
+	ecall
+fail6:	li	a0, 13
+	ecall
+fail7:	li	a0, 15
 	ecall
 
 	.align 2

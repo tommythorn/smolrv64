@@ -235,24 +235,26 @@ function automatic [12:0] vse_at(input [UX_W-1:0] ux, input [3:0] e);
 endfunction
 
 // THE UNIT-STRIDE SEGMENT ACCESSES, vlseg<nf>e<eew>.v, vlseg<nf>e<eew>ff.v and vsseg<nf>e<eew>.v (nf
-// 2 .. 8, vm = 1, mew 0) of EMUL one or less, as a unit-stride access of the segments' bytes: the
-// access is bytes [o, o + vl * nf * EEW) (it cracks so at vz alone: vstart is 0), doubleword k = 0 ..
-// 2 * nf of it into or from field f's register vd + f, whose byte q is the access's byte ((q >> EEW)
-// * nf + f) << EEW | q mod EEW. Its uops are a unit-stride access's kinds (vsg_at), in runs of S =
-// 2^vsg_ls (nf + 1 rounded up, so a uop's index splits by shifts; the spare ones are ALU nops),
-// and carry the instruction's word with mew set (vsg_word), which no instruction is. EMUL above one,
-// masked, or not at vz, is element-wise.
+// 2 .. 8, vm = 1, mew 0), as unit-stride accesses of the segments' bytes, one a register of the
+// field groups: chunk j = 0 .. EMUL - 1 (one for a fractional EMUL) is segments [j * n, j * n + n),
+// n = 16 >> EEW, bytes [o + 16 * nf * j, o + 16 * nf * (j + 1)) of the access [o, o + vl * nf * EEW)
+// (it cracks so at vz alone: vstart is 0), its end bounding it to those, and its doubleword k = 0 ..
+// 2 * nf (the access's 2 * nf * j + k) into or from register j of field f's group, vd + f * EMUL + j,
+// whose byte q is the chunk's byte ((q >> EEW) * nf + f) << EEW | q mod EEW. Its uops are a
+// unit-stride access's kinds (vsg_at), in runs of S = 2^vsg_ls (nf + 1 rounded up, so a uop's index
+// splits by shifts; the spare ones are ALU nops), and carry the instruction's word with mew set
+// (vsg_word), which no instruction is. A masked one, or one not at vz, is element-wise.
 function automatic is_vsgi(input [31:0] i, input st);   // the instruction
    is_vsgi = (i[6:0] == (st ? 7'b0100111 : 7'b0000111))
            & ((i[14:12] == 3'b000) | (i[14] & (i[13:12] != 2'b00)))
            & (i[31:29] != 3'd0) & (i[28:25] == 4'b0001)
            & ((i[24:20] == 5'd0) | (~st & (i[24:20] == 5'b10000)));
 endfunction
-function automatic vsg_one(input [31:0] i, input [VST_W-1:0] s);   // ...of EMUL one or less, at vz
+function automatic [1:0] vsg_el(input [31:0] i, input [VST_W-1:0] s);   // log2 of its chunks
    reg signed [4:0] el;
    begin
       el = $signed({3'b000, vus_eew(i)}) - $signed({3'b000, s[9:8]}) + $signed({s[7], s[7], s[7:5]});
-      vsg_one = (el <= 0) & s[VS_VZ];
+      vsg_el = (el <= 0) ? 2'd0 : el[1:0];
    end
 endfunction
 function automatic [31:0] vsg_word(input [31:0] i);
@@ -266,21 +268,32 @@ endfunction
 function automatic [2:0] vsg_ls(input [31:0] i);      // log2 of a doubleword's uops
    vsg_ls = (i[31:29] <= 3'd2) ? 3'd2 : (i[31:29] <= 3'd6) ? 3'd3 : 3'd4;
 endfunction
-// uop ux, in a unit-stride access's encodings (vle_at, vse_at): group g = ux >> vsg_ls of S uops; group 0
-// is the move-in, the end, then spares; group k + 1 is doubleword k's: a load's spares, its load, then a
-// pack into each field f (r = f); a store's spares, an extract from each field f (ra = rb = f), then its
-// store. A spare is an ALU nop. (2 * nf + 2) * S uops.
-function automatic [13:0] vsg_at(input [31:0] i, input [UX_W-1:0] ux);   // {spare, kind, k, f}, kind as vle_at's
+// uop ux, in a unit-stride access's encodings (vle_at, vse_at): group g = ux >> vsg_ls of S uops, chunk
+// j's G = 2 * nf + 2 of them; its group 0 is the move-in (chunk 0's; a spare in the others), the end,
+// then spares; its group k + 1 is doubleword k's: a load's spares, its load, then a pack into each field
+// f; a store's spares, an extract from each field f, then its store. A spare is an ALU nop.
+// EMUL * (2 * nf + 2) * S uops.
+function automatic [17:0] vsg_at(input [31:0] i, input [UX_W-1:0] ux);   // {spare, kind, k, f, j, K}, kind as vle_at's
    reg [UX_W-1:0] g;
+   reg [6:0]      gg, g1, g2, g3, gl, kk;
    reg [4:0]      sl, s0, sm, k;
+   reg [1:0]      j;
    begin
       sm = (5'd1 << vsg_ls(i)) - 5'd1;
-      g  = ux >> vsg_ls(i);  sl = ux[4:0] & sm;  k = g[4:0] - 5'd1;
+      g  = ux >> vsg_ls(i);  sl = ux[4:0] & sm;
+      gg = {3'b000, i[31:29], 1'b0} + 7'd4;                  // G
+      g1 = (g[6:0] >= gg) ? gg : 7'd0;                       // ...times j: the chunk's first group
+      g2 = (g[6:0] >= {gg[5:0], 1'b0}) ? {gg[5:0], 1'b0} : g1;
+      g3 = (g[6:0] >= {gg[5:0], 1'b0} + gg) ? {gg[5:0], 1'b0} + gg : g2;
+      j  = {1'b0, g[6:0] >= gg} + {1'b0, g[6:0] >= {gg[5:0], 1'b0}} + {1'b0, g[6:0] >= {gg[5:0], 1'b0} + gg};
+      gl = g[6:0] - g3;
+      k  = gl[4:0] - 5'd1;
+      kk = g[6:0] - {4'd0, j, 1'b0} - 7'd1;                  // the access's doubleword, 2 * nf * j + k
       s0 = sm - ({2'b00, i[31:29]} + 5'd1);                  // a load's load, a store's first extract
-      if (g == {UX_W{1'b0}})                    vsg_at = {sl > 5'd1, sl == 5'd1 ? 2'd1 : 2'd0, 11'd0};
-      else if (sl < s0)                         vsg_at = {1'b1, 2'd0, 11'd0};
-      else if (i[5] ? (sl == sm) : (sl == s0))  vsg_at = {1'b0, i[5] ? 2'd3 : 2'd2, k, 6'd0};
-      else                                      vsg_at = {1'b0, i[5] ? 2'd2 : 2'd3, k, 3'd0, i[5] ? sl[2:0] - s0[2:0] : sl[2:0] - s0[2:0] - 3'd1};
+      if (gl == 7'd0)                           vsg_at = {(sl > 5'd1) | ((sl == 5'd0) & (j != 2'd0)), sl == 5'd1 ? 2'd1 : 2'd0, 8'd0, j, 5'd0};
+      else if (sl < s0)                         vsg_at = {1'b1, 2'd0, 15'd0};
+      else if (i[5] ? (sl == sm) : (sl == s0))  vsg_at = {1'b0, i[5] ? 2'd3 : 2'd2, k, 3'd0, j, kk[4:0]};
+      else                                      vsg_at = {1'b0, i[5] ? 2'd2 : 2'd3, k, i[5] ? sl[2:0] - s0[2:0] : sl[2:0] - s0[2:0] - 3'd1, j, kk[4:0]};
    end
 endfunction
 // THE ELEMENT-WISE ACCESSES: strided (mop 10), indexed (01, 11), the segments (nf > 1) and a masked
@@ -356,7 +369,7 @@ endfunction
 // the instruction's uops, from the decode state before it and vstart: a vset that allocates is two
 // (the vl write, then rd); a move one a register it writes, after the scalar's move-in; a
 // whole-register access four a register from vstart's chunk on; a unit-stride load 5 * EMUL + 3, a
-// store 4 * EMUL + 4; anything else one (vsetvl too: it is a SYSQ op, which writes the decode state itself and refetches
+// store 4 * EMUL + 4, a unit-stride segment access EMUL * (2 * nf + 2) * S; anything else one (vsetvl too: it is a SYSQ op, which writes the decode state itself and refetches
 // what follows, and an illegal one, which traps)
 function automatic [UX_W:0] uop_count(input [31:0] i, input [VST_W-1:0] s, input [6:0] vs);
    reg [UX_W:0] n;
@@ -368,8 +381,8 @@ function automatic [UX_W:0] uop_count(input [31:0] i, input [VST_W-1:0] s, input
                 : ((is_vlr(i) | is_vsr(i)) & ~vwr_past(i, vs)) ? n - vwr_s0(i, vs)
                 : (is_vus(i, 1'b0) & (vus_regs(i, s) != 4'd0)) ? {{(UX_W-3){1'b0}}, vus_regs(i, s)} * 5 + 3
                 : (is_vus(i, 1'b1) & (vus_regs(i, s) != 4'd0)) ? {{(UX_W-3){1'b0}}, vus_regs(i, s)} * 4 + 4
-                : ((is_vsgi(i, 1'b0) | is_vsgi(i, 1'b1)) & vsg_one(i, s) & (vel_regs(i, s) != 4'd0))
-                  ? ({{(UX_W-3){1'b0}}, i[31:29], 1'b0} + 4) << vsg_ls(i)                 // 2 nf + 1 doublewords and group 0
+                : ((is_vsgi(i, 1'b0) | is_vsgi(i, 1'b1)) & s[VS_VZ] & (vel_regs(i, s) != 4'd0))
+                  ? (({{(UX_W-3){1'b0}}, i[31:29], 1'b0} + 4) << vsg_el(i, s)) << vsg_ls(i)   // a chunk's group 0 and 2 nf + 1 doublewords
                 : ((is_vel(i, 1'b0) | is_vel(i, 1'b1)) & (vel_regs(i, s) != 4'd0)) ? vel_n(i, s)
                 : 1;
    end

@@ -1362,7 +1362,7 @@ reductions are in element order through VH2; only active elements raise flags, w
 uop like a scalar FP op's.
 
 **Element-wise accesses** (`docs/PLAN-2026-11-25-vector.md` §11): strided, indexed, segment (but
-an unmasked unit-stride one of EMUL one or less at vz, below) and masked unit-stride loads and stores,
+an unmasked unit-stride one at vz, below) and masked unit-stride loads and stores,
 fault-only-first or not. After the base's move-in into VH1 (a strided one's
 stride into VH3), every element and field (the fields padded to a power of two) is four uops: ADDR
 (its address into XH1), CTRL ({element, active} into XH4), the scalar LSU's access of one element
@@ -1411,25 +1411,31 @@ stored. Directed test: `core/directed/vse.S` (every destination compared whole a
 expected image; a tail ending at an unmapped page; a page fault mid-register retried).
 
 **Unit-stride segment accesses** (`vlseg<nf>e<eew>.v`, `vlseg<nf>e<eew>ff.v`, `vsseg<nf>e<eew>.v`,
-nf 2 to 8, unmasked, of EMUL one or less, at vz so vstart is 0; any other is element-wise, a retry
-after a fault among them) are unit-stride accesses of the segments' bytes, [o, o + vl * nf * EEW)
-(the end uop scales vl by nf, a select among its multiples), whose field f lives in vd + f: register
-byte q of field f is the access's byte ((q >> EEW) * nf + f) << EEW | q mod EEW. Their uops are a
-unit-stride access's kinds in runs of S, nf + 1 rounded up to a power of two, so the slot decoders
-split a uop's index with shifts alone: run 0 is the move-in, the end and spares; run k + 1 is
-doubleword k's: a load's spares, its load into VH0, and a pack into each field's register, which
-takes the bytes as a unit-stride pack does; a store's spares, an extract from each field's register,
-which puts the field's bytes into VH0 over the previous field's (its rs1; field 0's over nothing) at
-their offsets from the doubleword's first active byte, and the store. A spare is an ALU nop (no
-registers; the slot decoders choose it first, as a fault). (2 * nf + 2) * S uops: 32 for
-`vlseg3e8.v`. In the F stage a byte's offset in doubleword k is one table, (EEW, nf, f, q) to the
-byte's access offset, plus {-k, o}: one adder, as a unit-stride pack's. The uops carry the
+nf 2 to 8, unmasked, at vz so vstart is 0; any other is element-wise, a retry after a fault among
+them) are unit-stride accesses of the segments' bytes, [o, o + vl * nf * EEW), one a register of the
+field groups: chunk j = 0 .. EMUL - 1 (one chunk for a fractional EMUL) is segments [j * n, j * n +
+n), n = 16 >> EEW, bytes [o + 16 * nf * j, o + 16 * nf * (j + 1)), and field f's chunk j lives in
+register j of its group, vd + f * EMUL + j: its byte q is the chunk's byte ((q >> EEW) * nf + f) << EEW
+| q mod EEW. A chunk's uops are a unit-stride access's kinds in runs of S, nf + 1 rounded up to a power
+of two, so the slot decoders split a uop's index with shifts and three compares (the chunk, of 2 * nf
++ 2 runs): run 0 is the move-in (chunk 0's; a spare in the others), the end, bounding the chunk's
+bytes (it scales the chunk's last segment, min(vl, (j + 1) * n), by nf, a select among its
+multiples) and spares; run k + 1 is doubleword k's, the access's 2 * nf * j + k: a load's spares,
+its load into VH0, and a pack into each field's register, which takes the bytes as a unit-stride pack
+does; a store's spares, an extract from each field's register, which puts the field's bytes into
+VH0 over the previous field's (its rs1; field 0's over nothing) at their offsets from the
+doubleword's first active byte, and the store. A chunk's last doubleword is the next one's first,
+each taking its own chunk's bytes. A spare is an ALU nop (no registers; the slot decoders choose it
+first, as a fault). EMUL * (2 * nf + 2) * S uops: 32 for `vlseg3e8.v` at m1, 96 for `vsseg2e8.v` at
+m4. In the F stage a byte's offset in doubleword k is one table, (EEW, nf, f, q) to the byte's chunk
+offset, plus {-k, o}: one adder, as a unit-stride pack's. The uops carry the
 instruction's word with mew set (`vsg_word`, which no instruction is; the lockstep's probe allows
 it). A fault's element counts fields: the lane passes nf - 1 beside it (`u_lx`, `u_sx`), and the
 fault record divides (`vfe_seg`), so vstart is the segment of the doubleword's first active byte,
 whose earlier fields are written, as in Simmerv (a store's too); a fault-only-first load trims vl to
 that segment. Directed test: `core/directed/vseg.S` (loads and stores faulting mid-segment at an
-unmapped page in S-mode, retried; fault-only-first trims and a fault at segment 0). On the 2g board
+unmapped page in S-mode, retried, at EMUL 1 and in a later chunk at EMUL 4; fault-only-first trims and
+a fault at segment 0). On the 2g board
 (`SEG=1` vbench, e8 m1, 16 segments) `vlseg3e8.v` takes 26.7 cycles, `vsseg3e8.v` 24.0, `vsseg2e8.v` 12.8
 and `vlseg8e8.v` 145.1 (`vle8.v` 7.1).
 

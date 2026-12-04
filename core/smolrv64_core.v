@@ -3755,35 +3755,43 @@ module smolrv64_core
          $fatal(1, "smolrv64_core: a vector FPU result with no vector element in flight");
    end
    // A UNIT-STRIDE ACCESS's bytes, counted from b - o (b the base, o = b mod 8, VH1's low bits): the
-   // access is bytes [o + vstart * EEW, o + vl * nf * EEW), nf 1 but for a segment access (vstart
-   // is 0 there: smolrv64_vdec.vh vsg_*). Its end uop returns those bounds into XH0; its pack of
-   // doubleword k (VH0, bytes [8k, 8k + 8)) into register r of the group, or a segment's field f (its
-   // only register), writes the register's bytes of elements at or past vstart and below vl that are
-   // in the doubleword: byte q is the access's byte t_q = 16r + q, a segment's ((q >> EEW) * nf + f)
-   // << EEW | q mod EEW, at t_q + o - 8k in the doubleword ({-k, o} appended: one adder). A
-   // segment's extract of field f puts those bytes of its register into VH0 over the previous field's
-   // (rs1; field 0 over nothing), VH0's byte 0 being the doubleword's first active byte, as a store
-   // takes it: o in doubleword 0, else byte 0.
+   // access is bytes [o + vstart * EEW, o + vl * nf * EEW), nf 1 but for a segment access, whose
+   // chunk j (its place's) is bytes [o + 16 * nf * j, o + min(vl, (j + 1) * n) * nf * EEW), n = 16 >>
+   // EEW (vstart is 0 there: smolrv64_vdec.vh vsg_*). Its end uop returns those bounds into XH0; its
+   // pack of doubleword k (VH0, bytes [8k, 8k + 8)) into register r of the group, or a segment's field
+   // f (its register j), writes the register's bytes of elements at or past vstart and below vl that
+   // are in the doubleword: byte q is the access's byte t_q = 16r + q, a segment's chunk's ((q >> EEW)
+   // * nf + f) << EEW | q mod EEW, at t_q + o - 8k in the doubleword ({-k, o} appended: one adder),
+   // its element (16r + q) >> EEW, r = j for a segment's. A segment's extract of field f puts those
+   // bytes of its register into VH0 over the previous field's (rs1; field 0 over nothing), VH0's byte
+   // 0 being the doubleword's first active byte, as a store takes it: o in doubleword 0, else byte 0.
    wire         fv_sg  = is_vsg(f_insn, 1'b0) | is_vsg(f_insn, 1'b1);     // a segment access's pack or extract
    wire [1:0]   fv_ew  = f_insn[14] ? f_insn[13:12] : 2'd0;               // a unit-stride access's log2 EEW
-   wire [10:0]  fv_s   = {3'd0, fv_vs} << (fv_en ? f_insn[21:20] : fv_ew);  // its first byte, from b
-   // vl * nf (the end uop's rd holds nf - 1), a select among its multiples
+   wire [1:0]   fv_j   = f_vpos[9:8];                                     // a segment's chunk
+   wire         fv_esg = fv_en & (f_insn[9:7] != 3'd0);                    // a segment's end uop
+   wire [3:0]   fv_nj  = ({1'b0, f_insn[9:7]} + 4'd1) * {2'd0, fv_j};      // nf * j
+   wire [10:0]  fv_s   = fv_esg ? {3'd0, fv_nj, 4'd0}                      // its first byte, from b
+                       : {3'd0, fv_vs} << (fv_en ? f_insn[21:20] : fv_ew);
+   // vl * nf (the end uop's rd holds nf - 1), a select among its multiples, a segment chunk's vl
+   // its last segment's
+   wire [6:0]   fv_jn  = {3'd0, {1'b0, fv_j} + 3'd1, 1'b0} << (2'd3 - f_insn[21:20]);   // (j + 1) * n
+   wire [7:0]   fv_cl  = (fv_esg & ({1'b0, fv_jn} < f_vl)) ? {1'b0, fv_jn} : f_vl;
    reg  [10:0]  fv_vn;
    always @* case (f_insn[9:7])
-      3'd0:    fv_vn = {3'd0, f_vl};
-      3'd1:    fv_vn = {2'd0, f_vl, 1'b0};
-      3'd2:    fv_vn = {2'd0, f_vl, 1'b0} + {3'd0, f_vl};
-      3'd3:    fv_vn = {1'd0, f_vl, 2'b0};
-      3'd4:    fv_vn = {1'd0, f_vl, 2'b0} + {3'd0, f_vl};
-      3'd5:    fv_vn = {1'd0, f_vl, 2'b0} + {2'd0, f_vl, 1'b0};
-      3'd6:    fv_vn = {f_vl, 3'b0} - {3'd0, f_vl};
-      default: fv_vn = {f_vl, 3'b0};
+      3'd0:    fv_vn = {3'd0, fv_cl};
+      3'd1:    fv_vn = {2'd0, fv_cl, 1'b0};
+      3'd2:    fv_vn = {2'd0, fv_cl, 1'b0} + {3'd0, fv_cl};
+      3'd3:    fv_vn = {1'd0, fv_cl, 2'b0};
+      3'd4:    fv_vn = {1'd0, fv_cl, 2'b0} + {3'd0, fv_cl};
+      3'd5:    fv_vn = {1'd0, fv_cl, 2'b0} + {2'd0, fv_cl, 1'b0};
+      3'd6:    fv_vn = {fv_cl, 3'b0} - {3'd0, fv_cl};
+      default: fv_vn = {fv_cl, 3'b0};
    endcase
    wire [10:0]  fv_b   = (fv_en ? f_insn[22] : is_vlm(f_insn)) ? ({3'd0, f_vl} + 11'd7) >> 3   // ...and its end (vlm/vsm:
                        : (fv_en ? fv_vn : {3'd0, f_vl}) << (fv_en ? f_insn[21:20] : fv_ew);  // ceil(vl / 8) bytes)
    wire [8:0]   fv_pv  = is_vlm(f_insn) ? ({1'b0, f_vl} + 9'd7) >> 3 : {1'b0, f_vl};   // a pack's elements end
    wire [2:0]   fv_o   = fv_en ? f_rs1_val[2:0] : fv_ux ? f_rs3_val[2:0] : f_rs2_val[2:0];
-   wire [2:0]   fv_r   = fv_sg ? 3'd0 : f_vpos[2:0];
+   wire [2:0]   fv_r   = fv_sg ? {1'b0, fv_j} : f_vpos[2:0];
    wire [2:0]   fv_f   = f_vpos[2:0];
    wire [8:0]   fv_nk  = 9'd0 - {4'd0, f_vpos[7:3]};
    wire [11:0]  fv_ko  = {fv_nk, (fv_sg & fv_ux & (f_vpos[7:3] == 5'd0)) ? 3'd0 : fv_o};   // o - 8k

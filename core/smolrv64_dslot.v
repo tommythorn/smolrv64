@@ -149,18 +149,20 @@ module smolrv64_dslot
    // the move-in and the end, then doubleword k's extract into VH0 from registers ra and rb of the
    // group (u_x: VH1 as rs3, at {vz, 0, k, ra}) and its store (u_s: rs1 the base, rs2 XH0, at 8k; its
    // data VH0, named as rs3 for the store queue's snoop and not a scheduler source). A unit-stride
-   // segment access of EMUL one or less at vz (vstart 0) cracks into the same kinds (vsg_at): a pack
-   // into field r's register, an extract from field ra's into VH0 over VH0 (rs1; field 0's over VH1,
-   // which it does not read), its uops carrying the instruction's word with mew set (vsg_word), and its
-   // spare uops ALU nops (g_n: no registers, first in every field's choice, as a fault is)
-   wire            g_ld = ~fault_op & is_vsgi(s_exp, 1'b0) & vsg_one(s_exp, vst);
-   wire            g_st = ~fault_op & is_vsgi(s_exp, 1'b1) & vsg_one(s_exp, vst);
+   // segment access at vz (vstart 0) cracks into the same kinds (vsg_at), a chunk j a register of the
+   // field groups: a pack into field f's register j, an extract from it into VH0 over VH0 (rs1; field
+   // 0's over VH1, which it does not read), at the place {vz, 0, j, k, f} and, a load or store, at 8K
+   // (K the access's doubleword); its uops carry the instruction's word with mew set (vsg_word), and
+   // its spare uops are ALU nops (g_n: no registers, first in every field's choice, as a fault is)
+   wire            g_ld = ~fault_op & is_vsgi(s_exp, 1'b0) & vst[VS_VZ];
+   wire            g_st = ~fault_op & is_vsgi(s_exp, 1'b1) & vst[VS_VZ];
    wire            u_ld = (~fault_op & is_vus(s_exp, 1'b0)) | g_ld;
    wire            u_st = (~fault_op & is_vus(s_exp, 1'b1)) | g_st;
-   wire [13:0]     g_at = vsg_at(s_exp, ux);
-   wire            g_n  = (g_ld | g_st) & g_at[13] & ~vs_off;
-   wire [9:0]      u_at = g_ld ? {g_at[12:6], g_at[2:0]} : vle_at(ux);
-   wire [12:0]     u_as = g_st ? {g_at[12:6], g_at[2:0], g_at[2:0]} : vse_at(ux, vus_regs(s_exp, vst));
+   wire [17:0]     g_at = vsg_at(s_exp, ux);
+   wire            g_n  = (g_ld | g_st) & g_at[17] & ~vs_off;
+   wire [2:0]      g_r  = (g_at[9:7] << vsg_el(s_exp, vst)) + {1'b0, g_at[6:5]};   // field f's register j: f * EMUL + j
+   wire [9:0]      u_at = g_ld ? {g_at[16:15], g_at[4:0], g_r} : vle_at(ux);
+   wire [12:0]     u_as = g_st ? {g_at[16:15], g_at[4:0], g_r, g_r} : vse_at(ux, vus_regs(s_exp, vst));
    wire [1:0]      u_kd = u_st ? u_as[12:11] : u_at[9:8];
    wire            u_mi = (u_ld | u_st) & (u_kd == 2'd0);
    wire            u_en = (u_ld | u_st) & (u_kd == 2'd1);
@@ -169,8 +171,9 @@ module smolrv64_dslot
    wire            u_x  = u_st & (u_kd == 2'd2);
    wire            u_s  = u_st & (u_kd == 2'd3);
    wire [`AREG_W-1:0] u_vr = {2'b10, s_exp[11:7] + {2'b00, u_at[2:0]}};
-   wire [`AREG_W-1:0] u_va = g_st ? ((u_as[5:3] == 3'd0) ? VH1 : VH0) : {2'b10, s_exp[11:7] + {2'b00, u_as[5:3]}},  u_vb = {2'b10, s_exp[11:7] + {2'b00, u_as[2:0]}};
-   wire [VP_W-1:0] u_pos = {vst[VS_VZ], 7'd0, u_st ? u_as[10:3] : u_at[7:0]};
+   wire [`AREG_W-1:0] u_va = g_st ? ((g_at[9:7] == 3'd0) ? VH1 : VH0) : {2'b10, s_exp[11:7] + {2'b00, u_as[5:3]}},  u_vb = {2'b10, s_exp[11:7] + {2'b00, u_as[2:0]}};
+   wire [VP_W-1:0] u_pos = (g_ld | g_st) ? {vst[VS_VZ], 5'd0, g_at[6:5], g_at[14:7]}
+                         : {vst[VS_VZ], 7'd0, u_st ? u_as[10:3] : u_at[7:0]};
    // an element-wise access (vel_at): the base's and the stride's move-ins (e_mb, e_ms), then per element
    // and field ADDR (e_ad: XH1), CTRL (e_ct: XH4), the access (e_m) and INSERT / EXTRACT (e_u), at the
    // place {vz, SEW, the role, 0, the field, the element}
