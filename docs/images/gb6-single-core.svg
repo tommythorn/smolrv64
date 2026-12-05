@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="446" font-family="Helvetica, Arial, sans-serif" font-size="12">
+<rect width="100%" height="100%" fill="white"/>
+<text x="12" y="24" font-size="15" font-weight="bold">Geekbench 6.7.1 single-core, score per subtest</text>
+<text x="12" y="41" fill="#555">SmolRV64 on the XCKU5P at 166.67 MHz, 2026-12-04</text>
+<text x="12" y="55" fill="#555">single-core 13 (a geometric mean of the subtests)</text>
+<text x="12" y="69" fill="#555">dashed outline: 2ed18026, single-core 10</text>
+<text x="12" y="100" font-weight="bold" fill="#2b6cb0">Integer</text>
+<text x="144" y="119" text-anchor="end">File Compression</text>
+<rect x="160" y="109" width="104.0" height="12" fill="#2b6cb0"/>
+<rect x="160" y="108" width="66.9" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="270.0" y="119" font-weight="bold">28</text>
+<text x="450" y="119" fill="#666">4.03 MB/sec</text>
+<text x="144" y="137" text-anchor="end">Navigation</text>
+<rect x="160" y="127" width="241.4" height="12" fill="#2b6cb0"/>
+<rect x="160" y="126" width="178.3" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="407.4" y="137" font-weight="bold">65</text>
+<text x="450" y="137" fill="#666">0.39 routes/sec</text>
+<text x="144" y="155" text-anchor="end">HTML5 Browser</text>
+<rect x="160" y="145" width="85.4" height="12" fill="#2b6cb0"/>
+<rect x="160" y="144" width="92.9" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="258.9" y="155" font-weight="bold">23</text>
+<text x="450" y="155" fill="#666">0.47 pages/sec</text>
+<text x="144" y="173" text-anchor="end">PDF Renderer</text>
+<rect x="160" y="163" width="122.6" height="12" fill="#2b6cb0"/>
+<rect x="160" y="162" width="104.0" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="288.6" y="173" font-weight="bold">33</text>
+<text x="450" y="173" fill="#666">757.7 Kpixels/sec</text>
+<text x="144" y="191" text-anchor="end">Photo Library</text>
+<rect x="160" y="181" width="40.9" height="12" fill="#2b6cb0"/>
+<rect x="160" y="180" width="11.1" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="206.9" y="191" font-weight="bold">11</text>
+<text x="450" y="191" fill="#666">0.15 images/sec</text>
+<text x="144" y="209" text-anchor="end">Clang</text>
+<rect x="160" y="199" width="148.6" height="12" fill="#2b6cb0"/>
+<rect x="160" y="198" width="111.4" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="314.6" y="209" font-weight="bold">40</text>
+<text x="450" y="209" fill="#666">197.7 lines/sec</text>
+<text x="144" y="227" text-anchor="end">Text Processing</text>
+<rect x="160" y="217" width="89.1" height="12" fill="#2b6cb0"/>
+<rect x="160" y="216" width="63.1" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="255.1" y="227" font-weight="bold">24</text>
+<text x="450" y="227" fill="#666">1.92 pages/sec</text>
+<text x="144" y="245" text-anchor="end">Asset Compression</text>
+<rect x="160" y="235" width="55.7" height="12" fill="#2b6cb0"/>
+<rect x="160" y="234" width="52.0" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="221.7" y="245" font-weight="bold">15</text>
+<text x="450" y="245" fill="#666">489.7 KB/sec</text>
+<text x="12" y="268" font-weight="bold" fill="#2f855a">Floating Point</text>
+<text x="144" y="287" text-anchor="end">Object Detection</text>
+<rect x="160" y="277" width="18.6" height="12" fill="#2f855a"/>
+<rect x="160" y="276" width="3.7" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="184.6" y="287" font-weight="bold">5</text>
+<text x="450" y="287" fill="#666">0.16 images/sec</text>
+<text x="144" y="305" text-anchor="end">Background Blur</text>
+<rect x="160" y="295" width="7.4" height="12" fill="#2f855a"/>
+<rect x="160" y="294" width="7.4" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="173.4" y="305" font-weight="bold">2</text>
+<text x="450" y="305" fill="#666">0.01 images/sec</text>
+<text x="144" y="323" text-anchor="end">Horizon Detection</text>
+<rect x="160" y="313" width="59.4" height="12" fill="#2f855a"/>
+<rect x="160" y="312" width="66.9" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="232.9" y="323" font-weight="bold">16</text>
+<text x="450" y="323" fill="#666">507.3 Kpixels/sec</text>
+<text x="144" y="341" text-anchor="end">Object Remover</text>
+<rect x="160" y="331" width="18.6" height="12" fill="#2f855a"/>
+<rect x="160" y="330" width="37.1" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="203.1" y="341" font-weight="bold">5</text>
+<text x="450" y="341" fill="#666">397.6 Kpixels/sec</text>
+<text x="144" y="359" text-anchor="end">HDR</text>
+<rect x="160" y="349" width="59.4" height="12" fill="#2f855a"/>
+<rect x="160" y="348" width="48.3" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="225.4" y="359" font-weight="bold">16</text>
+<text x="450" y="359" fill="#666">476.9 Kpixels/sec</text>
+<text x="144" y="377" text-anchor="end">Photo Filter</text>
+<rect x="160" y="367" width="11.1" height="12" fill="#2f855a"/>
+<rect x="160" y="366" width="14.9" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="180.9" y="377" font-weight="bold">3</text>
+<text x="450" y="377" fill="#666">0.03 images/sec</text>
+<text x="144" y="395" text-anchor="end">Ray Tracer</text>
+<rect x="160" y="385" width="18.6" height="12" fill="#2f855a"/>
+<rect x="160" y="384" width="26.0" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="192.0" y="395" font-weight="bold">5</text>
+<text x="450" y="395" fill="#666">4.53 Kpixels/sec</text>
+<text x="144" y="413" text-anchor="end">Structure from Motion</text>
+<rect x="160" y="403" width="11.1" height="12" fill="#2f855a"/>
+<rect x="160" y="402" width="22.3" height="14" fill="none" stroke="#222" stroke-width="1" stroke-dasharray="3 2"/>
+<text x="188.3" y="413" font-weight="bold">3</text>
+<text x="450" y="413" fill="#666">109.0 pixels/sec</text>
+<line x1="160.0" y1="82" x2="160.0" y2="424" stroke="#ddd"/>
+<text x="160.0" y="438" text-anchor="middle" fill="#555">0</text>
+<line x1="197.1" y1="82" x2="197.1" y2="424" stroke="#ddd"/>
+<text x="197.1" y="438" text-anchor="middle" fill="#555">10</text>
+<line x1="234.3" y1="82" x2="234.3" y2="424" stroke="#ddd"/>
+<text x="234.3" y="438" text-anchor="middle" fill="#555">20</text>
+<line x1="271.4" y1="82" x2="271.4" y2="424" stroke="#ddd"/>
+<text x="271.4" y="438" text-anchor="middle" fill="#555">30</text>
+<line x1="308.6" y1="82" x2="308.6" y2="424" stroke="#ddd"/>
+<text x="308.6" y="438" text-anchor="middle" fill="#555">40</text>
+<line x1="345.7" y1="82" x2="345.7" y2="424" stroke="#ddd"/>
+<text x="345.7" y="438" text-anchor="middle" fill="#555">50</text>
+<line x1="382.9" y1="82" x2="382.9" y2="424" stroke="#ddd"/>
+<text x="382.9" y="438" text-anchor="middle" fill="#555">60</text>
+<line x1="420.0" y1="82" x2="420.0" y2="424" stroke="#ddd"/>
+<text x="420.0" y="438" text-anchor="middle" fill="#555">70</text>
+</svg>

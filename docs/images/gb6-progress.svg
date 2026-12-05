@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" font-family="Helvetica, Arial, sans-serif" font-size="12">
+<rect width="640" height="300" fill="#ffffff"/>
+<text x="12" y="24" font-size="15" font-weight="bold">Geekbench 6 single-core score</text>
+<text x="12" y="41" fill="#555">SmolRV64 on the XCKU5P board at 166.67 MHz, one point per result</text>
+<line x1="48" y1="260.0" x2="616" y2="260.0" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="264.0" text-anchor="end" fill="#555">0</text>
+<line x1="48" y1="230.3" x2="616" y2="230.3" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="234.3" text-anchor="end" fill="#555">2</text>
+<line x1="48" y1="200.6" x2="616" y2="200.6" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="204.6" text-anchor="end" fill="#555">4</text>
+<line x1="48" y1="170.9" x2="616" y2="170.9" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="174.9" text-anchor="end" fill="#555">6</text>
+<line x1="48" y1="141.1" x2="616" y2="141.1" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="145.1" text-anchor="end" fill="#555">8</text>
+<line x1="48" y1="111.4" x2="616" y2="111.4" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="115.4" text-anchor="end" fill="#555">10</text>
+<line x1="48" y1="81.7" x2="616" y2="81.7" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="85.7" text-anchor="end" fill="#555">12</text>
+<line x1="48" y1="52.0" x2="616" y2="52.0" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="56.0" text-anchor="end" fill="#555">14</text>
+<line x1="48.0" y1="260" x2="48.0" y2="265" stroke="#555555" stroke-width="1"/>
+<text x="117.8" y="280" text-anchor="middle" fill="#555">Sep 2026</text>
+<line x1="187.7" y1="260" x2="187.7" y2="265" stroke="#555555" stroke-width="1"/>
+<text x="257.5" y="280" text-anchor="middle" fill="#555">Oct 2026</text>
+<line x1="332.0" y1="260" x2="332.0" y2="265" stroke="#555555" stroke-width="1"/>
+<text x="401.8" y="280" text-anchor="middle" fill="#555">Nov 2026</text>
+<line x1="471.7" y1="260" x2="471.7" y2="265" stroke="#555555" stroke-width="1"/>
+<text x="541.5" y="280" text-anchor="middle" fill="#555">Dec 2026</text>
+<line x1="616.0" y1="260" x2="616.0" y2="265" stroke="#555555" stroke-width="1"/>
+<line x1="48" y1="260" x2="616" y2="260" stroke="#555555" stroke-width="1"/>
+<path d="M 150.4 200.6 L 257.5 111.4 L 467.0 141.1 L 485.6 66.9" fill="none" stroke="#2b6cb0" stroke-width="2"/>
+<circle cx="150.4" cy="200.6" r="3.5" fill="#2b6cb0"/>
+<text x="143.4" y="192.6" text-anchor="end" font-weight="bold" fill="#2b6cb0">4</text>
+<circle cx="257.5" cy="111.4" r="3.5" fill="#2b6cb0"/>
+<text x="250.5" y="103.4" text-anchor="end" font-weight="bold" fill="#2b6cb0">10</text>
+<circle cx="467.0" cy="141.1" r="3.5" fill="#2b6cb0"/>
+<text x="460.0" y="133.1" text-anchor="end" font-weight="bold" fill="#2b6cb0">8</text>
+<circle cx="485.6" cy="66.9" r="3.5" fill="#2b6cb0"/>
+<text x="478.6" y="58.9" text-anchor="end" font-weight="bold" fill="#2b6cb0">13</text>
+</svg>

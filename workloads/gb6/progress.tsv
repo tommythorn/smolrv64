@@ -1,0 +1,6 @@
+# Geekbench 6.7.1 single-core score on the board, one row per result (YYYYMMDD<TAB>score).
+# tools/gb-progress-chart.py renders it as docs/images/gb6-progress.svg for the README.
+20260923	4
+20261016	10
+20261130	8
+20261204	13

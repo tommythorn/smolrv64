@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Render the Geekbench 5 single-core score over time as an SVG for the front of the README.
+"""Render a Geekbench single-core score over time as an SVG for the front of the README.
 
-  tools/gb5-progress-chart.py workloads/gb5/progress.tsv > docs/images/gb5-progress.svg
+  tools/gb-progress-chart.py workloads/gb5/progress.tsv > docs/images/gb5-progress.svg
+  tools/gb-progress-chart.py workloads/gb6/progress.tsv > docs/images/gb6-progress.svg
 
-Reads `YYYYMMDD<TAB>score` rows ('#' lines are comments). The x axis is calendar time, so the
+Reads `YYYYMMDD<TAB>score` rows ('#' lines are comments; the first names the Geekbench version). The x axis is calendar time, so the
 spacing between results is honest; each result is a point, joined in order, and a score is
 labelled where it first appears. No dependencies; the SVG is written by hand, like
-tools/gb5-chart.py, so the chart is reproducible from the table alone.
+tools/gb-chart.py, so the chart is reproducible from the table alone.
 """
-import datetime, math, sys
+import datetime, math, re, sys
 
 def read(path):
     rows = []
@@ -19,7 +20,7 @@ def read(path):
         rows.append((datetime.date(int(d[:4]), int(d[4:6]), int(d[6:])), float(s)))
     return sorted(rows)
 
-def svg(rows):
+def svg(rows, ver):
     w, h = 640, 300
     x0, x1, y0, y1 = 48, w - 24, h - 40, 52            # plot box: left, right, bottom, top
     d0 = rows[0][0].replace(day=1)
@@ -29,7 +30,7 @@ def svg(rows):
     ymax = max(2, math.ceil(max(s for _, s in rows) + 1))
     X = lambda d: x0 + (x1 - x0) * (d - d0).days / days
     Y = lambda s: y0 - (y0 - y1) * s / ymax
-    out = [f'<text x="12" y="24" font-size="15" font-weight="bold">Geekbench 5 single-core score</text>',
+    out = [f'<text x="12" y="24" font-size="15" font-weight="bold">Geekbench {ver} single-core score</text>',
            f'<text x="12" y="41" fill="#555">SmolRV64 on the XCKU5P board at 166.67 MHz, one point per result</text>']
     for s in range(0, ymax + 1, 1 if ymax <= 8 else 2):                      # gridlines + y labels
         out.append(f'<line x1="{x0}" y1="{Y(s):.1f}" x2="{x1}" y2="{Y(s):.1f}" stroke="#e2e2e2" stroke-width="1"/>')
@@ -58,4 +59,5 @@ def svg(rows):
             f'<rect width="{w}" height="{h}" fill="#ffffff"/>\n{body}\n</svg>\n')
 
 if __name__ == "__main__":
-    sys.stdout.write(svg(read(sys.argv[1])))
+    ver = re.search(r"Geekbench (\d)", open(sys.argv[1]).readline()).group(1)
+    sys.stdout.write(svg(read(sys.argv[1]), ver))
