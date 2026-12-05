@@ -28,13 +28,15 @@
 <text x="541.5" y="280" text-anchor="middle" fill="#555">Dec 2026</text>
 <line x1="616.0" y1="260" x2="616.0" y2="265" stroke="#555555" stroke-width="1"/>
 <line x1="48" y1="260" x2="616" y2="260" stroke="#555555" stroke-width="1"/>
-<path d="M 150.4 200.6 L 257.5 111.4 L 467.0 141.1 L 485.6 66.9" fill="none" stroke="#2b6cb0" stroke-width="2"/>
+<path d="M 150.4 200.6 L 257.5 111.4 L 467.0 141.1 L 481.0 185.7 L 485.6 66.9" fill="none" stroke="#2b6cb0" stroke-width="2"/>
 <circle cx="150.4" cy="200.6" r="3.5" fill="#2b6cb0"/>
 <text x="143.4" y="192.6" text-anchor="end" font-weight="bold" fill="#2b6cb0">4</text>
 <circle cx="257.5" cy="111.4" r="3.5" fill="#2b6cb0"/>
 <text x="250.5" y="103.4" text-anchor="end" font-weight="bold" fill="#2b6cb0">10</text>
 <circle cx="467.0" cy="141.1" r="3.5" fill="#2b6cb0"/>
 <text x="460.0" y="133.1" text-anchor="end" font-weight="bold" fill="#2b6cb0">8</text>
+<circle cx="481.0" cy="185.7" r="3.5" fill="#2b6cb0"/>
+<text x="474.0" y="177.7" text-anchor="end" font-weight="bold" fill="#2b6cb0">5</text>
 <circle cx="485.6" cy="66.9" r="3.5" fill="#2b6cb0"/>
 <text x="478.6" y="58.9" text-anchor="end" font-weight="bold" fill="#2b6cb0">13</text>
 </svg>
