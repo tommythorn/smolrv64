@@ -113,3 +113,100 @@ count lives beside its hash entry. M3 measures the one-ring hit rate first, then
 
 Proceed to RTL if M1's removed column and M5's upside outweigh M2 and M3's cycle cost. Tommy sets
 that threshold.
+
+## Results
+
+### M1: what is removed (2026-12-08)
+
+`make ooc MODULE=smolrv64_core HIER=1` on main 34b0e851. Each module is synthesised separately, so the
+figures run a little high: the core totals 131.8 K LUTs here, the frontend (`fe`) 17.7 K.
+
+| removed | LUTs | notes |
+|---|---|---|
+| `u_fetch` (the aligner `u_al` is 642 of it) | 2,444 | |
+| `u_ring` | 1,380 | 96 LUTRAM |
+| 4 × `u_ds` | 3,008 | |
+| `u_q` | 1,339 | 480 LUTRAM |
+| **option A** | **8,171** | |
+| 4 × `u_hd` | 4,511 | option B only |
+| **option B** | **12,682** | |
+| `rv_icache` (128 KiB), if the miss path fills from the L2 | 2,720 | 1,985 FFs, 34 BRAM36 (`make ooc MODULE=rv_icache HIER=1`) |
+
+Not counted: part of the frontend's own logic (2,536 LUTs, 2,340 FFs), and everything the store
+adds (the fill decoder, 750-1,130 LUTs; the hashes; the next-row predictor; the walker; fusion).
+
+### M3 and M5: the trace model (2026-12-09)
+
+`tools/tracemodel/`: Simmerv's cosim library restores a checkpoint and feeds the retired stream to
+ten store models at once (BB or SB traces; 128 K slots for option A, 48 K for B, 16 K for scale; one
+ring or fast + slow at 1:1; 2 × 16 K or 2 × 8 K hash entries; flush on `fence.i` only, or also on
+`sfence.vma`). A trace holds at most 16 instructions; a miss costs 10 cycles per line the 4-line
+buffer lacks, plus one cycle per instruction; a hit delivers 4 uops a cycle from one trace. A
+"fill cycle" below is a miss-path cycle. Each figure is an upper bound on the cost, since the
+backend hides some of them.
+
+**GB5's single-core section** (`run-sp.sh`: the 77 SimPoints, 20 M warm + 50 M measured each,
+weighted as `tools/exp-table.py` weights cycles):
+
+| model | misses /kI | fill cycles /kI | uops a delivery cycle | instructions a trace |
+|---|---|---|---|---|
+| BB-A, one ring | 0.011 | 0.120 | 3.46 | 8.6 |
+| SB-A, one ring | 0.007 | 0.114 | 3.59 | 10.2 |
+| SB-B, one ring | 0.019 | 0.284 | 3.59 | 10.2 |
+| SB-B, fast + slow | 0.016 | 0.243 | 3.59 | 10.2 |
+| SB-A, 2 × 8 K hash entries | 0.009 | 0.149 | | |
+| SB-A, flushed on `sfence.vma` too | 0.140 | 2.175 | | |
+| SB, 16 K slots | 0.108 | 1.648 | | |
+
+Against the section's 463.8 G cycles (l2-1m-sp) over 688.4 G instructions, SB-A's fill cycles are
+0.017% and SB-B's 0.04%. Only Clang needs the capacity: 4.8 fill cycles per 1000 instructions for A
+(0.45% of Clang's cycles), 17.4 for B (1.6%), 118 for 16 K slots (11%). The section runs no `fence.i`.
+
+**The many-process case:** the tiny128 systemd image (ld.so, dash, `ldd`, `systemd --version`),
+150 M instructions from a checkpoint at 300 M, the userspace phase:
+
+| model | misses /kI | fill cycles /kI |
+|---|---|---|
+| SB-A, one ring | 2.72 | 40.9 |
+| SB-B, one ring | 3.59 | 53.6 |
+| SB-A, fast + slow | 2.71 | 40.7 |
+| SB, 16 K slots | 5.47 | 82.4 |
+| SB-A, flushed on `sfence.vma` too | 18.2 | 270 |
+
+That is ~2-3% of the phase's cycles for SB-A, against 0.02% on GB5. The cause is not capacity: the
+phase runs **1,273 `fence.i` (8.5 per million instructions)** and 23,694 `sfence.vma`, and every
+`fence.i` empties the store. Linux issues `fence.i` whenever it maps a page-cache page executable
+(`flush_icache_pte`). Those pages are new to the store, so they cannot hold traces.
+
+**Two design consequences:**
+
+- **`fence.i` empties the store only if code was written.** A bitmap over physical pages (1 GiB / 4 KiB =
+  256 K bits, a few block RAMs) marks the pages traces were built from. A store or a DMA write to a marked
+  page sets a sticky flag, and `fence.i` flushes only when that flag is set. Each trace records its page's
+  PA at fill.
+- **`sfence.vma` cannot flush.** It runs 374 times per G instructions on GB5 and 158 per M in the
+  many-process phase. A trace is keyed by VA and ASID, and a trace start is confirmed by the iTLB
+  (which `sfence.vma` flushes as it does today) against the trace's recorded PA. The check runs during
+  the URAM read, which is 3-5 cycles, so it costs no extra cycle.
+
+**Fusion (M5):** adjacent pairs in a trace whose second instruction reads the first's result.
+
+| idiom | GB5 section | systemd phase |
+|---|---|---|
+| ALU result → branch | 3.46% | 3.76% |
+| add / shNadd → load through it, same rd | 2.95% | 0.14% |
+| the same, another rd | 0.50% | 0.29% |
+| slli + srli | 0.63% | 0.03% |
+| store pair | 0.53% | 5.77% |
+| load pair | 0.50% | 5.87% |
+| auipc + addi / load / jalr | 0.14% | 2.94% |
+| lui + addi | 0.08% | 0.14% |
+| **all** | **8.79%** | **18.94%** |
+
+(Percent of instructions that are the first half of a fusable pair.) Load and store pairs need two
+register writes or two memory slots, so they are not plain fusion on this core. The single-destination
+idioms are 7.3% of GB5's instructions and 7.0% of the systemd phase's.
+
+### M2: a 1 MiB L2
+
+(pending: main-34b0e851-sp against l2-1m-sp)
