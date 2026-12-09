@@ -67,21 +67,18 @@ with a line buffer, instead of from a 128 KiB I$. That frees its block RAM (data
 the first-level iTLB and the I$ tags off the hot path: translation and permission are checked once,
 at fill. Whether trace misses are rare enough to pay the extra latency per fill is M3's answer.
 
-## Keeping hot traces alive: second chance on the log, with no copy
+## One ring first; a second ring for hot traces later
 
-A pure circular log is FIFO replacement: a hot trace dies when the pointer comes round. Two schemes:
+The ring is what avoids fragmentation: traces are packed end to end at any length, so the only
+waste is the tail where a trace does not fit before the wrap. Nothing in the ring is ever kept past
+the pointer. Keeping a trace there would bring fragmentation back and make the allocator search for
+free space.
 
-1. **Skip (recommended first).** Each trace has a use bit (BRAM, set on a hit). When `A` reaches a
-   trace whose bit is set, the allocator clears the bit, **rewrites that trace's hash entry to
-   epoch `E`** (it is now behind `A`, so `E` is live) and jumps past it. Nothing is copied. A trace
-   records which hash entry names it (a back pointer). The cost is fragmentation: a new trace that
-   does not fit before the next kept one skips ahead, which wastes at most one trace's length per kept
-   trace. Links (below) into a re-epoched trace go stale and fall back to the hash lookup, which
-   still hits.
-2. **Generational.** A nursery log (BRAM) for new traces and a tenured log (URAM). A trace used
-   before the nursery overwrites it is copied to the tenured log on URAM's second port. This costs
-   copy bandwidth and a second log; it is worth having only if M3 shows that skipping fragments
-   badly.
+A pure ring is FIFO replacement, so a hot trace dies when the pointer comes round. **Later**, once
+one ring works, there are **two rings, fast and slow** (Tommy's generational scheme). A trace
+about to be overwritten in the fast ring that has been used more than once is copied (promoted)
+to the slow ring. The slow ring keeps no survivors of its own: it is a plain FIFO too. A trace's use
+count lives beside its hash entry. M3 measures the one-ring hit rate first, then the two-ring gain.
 
 ## The hard parts
 
@@ -110,7 +107,7 @@ A pure circular log is FIFO replacement: a hot trace dies when the pointer comes
 |---|---|---|---|
 | M1 | **what is removed**: LUTs and flops of `u_ring` + `u_fetch` + `u_q` + `u_qsh` + `IW` × `u_ds` (+ `IW` × `u_hd` + `u_hh` for B) + the iTLB first level and the I$ tags | out-of-context synthesis of the current tree, `report_utilization -hierarchical` | ~1 h, no full build |
 | M2 | **what halving the L2 costs**: `SB` = 11, against 2 MiB's measured 2.75% of GB5 single-core cycles (Clang 9.5%) | the 77 SimPoints + the boot in the lockstep, the same DDR model; check the `smolrv64_uram_be` depth parameter first | sim hours |
-| M3 | **does the store hold the footprint**: hit rate, fills per 1000 instructions, uops delivered per cycle with a 1-instruction-per-cycle fill, FIFO vs skip, options A vs B | a trace-driven model fed by the retired stream of the SimPoints, the boot and a rustc build | a day to write |
+| M3 | **does the store hold the footprint**: hit rate, fills per 1000 instructions, uops delivered per cycle with a 1-instruction-per-cycle fill, one ring vs fast + slow, options A vs B | a trace-driven model fed by the retired stream of the SimPoints, the boot and a rustc build | a day to write |
 | M4 | **latency**: a 4-deep URAM cascade's read latency at 166.67 MHz in the column, the next-row predictor's loop, the redirect penalty against today's | OOC of the store + predictor | half a day |
 | M5 | **fusion's upside**: fusable pairs per 1000 instructions over the same streams | the M3 model | with M3 |
 
