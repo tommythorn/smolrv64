@@ -213,4 +213,22 @@ idioms are 7.3% of GB5's instructions and 7.0% of the systemd phase's.
 
 ### M2: a 1 MiB L2
 
-(pending: main-34b0e851-sp against l2-1m-sp)
+`SB` = 11 (branch `wip/l2-1m`, nothing else changed) against main 34b0e851, the 77 SimPoints
+(20M warm + 50M measured each), weighted:
+
+| subtest | cycles, 1 MiB | cycles, 2 MiB | change |
+|---|--:|--:|--:|
+| Speech Recognition | 12,991,634,972 | 12,590,633,943 | +3.18% |
+| N-Body Physics | 25,611,646,680 | 25,059,997,731 | +2.20% |
+| Navigation | 18,588,525,320 | 18,309,476,788 | +1.52% |
+| Gaussian Blur | 112,812,577,538 | 111,913,651,219 | +0.80% |
+| Text Compression | 22,122,767,658 | 21,964,894,022 | +0.72% |
+| Image Inpainting | 9,662,267,261 | 9,594,140,191 | +0.71% |
+| Clang | 9,832,606,676 | 9,780,320,674 | +0.53% |
+| the other 14 | | | -0.01% to +0.35% |
+| **single-core** | **463,773,903,977** | **461,256,755,563** | **+0.55%** |
+
+Half the L2 costs 0.55% of GB5 single-core cycles, a fifth of the 2.75% the whole 2 MiB L2
+measured; Clang loses 0.53% of its 9.5%. The first MiB holds most of what the L2 is worth. With SB-A's own fill cost from M3 (0.017% of GB5 cycles) the trace store
+costs GB5 about 0.57% in cycles. The boot was not run in the lockstep for M2; the systemd phase's
+L2 sensitivity is not measured.
