@@ -16,7 +16,8 @@
 // it early exits there). Either ends at MAXL instructions, before a page crossing, before a trap,
 // and after a SYSTEM op or fence.i. A miss builds the trace one instruction a cycle from a small line
 // buffer; a line not in it costs FILL_LAT cycles first. A hit delivers W uops a cycle from one trace.
-// fence.i (and sfence.vma where the model says so) kills every trace.
+// fence.i (unless the model says not: an upper bound for a written-code filter) and sfence.vma
+// (where the model says so) kill every trace.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -129,7 +130,7 @@ static int fuse(const Dec& a, const Dec& b) {
 }
 
 // ---- the trace store --------------------------------------------------------------------------
-struct Cfg { const char* name; bool sb; uint64_t slots; uint64_t fast; uint32_t hbits; bool flush_sfence; };
+struct Cfg { const char* name; bool sb; uint64_t slots; uint64_t fast; uint32_t hbits; bool flush_sfence; bool flush_fencei = true; };
 
 struct Trace { uint64_t key = 0, abs = 0, seq = 0; uint32_t len = 0; uint8_t ring = 0, uses = 0; bool live = false;
                int8_t tab = -1; uint32_t slot = 0; std::vector<uint64_t> pcs; };
@@ -236,7 +237,7 @@ struct Model {
                        || (cfg.sb ? (is_cti(d.c) && taken) : is_cti(d.c));
             if (end) end_build();
         }
-        if (d.c == FENCEI || (cfg.flush_sfence && d.c == SFENCE)) { cur = -1; end_build(); flush(); }
+        if ((cfg.flush_fencei && d.c == FENCEI) || (cfg.flush_sfence && d.c == SFENCE)) { cur = -1; end_build(); flush(); }
     }
     void step_start_again(const SimmervRetire& r, const Dec& d) {
         if (counting) n--;                            // step() counts it again
@@ -279,6 +280,7 @@ int main(int argc, char** argv) {
         {"SB-A-fast/slow", true, A, A / 2, 14, false}, {"SB-B-fast/slow", true, B, B / 2, 14, false},
         {"SB-A-1ring-h8K", true, A, 0, 13, false},    {"SB-A-1ring-sfence", true, A, 0, 14, true},
         {"SB-16K-1ring", true, 16384, 0, 13, false},  {"SB-16K-fast/slow", true, 16384, 8192, 13, false},
+        {"SB-A-1ring-nofencei", true, A, 0, 14, false, false}, {"SB-B-1ring-nofencei", true, B, 0, 14, false, false},
     };
     std::vector<Model> ms; for (auto& c : cfgs) ms.emplace_back(c);
 

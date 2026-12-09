@@ -172,11 +172,15 @@ Against the section's 463.8 G cycles (l2-1m-sp) over 688.4 G instructions, SB-A'
 | SB-A, fast + slow | 2.71 | 40.7 |
 | SB, 16 K slots | 5.47 | 82.4 |
 | SB-A, flushed on `sfence.vma` too | 18.2 | 270 |
+| SB-A, never flushed by `fence.i` (the filter's bound) | 1.18 | 18.8 |
+| SB-B, never flushed by `fence.i` | 2.39 | 35.9 |
 
-That is ~2-3% of the phase's cycles for SB-A, against 0.02% on GB5. The cause is not capacity: the
-phase runs **1,273 `fence.i` (8.5 per million instructions)** and 23,694 `sfence.vma`, and every
-`fence.i` empties the store. Linux issues `fence.i` whenever it maps a page-cache page executable
-(`flush_icache_pte`). Those pages are new to the store, so they cannot hold traces.
+At a CPI of 1.5-2 (not measured for this phase), that is ~2-3% of its cycles for SB-A, against 0.02% on
+GB5. About half is `fence.i`: the phase runs **1,273 of them (8.5 per million instructions)** and
+23,694 `sfence.vma`, and every `fence.i` empties the store. Linux issues `fence.i` whenever it maps a
+page-cache page executable (`flush_icache_pte`), and such a page is new, so it holds no traces. The other half is
+new processes' first-touch code, built one instruction a cycle (today's I$ misses on it too), and for B
+some capacity.
 
 **Two design consequences:**
 
