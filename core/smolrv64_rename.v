@@ -101,7 +101,8 @@ module smolrv64_rename
 
     // ---- back pressure and instrumentation ----
     output wire                  stall,        // ANY shard low, or the sweep running -- see the notes below
-    output wire [7:0]            shard_low);   // per shard, for the hpm counters
+    output wire [7:0]            shard_low,    // per shard, for the hpm counters
+    output wire                  sweep);       // the sweep runs (x_busy), for the top-down's bs:recover
 
 `include "smolrv64_shards.vh"
    function automatic sh_used(input integer sh);   // lanes 0..IW-1, the two FP shards and the vector file
@@ -669,6 +670,7 @@ module smolrv64_rename
    // ...and while the sweep runs: x_busy is a register too, and it drops after the sweep's last
    // pick, so a group popped then renames after the last write lands.
    assign stall = |low | x_busy;
+   assign sweep = x_busy;
 
    generate for (gk = 0; gk < IW; gk = gk + 1) begin: pr
       wire [2:0] sh = r_shard[gk*3 +: 3];

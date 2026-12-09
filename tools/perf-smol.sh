@@ -12,25 +12,25 @@
 #   perf-smol rec td ./prog > /dev/null     # which functions lose the cycles, and to what
 #   perf-smol rec DCMISS,RED_BR ./prog      # which functions miss the D$ and mispredict
 #
-# COUNTING. Every set counts the top-down: the sixteen causes outside dispatching, each on its own
-# fixed counter (16..31), with cycles and instructions. The report prints level 1 -- dispatching,
+# COUNTING. Every set counts the top-down: the seventeen causes outside dispatching, each on its own
+# fixed counter (15..31), with cycles and instructions. The report prints level 1 -- dispatching,
 # bad speculation, front-end, back-end, closing to 100% of the cycles -- then the causes under
-# each, and then the set's own events, which take the 13 general counters:
+# each, and then the set's own events, which take the 12 general counters:
 #   top     only the top-down, with the dispatch width (1/2/3/4 a cycle), the slots,
 #           and redirects and misses per 1000 instructions                            (10)
 #   cpi     the wait events, which overlap: every ST_* cause, the front-end
-#           breakdown, ROB-full, the redirect drain, D$ misses                        (13)
-#   hold    the dispatch hold (ST_DSP) by cause: the head's scheduler, rename,
+#           breakdown, ROB-full, the redirect drain, D$ misses                        (12)
+#   hold    the dispatch hold (ST_DSP) by cause: the head's scheduler, free registers,
 #           the store and load queues, serialising                                    ( 8)
 #   mem     D$ and I$ traffic, loads and stores, the dMMU walker                      ( 8)
-#   memcpi  the memory events, the queue occupancies, the fast-load latency           (13)
+#   memcpi  the memory events, the queue occupancies, the fast-load latency           (12)
 #   br      the redirects by cause, and the drain                                     ( 5)
-# (n) is the general counters a set uses. More than 13 would make perf multiplex, and every count
+# (n) is the general counters a set uses. More than 12 would make perf multiplex, and every count
 # would be an estimate, so no set asks for more. The counts stay in perf-smol.SET.txt;
 # `perf-cpi-stack.py perf-smol.SET.txt` prints the report again. SmolRV64-Spec 11, "Reading the
 # report", says what each line points at.
 #
-# SAMPLING. EVENTS is `td` (the sixteen top-down causes) or event names or raw codes,
+# SAMPLING. EVENTS is `td` (the seventeen top-down causes) or event names or raw codes,
 # comma-separated: TDK_BE_DEPLD,DCMISS or r0102. cycles is sampled too. The report lists the
 # hottest functions: for `td`, each one's share of the cycles and of the stall cycles, and the
 # causes that take its own cycles; for named events, each one's share of each event. A sample lands
@@ -59,18 +59,20 @@ case "$SET" in
   events) exec "$HERE/perf-smol-rec.py" list ;;
   # the dispatch widths, the redirects, the misses and DPATCH
   top) EV=r0500,r0501,r0502,r0006,r0007,r0008,r0102,r0112,r0104,r0408 ;;
-  # ST_MEM..ST_ROB + FE_MMU/FE_IC/FE_ALN/FE_QUE + RD_WAIT + REDIR + DCMISS = 13, the whole
-  # counter file.  FE_BUB (r0310) is not here: it is the sum of the four FE_* causes, so the
-  # report reconstructs it and the counter goes to something it cannot derive.
-  cpi) EV=r0300,r0301,r0302,r0303,r0304,r0305,r0311,r0312,r0313,r0314,r0317,r0005,r0102 ;;
+  # ST_MEM..ST_ROB + FE_MMU/FE_IC/FE_ALN/FE_QUE + RD_WAIT + DCMISS = 12, the whole counter
+  # file.  FE_BUB (r0310) is not here: it is the sum of the four FE_* causes, so the report
+  # reconstructs it and the counter goes to something it cannot derive; nor is REDIR (r0005), a
+  # count and not a wait, which top and br count with its causes.
+  cpi) EV=r0300,r0301,r0302,r0303,r0304,r0305,r0311,r0312,r0313,r0314,r0317,r0102 ;;
   # + the dMMU walker: its starts (r0104) and its busy cycles (r0318).
   mem) EV=r0003,r0004,r0100,r0102,r0110,r0112,r0104,r0318 ;;
   # The memory events: the port, the door, the alias blocks, the reorders, the dropped landings,
-  # the device waits, the queue occupancies, and fast loads in flight with their starts (their
-  # ratio is the mean fast-load latency), with loads and misses beside.
-  memcpi) EV=r0319,r031a,r031b,r031c,r031d,r031e,r031f,r0320,r0321,r0322,r0323,r0003,r0102 ;;
+  # the queue occupancies, and fast loads in flight with their starts (their ratio is the mean
+  # fast-load latency), with loads and misses beside. MEM_DEVWAIT (r0320) is not here: a program
+  # under perf makes no device loads.
+  memcpi) EV=r0319,r031a,r031b,r031c,r031d,r031e,r031f,r0321,r0322,r0323,r0003,r0102 ;;
   br)  EV=r0005,r0006,r0007,r0008,r0317 ;;
-  # The dispatch hold (ST_DSP) broken down: scheduler / rename / store queue / load queue /
+  # The dispatch hold (ST_DSP) broken down: scheduler / free registers / store queue / load queue /
   # serializing, with the ROB and the redirects beside them.
   hold) EV=r0304,r0305,r0306,r0307,r0308,r0309,r030a,r0005 ;;
   rec) ;;

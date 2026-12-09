@@ -510,6 +510,7 @@ module smolrv64_core
    wire [IW*3-1:0]        s_shardv;
    wire                rn_stall;
    wire [7:0]          rn_shard_low;   // per shard
+   wire                rn_sweep;       // the map's sweep after a total squash runs
    // Rename exactly when the instruction is dispatched (d_take: structural room, no fault
    // replay, not the cycle after a redirect). It MAY be renamed in the redirect cycle
    // itself: that instruction is younger than the redirecting op and the rename's flush arm
@@ -530,7 +531,7 @@ module smolrv64_core
       .flush(redirect),
       .w_run(rob_wl_on), .w_v(rob_wl_v), .w_rd(rob_wl_rd), .w_pold(rob_wl_pold), .w_prd(rob_wl_prd),
       .w_chk(cf_red_fire & rob_wl_done),
-      .stall(rn_stall), .shard_low(rn_shard_low));
+      .stall(rn_stall), .shard_low(rn_shard_low), .sweep(rn_sweep));
 
    wire [63:0]            prf_sq;                     // the store queue's data read
    wire [63:0]            prf_f1, prf_f2, prf_f3;     // the FP port's
@@ -4170,16 +4171,18 @@ module smolrv64_core
          assign lb_live[glb*RN_PBITS +: RN_PBITS] = (lv & ~lb_fe[glb]) ? lb_prd[glb] : {RN_PBITS{1'b0}};
       end
    endgenerate
-   reg  [NBQ-1:0] bq_ld, bq_fp;                 // the operand waits on the LD stream / on FP
+   reg  [NBQ-1:0] bq_ld, bq_fp, bq_v;           // the operand waits on the LD stream / on FP / on a vector register
    integer dpk;
    always @* for (dpk = 0; dpk < NBQ; dpk = dpk + 1) begin : bqc
       reg [1:0] c;
       c = bq_c[bq_p[dpk][RN_IDXB +: 2]*NBQ + dpk];
       bq_ld[dpk] = ~bq_p[dpk][RN_PBITS-1] & c[0];
       bq_fp[dpk] =  bq_p[dpk][RN_PBITS-1] | c[1];
+      bq_v[dpk]  = &bq_p[dpk][RN_PBITS-1 -: 2];     // SH_V or SH_VL: the vector unit's (a part of bq_fp)
    end
    wire dep_ld    = no_issue & (|(bq_ld & {rf_blk_vq, l_blk_vq}));
    wire dep_fp    = no_issue & (|(bq_fp & {rf_blk_vq, l_blk_vq}));
+   wire dep_vec   = no_issue & (|(bq_v  & {rf_blk_vq, l_blk_vq}));
    wire st_mem    = (st_m & m_mem_op) | dep_ld;     // ...on the LSU
    wire st_div    = md_v;                           // the MD stage holds a divide (occupancy, not a stall)
    reg  st_mul;                                     // a multiply in flight in a lane
@@ -4198,17 +4201,24 @@ module smolrv64_core
    // disjoint and sum to ST_DSP, the bucket kept whole for the 13-counter `cpi` set.
    // A dispatch stall is the queue head holding an instruction it has no credit for, outside a
    // freeze (the credits, smolrv64_frontend): nothing after the head waits.
-   wire hd_wait   = fe_hd_v & ~fe_hd_take & ~redirect_q & ~fr_v & ~dec_red_q;
+   wire hd_wait   = fe_hd_v & ~fe_hd_take & ~redirect_q & ~fr_v & ~rn_sweep & ~dec_red_q;
    wire hd_sched  = (~fe_hd_gc[GC_I] | cr_i[fe_hd_lane]) & (~fe_hd_gc[GC_L] | cr_l) & (~fe_hd_gc[GC_FC] | cr_f[0])
                   & (~fe_hd_gc[GC_M] | cr_div);                      // the MD stage's room is a divide's
    wire hd_sq     = fe_hd_gc[GC_ST] & ~cr_st[0];
    wire hd_lq     = fe_hd_gc[GC_LD] & ~cr_ld[0];
    wire st_dsp    = m_advance & hd_wait & ~dep_ld & ~dep_fp & ~st_rob;
    wire st_iq     = st_dsp & ~hd_sched;                              // the class's scheduler is full
-   wire st_rn     = st_dsp &  hd_sched & rn_stall;                   // rename: a free list is low
-   wire st_sq     = st_dsp &  hd_sched & ~rn_stall & hd_sq;
-   wire st_lq     = st_dsp &  hd_sched & ~rn_stall & ~hd_sq & hd_lq;
-   wire st_srz    = st_dsp &  hd_sched & ~rn_stall & ~hd_sq & ~hd_lq;
+   wire rn_low    = |rn_shard_low;                                   // a rename free list is below LOWAT
+   wire st_rn     = st_dsp &  hd_sched & rn_low;
+   wire st_sq     = st_dsp &  hd_sched & ~rn_low & hd_sq;
+   wire st_lq     = st_dsp &  hd_sched & ~rn_low & ~hd_sq & hd_lq;
+   wire st_srz    = st_dsp &  hd_sched & ~rn_low & ~hd_sq & ~hd_lq;
+   // THE VECTOR UNIT AS A BACK-END CAUSE: stage F holds a vector uop it cannot advance while the
+   // queue head waits for the FP queue's credit (vec_iq), or a vector op is the ROB's head, in F
+   // or in smolrv64_vmd (vec_head); with dep_vec, the three cases of be:vec
+   wire f_vec     = f_valid & is_vecins(f_insn);
+   wire vec_iq    = f_vec & ~f_advance & fe_hd_gc[GC_FC] & ~cr_f[0];
+   wire vec_head  = ~rob_empty & ((f_vec & (f_rob == rob_head_idx)) | (vmd_busy & (vmd_rob == rob_head_idx)));
    wire st_ser    = st_dsp;                                          // the bus's bit 11, as before
    // The IR loads the group the queue head takes, so the cycle after the head waits on a backend
    // credit the IR is empty although the queue is not: that refill cycle is the stall's (td_rf),
@@ -4271,17 +4281,21 @@ module smolrv64_core
    wire mem_devwait   = lq_x_devwait;                         // a device load waiting to be the head
    // ---- TOP-DOWN (docs/PLAN-2026-09-20-topdown-counters.md, Variant A; SmolRV64-Spec 11.2) -------
    // Every cycle is exactly ONE of bad speculation, front-end, back-end or dispatching, by
-   // construction: a redirect or a resolved-but-waiting restart is bad speculation; otherwise an
+   // construction: a redirect or a restart's recovery (a resolved mispredict waiting for its
+   // release, or the rename map's sweep after a total squash) is bad speculation; otherwise an
    // empty IR (fe_bub, which excludes st_m and d_valid) is front-end; otherwise, unless the IR's
    // group dispatches, M held, the queue head without a credit or a group held in the IR is
    // back-end; what remains dispatched 1..IW. td_k names the
    // cause, deepest first, in the order the testbench and the pipe views print it:
-   //   0-2 dispatched 1-3, 22 dispatched 4 (21: dispatched 0, cannot happen)   3 redirect   4 drain
+   //   0-2 dispatched 1-3, 22 dispatched 4 (21: dispatched 0, cannot happen)   3 redirect   4 recovery
    //   5 iMMU  6 no fetch bytes  7 no whole insn  8 queue empty  (9 other front-end: cannot happen)
    //   10 M holds a head op  (11 M other: cannot happen)  12 ROB full  13 wait on a load  14 wait on FP  15 scheduler full
-   //   16 rename  17 SQ full  18 LQ full  19 serializing  20 held otherwise
+   //   16 no free register  17 SQ full  18 LQ full  19 serializing  20 held otherwise
+   //   23 the vector unit: a vector op at the ROB's head (else 12), a wait on a vector register
+   //      (else 14), F holding a vector uop while the head waits for the FP queue (else 15)
    reg  [4:0] td_pk;
-   wire       td_bs  = redirect | rd_wait;
+   wire       td_rcv = rd_wait | rn_sweep;            // a restart's recovery
+   wire       td_bs  = redirect | td_rcv;
    wire       td_fe  = ~td_bs & fe_bub;
    // A cycle the IR's group dispatches is a dispatching cycle, whatever waits behind it: the queue
    // head's credit (hd_wait) is the NEXT group's, so it must not charge this one to the back-end.
@@ -4294,7 +4308,8 @@ module smolrv64_core
       if (td_bs)      td_k = redirect ? 5'd3 : 5'd4;
       else if (td_fe) td_k = fe_mmu ? 5'd5 : fe_ic ? 5'd6 : fe_aln ? 5'd7 : fe_que ? 5'd8 : 5'd9;
       else if (td_be) td_k = td_rf ? td_pk : st_m ? (m_mem_op ? 5'd10 : 5'd11)
-                           : st_rob ? 5'd12 : dep_ld ? 5'd13 : dep_fp ? 5'd14 : st_iq ? 5'd15
+                           : st_rob ? (vec_head ? 5'd23 : 5'd12) : dep_ld ? 5'd13
+                           : dep_fp ? (dep_vec ? 5'd23 : 5'd14) : st_iq ? (vec_iq ? 5'd23 : 5'd15)
                            : st_rn ? 5'd16 : st_sq ? 5'd17 : st_lq ? 5'd18 : st_srz ? 5'd19 : 5'd20;
       else            td_k = (td_nd == 3'd0) ? 5'd21 : (td_nd == 3'd4) ? 5'd22 : {2'b0, td_nd} - 5'd1;
    end
@@ -4306,7 +4321,7 @@ module smolrv64_core
          $fatal(1, "smolrv64_core: top-down cause td_k=%0d, which cannot happen (fe:other, M-other, dispatched 0)", td_k);
    initial begin td_pbe = 1'b0; td_pk = 5'd0; end
    always @(posedge clk) begin
-      td_pbe <= ~reset & (td_k >= 5'd10) & (td_k <= 5'd20);
+      td_pbe <= ~reset & td_be;
       td_pk  <= td_k;
    end
    // the depth events, each a set of td_k values, so each is a subset of its parent
@@ -4337,17 +4352,19 @@ module smolrv64_core
    // testbench's views, the wedge ILA and the assertions). The counters see each event at the
    // same edge as before: the copy's depth events go straight into hpm_ev_q, and its cause and
    // the dispatch count are the counters' without a register of their own.
-   reg        tdr_rst, tdr_red, tdr_rdw, tdr_stm, tdr_dany, tdr_hdw, tdr_hdv, tdr_imr, tdr_avz, tdr_dqv, tdr_dtk,
-              tdr_mem, tdr_rob, tdr_dld, tdr_dfp, tdr_siq, tdr_srn, tdr_ssq, tdr_slq, tdr_srz, tdr_pbe;
+   reg        tdr_rst, tdr_red, tdr_rcv, tdr_stm, tdr_dany, tdr_hdw, tdr_hdv, tdr_imr, tdr_avz, tdr_dqv, tdr_dtk,
+              tdr_mem, tdr_rob, tdr_dld, tdr_dfp, tdr_siq, tdr_srn, tdr_ssq, tdr_slq, tdr_srz, tdr_pbe,
+              tdr_vhd, tdr_dvc, tdr_viq;
    reg [IW-1:0] tdr_takev;
    reg [4:0]  tdr_pk, tdr_k;
    initial begin tdr_rst = 1'b1;  tdr_pbe = 1'b0;  tdr_pk = 5'd0; end
    always @(posedge clk) begin
-      tdr_rst <= reset;  tdr_red <= redirect;  tdr_rdw <= rd_wait;  tdr_stm <= st_m;  tdr_dany <= d_any;
+      tdr_rst <= reset;  tdr_red <= redirect;  tdr_rcv <= td_rcv;  tdr_stm <= st_m;  tdr_dany <= d_any;
       tdr_hdw <= hd_wait;  tdr_hdv <= fe_hd_v;  tdr_imr <= immu_ready;
       tdr_avz <= (imem_avail_g == {$clog2(HW+2){1'b0}});  tdr_dqv <= fe_dq_valid;  tdr_dtk <= d_take;
       tdr_mem <= m_mem_op;  tdr_rob <= st_rob;  tdr_dld <= dep_ld;  tdr_dfp <= dep_fp;  tdr_siq <= st_iq;
       tdr_srn <= st_rn;  tdr_ssq <= st_sq;  tdr_slq <= st_lq;  tdr_srz <= st_srz;  tdr_takev <= s_takev;
+      tdr_vhd <= vec_head;  tdr_dvc <= dep_vec;  tdr_viq <= vec_iq;
    end
    wire       tdr_mt   = ~tdr_stm & ~tdr_dany & ~tdr_hdw & ~tdr_red;
    wire       tdr_rf   = tdr_mt & tdr_hdv & tdr_pbe;
@@ -4356,7 +4373,7 @@ module smolrv64_core
    wire       tdr_ic   = tdr_bub &  tdr_imr & tdr_avz;
    wire       tdr_aln  = tdr_bub &  tdr_imr & ~tdr_avz & ~tdr_dqv;
    wire       tdr_que  = tdr_bub &  tdr_imr & ~tdr_avz &  tdr_dqv;
-   wire       tdr_bs   = tdr_red | tdr_rdw;
+   wire       tdr_bs   = tdr_red | tdr_rcv;
    wire       tdr_fe   = ~tdr_bs & tdr_bub;
    wire       tdr_be   = ~tdr_bs & ~tdr_dtk & (tdr_stm | tdr_hdw | (tdr_dany & ~tdr_dtk) | tdr_rf);
    wire [3:0] tdr_n4   = ones_nl(tdr_takev);
@@ -4365,12 +4382,13 @@ module smolrv64_core
       if (tdr_bs)      tdr_k = tdr_red ? 5'd3 : 5'd4;
       else if (tdr_fe) tdr_k = tdr_mmu ? 5'd5 : tdr_ic ? 5'd6 : tdr_aln ? 5'd7 : tdr_que ? 5'd8 : 5'd9;
       else if (tdr_be) tdr_k = tdr_rf ? tdr_pk : tdr_stm ? (tdr_mem ? 5'd10 : 5'd11)
-                             : tdr_rob ? 5'd12 : tdr_dld ? 5'd13 : tdr_dfp ? 5'd14 : tdr_siq ? 5'd15
+                             : tdr_rob ? (tdr_vhd ? 5'd23 : 5'd12) : tdr_dld ? 5'd13
+                             : tdr_dfp ? (tdr_dvc ? 5'd23 : 5'd14) : tdr_siq ? (tdr_viq ? 5'd23 : 5'd15)
                              : tdr_srn ? 5'd16 : tdr_ssq ? 5'd17 : tdr_slq ? 5'd18 : tdr_srz ? 5'd19 : 5'd20;
       else             tdr_k = (tdr_nd == 3'd0) ? 5'd21 : (tdr_nd == 3'd4) ? 5'd22 : {2'b0, tdr_nd} - 5'd1;
    end
    always @(posedge clk) begin
-      tdr_pbe <= ~tdr_rst & (tdr_k >= 5'd10) & (tdr_k <= 5'd20);
+      tdr_pbe <= ~tdr_rst & tdr_be;
       tdr_pk  <= tdr_k;
    end
    always @(posedge clk)

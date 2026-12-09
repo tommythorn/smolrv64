@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 `default_nettype none
-// tb_hpm -- csr_file's Zihpm/Sscofpmf counters against a cycle-exact model: 13 general counters
-// (3..15, any event) and 16 fixed ones (16..31, counter 16+k counts one td_k cause), swept from
+// tb_hpm -- csr_file's Zihpm/Sscofpmf counters against a cycle-exact model: 12 general counters
+// (3..14, any event) and 17 fixed ones (15..31, counter 15+k counts one td_k cause), swept from
 // accumulators into a LUTRAM.
 //   1. RANDOM: random events, top-down causes, event writes, counter writes and mcountinhibit
 //      writes; every cycle with no CSR op a random counter is read and must equal the model
@@ -15,7 +15,7 @@ module tb_hpm;
    reg clk = 1'b0, reset = 1'b1;
    always #5 clk = ~clk;
 
-   localparam integer HPMG = 13, HPMN = 29;
+   localparam integer HPMG = 12, HPMN = 29;
    localparam [11:0] MHPMEVENT3 = 12'h323, MHPMCOUNTER3 = 12'hB03, MCOUNTINHIBIT = 12'h320,
                      SCOUNTOVF = 12'hDA0, MIP = 12'h344;
 
@@ -55,11 +55,11 @@ module tb_hpm;
    reg  [63:0] tally [0:HPMN-1];           // every event counted while running, writes or not
    reg  [63:0] inhibit = 64'd0;
    reg         tdk_rand = 1'b0;            // a background driver keeps td_k random
-   always @(negedge clk) if (tdk_rand) tdk = 5'($urandom_range(0, 22));
+   always @(negedge clk) if (tdk_rand) tdk = 5'($urandom_range(0, 23));
    integer     i, errors = 0, checks = 0;
 
-   localparam [79:0] HPM_TDK = {5'd20, 5'd19, 5'd18, 5'd17, 5'd16, 5'd15, 5'd14, 5'd13,
-                                5'd12, 5'd10, 5'd8,  5'd7,  5'd6,  5'd5,  5'd4,  5'd3};
+   localparam [84:0] HPM_TDK = {5'd20, 5'd19, 5'd18, 5'd17, 5'd16, 5'd15, 5'd14, 5'd13,
+                                5'd12, 5'd10, 5'd8,  5'd7,  5'd6,  5'd5,  5'd4,  5'd3, 5'd23};
    function [4:0] fixk(input integer n); fixk = HPM_TDK[5*(n-HPMG) +: 5]; endfunction
    function [15:0] fixc(input integer n); fixc = {11'h028, fixk(n)}; endfunction
    function [5:0] val(input integer n);    // counter n's event this cycle, if it runs
@@ -226,7 +226,7 @@ module tb_hpm;
       for (s = 0; s < 4; s = s + 1) begin : samp
          reg stop;
          stop  = (s < 2);                          // 0,1: perf's handler stops the counter; 2,3: it does not
-         n     = (s % 2 == 0) ? 2 : HPMG + 10;      // a general counter (counting td_k == 15), a fixed one
+         n     = (s % 2 == 0) ? 2 : HPMG + 11;      // a general counter (counting td_k == 15), a fixed one
          P     = 64'd0 - 64'd997;                  // the sampling period
          op(MCOUNTINHIBIT, 64'd0);
          op(MIP, 64'd0);

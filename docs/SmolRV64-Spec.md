@@ -19,7 +19,7 @@ the 2026-09 release; their history is in git, and the dated records in `docs/his
 | ISA | RV64IMAFDCV (`misa` = A, C, D, F, I, M, S, U, V; MXL=2), VLEN 128, with Zvbb, Zvfhmin and Zvkt (§7.v): RVA23U64's userland runs (Ubuntu 26.10) |
 | Privilege | M / S / U |
 | Translation | Sv39 (`satp.MODE`=8) or Bare; Ssvnapot level-0 NAPOT leaves |
-| Also implemented | Zicsr, Zifencei, Zicntr, Zihpm (29 counters: 13 general, 16 top-down), Sscofpmf, Sstc, Smstateen, Ssvnapot; Zcb and Zcmop (`src/rvc_expand.v`: each expands to its 32-bit equivalent, a c.mop.N to a nop), Zimop (mop.r.N / mop.rr.N write 0 and issue as ALU ops, not system ops: `src/smolrv64_sysop.vh`), Zawrs (wrs.nto / wrs.sto retire at once, as the extension allows), Zihintntl and Zihintpause (hints in encodings that already execute as no-ops), Zfa and Zfhmin (§7.1), Ssnpm and Supm (`senvcfg.PMM` = PMLEN 7, §8.1) |
+| Also implemented | Zicsr, Zifencei, Zicntr, Zihpm (29 counters: 12 general, 17 top-down), Sscofpmf, Sstc, Smstateen, Ssvnapot; Zcb and Zcmop (`src/rvc_expand.v`: each expands to its 32-bit equivalent, a c.mop.N to a nop), Zimop (mop.r.N / mop.rr.N write 0 and issue as ALU ops, not system ops: `src/smolrv64_sysop.vh`), Zawrs (wrs.nto / wrs.sto retire at once, as the extension allows), Zihintntl and Zihintpause (hints in encodings that already execute as no-ops), Zfa and Zfhmin (§7.1), Ssnpm and Supm (`senvcfg.PMM` = PMLEN 7, §8.1) |
 | Decoded but not in `misa` | Zba, Zbb, Zbs, Zicond (`src/decode_exec.v`) |
 | Fetch / dispatch / retire | **four-wide** (`SMOLRV64_IW=4`, set once in `core/smolrv64_width.vh` for the RTL, the build and the benches; `SMOLRV64_IW=3` and `2` build the three- and two-wide machines); fetch is one 16-byte pair per cycle into the fetch ring (§4) |
 | Issue | **dynamic**: ALU ops, multiplies, divides, branches and jumps issue in their slot's lane (a scheduler, an ALU and a multiplier per lane, four of each; a divide's operands go to the one MD stage) and reorder freely; a system op issues in lane A and fires from the SYSQ at the ROB head; FP ops reorder on the FP port (§7); loads, stores, AMOs, LR/SC and CBOs generate their address in their slot's lane and reach M through their LQ/SQ entry or the head-op register (§8) |
@@ -206,7 +206,7 @@ held a group until its room appeared and dispatched it in that cycle.
 | *(operands)* | **no longer a dispatch stall.** Waiting for operands happens in the scheduler now (§2.1); dispatch is blocked by structural resources only. |
 | `~cr_rob` | no free ROB row within the 58 the ROB fills at IW=4 (`ROB_CAP`, §6) beyond the IR group's (`st_rob`) |
 | `~cr_i/l/f` | the member's scheduler (its lane's, rotated by `lc`) has no entry beyond its dispatch-stage register and the IR's op — integer 10 each; the head-op register holds one (`cr_l`: none in flight, none in the IR); for FP (`cr_f`), the F FIFO (8) and the FP scheduler (8, §6.1) have no room beyond the FIFO's ops and the IR's; `~cr_ld`/`~cr_st`, no LQ or SQ entry beyond the IR's (`st_iq`, `st_lq`, `st_sq`) |
-| `rn_stall` | any rename shard below its low-water mark (4 free registers for a lane's, 2 x `IW` for an FP shard), or the map's sweep after a squash (`st_rn`) |
+| `rn_stall` | any rename shard below its low-water mark (4 free registers for a lane's, 2 x `IW` for an FP shard) (`st_rn`), or the map's sweep after a squash (bad speculation's `bs:recover`, not a dispatch stall) |
 | `cr_ser`, `cr_csr` | a serializing op -- a fence, `fence.i`, an AMO, an xret, `ecall`/`ebreak`/`wfi`/`sfence.vma`, a trap from dispatch -- is **alone in flight**: it pops only when the ROB AND the store queue have drained (`drained`, rule C5) and the IR is empty, and nothing pops behind it until it commits. A CSR op does not drain: it waits only for the CSR op before it (`csr_infl`, or one in the IR) (`st_srz`) |
 
 ### 3.3 M stalls — `m_done` low
@@ -597,7 +597,7 @@ Camera -0.19%, Gaussian Blur -0.02%, Structure from Motion +0.05%, SQLite +0.05%
 | shard | entries | written by | why the size |
 |---|---|---|---|
 | IE, IE2, ... (one per lane) | 64 each | **its lane's write register, alone**: its ALU results and links, its multiplies, its landings (loads, AMOs, CSR reads, FP ops' integer results, divides) | > 32 (integer arch regs) each |
-| FL | 64 | f0–f31 only: **the load landing, alone** (FP loads) | > 32 (FP arch regs). The shard rename runs short of on the FP slices (Camera: every `be:rename` cycle, RENAME-SIM); at 128 those stalls are gone and the cycles move 0.04% at most (Camera, Gaussian Blur, Structure from Motion, PDF Rendering): the window waits on something else instead |
+| FL | 64 | f0–f31 only: **the load landing, alone** (FP loads) | > 32 (FP arch regs). The shard rename runs short of on the FP slices (Camera: every `be:regs` cycle, RENAME-SIM); at 128 those stalls are gone and the cycles move 0.04% at most (Camera, Gaussian Blur, Structure from Motion, PDF Rendering): the window waits on something else instead |
 | FF | 64 | f0–f31 and the hidden registers: **the F stage, alone** (FP results) | > 32 (FP arch regs) |
 | V | 64 × 128 bits | v0–v31: **the vector unit's landing, alone** (`vrf` in `smolrv64_core`) | > 32 (vector arch regs) |
 | VL | 16 × 8 bits | vl by version, never renamed: the VL uops' landing and `vsetvl`'s fire (`vlf`) | the 16-version ring (§7.v) |
@@ -2439,18 +2439,18 @@ Not present in synthesis (`ifndef SYNTHESIS`), listed so nobody counts them as a
 
 ## 11. Counters and observability
 
-`Zihpm` with **29** counters (`mhpmcounter3..31`). The **13 general** counters (3..15) each count
+`Zihpm` with **29** counters (`mhpmcounter3..31`). The **12 general** counters (3..14) each count
 the event their `mhpmeventN` selects from a registered 44-bit `hpm_ev` bus, four per-cycle counts
 (the queue occupancies, the fast loads in flight and `DPATCH`) and the registered top-down cause
-`td_k`. The **16 fixed** counters (16..31) each count one top-down cause and nothing else: counter
-16+k the cycles with `td_k` equal to the k-th of 3-8, 10, 12-20 -- every cause outside dispatching
-(9, 11 and 21 cannot occur) -- so one run counts all of `td_k` with the dispatch widths on three
-general counters. A fixed counter has no select: its `mhpmeventN` code field is WARL, keeping its
+`td_k`. The **17 fixed** counters (15..31) each count one top-down cause and nothing else: counter
+15 the cycles with `td_k` = 23 (be:vec), counter 16+k those with `td_k` equal to the k-th of 3-8,
+10, 12-20 -- every cause outside dispatching (9, 11 and 21 cannot occur) -- so one run counts all of
+`td_k` with the dispatch widths on four general counters. A fixed counter has no select: its `mhpmeventN` code field is WARL, keeping its
 cause's code (`0x05nn`) or 0, and it counts only while that code is written. The DTB's
 `riscv,raw-event-to-mhpmcounters` gives each cause its fixed counter only (OpenSBI takes the lowest
 free counter an event may use, so a cause the general counters could take would crowd them).
 `mhpmeventN` keeps OF, the INH bits and the code (63:58, 15:0); the other bits read 0 (WARL).
-Thirteen general events fill a `perf stat`; more is multiplexed, and its counts are estimates.
+Twelve general events fill a `perf stat`; more is multiplexed, and its counts are estimates.
 
 **The counters are swept.** Their values live in one LUTRAM; each counter counts into an
 accumulator (12 bits general, 7 fixed), and a sweep folds one accumulator a cycle into its value
@@ -2501,7 +2501,7 @@ dispatching cycles' instructions are exactly `DPATCH`. Every `perf-smol` set cou
 
 | event | id | meaning |
 |---|---|---|
-| `TD_BS` | r0401 | bad speculation: a redirect, or a resolved restart waiting |
+| `TD_BS` | r0401 | bad speculation: a redirect, or a restart's recovery (a mispredict's walk and release, or the rename map's sweep after a total squash) |
 | `TD_FE` | r0407 | front-end: the IR is empty, the queue head waits for no credit, M is free, not bad speculation |
 | `TD_BE` | r0402 | back-end, unless the IR's group dispatches: M holds a head op, the queue head waits for a credit (`hd_wait`, §3.2), the IR holds its group, or the refill cycle after one |
 | `TD_BE_MEM` / `TD_BE_ROB` / `TD_BE_IQ` | r0403 / r0404 / r0405 | within `TD_BE`: memory (td_k 10, 13: M holds a head op, or issue waits on an integer load, AMO or CSR read) / no ROB room (12) / no scheduler, store-queue or load-queue credit (15, 17, 18) |
@@ -2512,15 +2512,16 @@ dispatching cycles' instructions are exactly `DPATCH`. Every `perf-smol` set cou
 | td_k | `TDK_` | TOPDOWN-SIM | the cycle |
 |---|---|---|---|
 | 0 / 1 / 2 / 22 | `OK1` / `OK2` / `OK3` / `OK4` | ok:1 .. ok:4 | the IR's group dispatches 1 / 2 / 3 / 4 instructions (4: IW=4) |
-| 3 / 4 | `REDIRECT` / `DRAIN` | bs:redirect / bs:drain | a redirect / a resolved mispredict's restart (`RD_WAIT`) |
+| 3 / 4 | `REDIRECT` / `RECOVER` | bs:redirect / bs:recover | a redirect / a restart's recovery: a resolved mispredict's walk and release (`RD_WAIT`), or the rename map's sweep after a total squash (`rn_sweep`, which freezes the queue head as `fr_v` does) |
 | 5 / 6 / 7 / 8 | `FE_IMMU` / `FE_ICACHE` / `FE_ALIGN` / `FE_QUEUE` | fe:immu / fe:icache / fe:align / fe:queue | the iMMU cannot translate / no fetch bytes / bytes but no whole instruction / an instruction not yet in the IR |
 | 10 | `BE_MMEM` | be:M-mem | M holds a head op (AMO, LR/SC, CBO) |
 | 12 | `BE_ROB` | be:rob-full | no ROB row for the head's group |
 | 13 / 14 | `BE_DEPLD` / `BE_DEPFP` | be:dep-load / be:dep-fp | no lane issued while a scheduler's reported entry waits on an integer load, AMO or CSR read / on an FP op's, FP load's, FP-port or divide result |
 | 15 | `BE_IQ` | be:iq-full | the head's scheduler credit: its lane's (`hd_lane`), the FP queue's, the head-op register's or the divide's |
-| 16 / 17 / 18 | `BE_RN` / `BE_SQ` / `BE_LQ` | be:rename / be:sq-full / be:lq-full | a rename shard below `LOWAT` or the map's sweep / no store-queue credit / no load-queue credit |
+| 16 / 17 / 18 | `BE_REGS` / `BE_SQ` / `BE_LQ` | be:regs / be:sq-full / be:lq-full | no free physical register: a rename shard below `LOWAT` / no store-queue credit / no load-queue credit |
 | 19 | `BE_SER` | be:serialize | a serialising op drains or is in flight, a CSR op waits for the one before it, a CBO waits for older addresses |
 | 20 | `BE_HELD` | be:held | the IR holds its group otherwise: the cycle after a redirect or a decode resteer |
+| 23 | `BE_VEC` | be:vec | the vector unit, taking three causes' cycles: be:rob-full's when the ROB's head is a vector op in F or in `smolrv64_vmd` (`vec_head`), be:dep-fp's when the register waited on is the vector file's or the VL file's (`dep_vec`), be:iq-full's when F holds a vector uop it cannot advance and the head misses the FP queue's credit (`vec_iq`) |
 
 td_k 9 (fe:other), 11 (M on a non-memory op) and 21 (a dispatching cycle with nothing
 dispatched) cannot happen, and the core asserts it: FE_MMU..FE_QUE cover the empty IR, M takes
@@ -2536,7 +2537,7 @@ has every event's exact description; this is the map by family:
 | `ST_FPU` | r0303 | stage F holds an op it cannot advance **+** no lane issued while a reported entry waits on an FP, FP-load, FP-port or divide result (`dep_fp`) |
 | `ST_DSP` | r0304 | the queue head waits for a credit other than the ROB's, while M can advance and no dependency holds issue: `ST_IQ + ST_RN + ST_SQ + ST_LQ + ST_SRZ` |
 | `ST_ROB` | r0305 | the queue head waits for ROB room |
-| `ST_IQ` / `ST_RN` / `ST_SQ` / `ST_LQ` / `ST_SRZ` | r0306 / r0307 / r0308 / r0309 / r030a | `ST_DSP` by cause, disjoint, in this order: the head's lane's scheduler, the FP queue, the head-op register or the divide credit / a rename shard below `LOWAT` or the map's sweep / a store with no store-queue credit / a load with no load-queue credit (neither has one while a head op is in flight or in the IR) / serialising, a CSR op or a CBO waiting |
+| `ST_IQ` / `ST_RN` / `ST_SQ` / `ST_LQ` / `ST_SRZ` | r0306 / r0307 / r0308 / r0309 / r030a | `ST_DSP` by cause, disjoint, in this order: the head's lane's scheduler, the FP queue, the head-op register or the divide credit / a rename shard below `LOWAT` / a store with no store-queue credit / a load with no load-queue credit (neither has one while a head op is in flight or in the IR) / serialising, a CSR op or a CBO waiting |
 | `FE_BUB` | r0310 | the IR is empty, the head waits for no credit, M is free, no redirect is live and no back-end refill is due: `FE_MMU + FE_IC + FE_ALN + FE_QUE` |
 | `FE_MMU` / `FE_IC` / `FE_ALN` / `FE_QUE` | r0311 / r0312 / r0313 / r0314 | within `FE_BUB`: the iMMU cannot translate (a second-level lookup, a walk, or a walk held behind a weak branch) / no fetch bytes / bytes but no whole instruction / an instruction not yet in the IR |
 | `RD_WAIT` | r0317 | a mispredict's restart: from its resolve to its release (the walk and the kill, §6) or its squash at the ROB head |
@@ -2580,8 +2581,9 @@ is needed), each run prints its report on stderr when the command ends and keeps
     perf-smol memcpi CMD > /dev/null    # ... then the memory events, fast-load latency
     perf-smol rec td CMD > /dev/null    # which functions lose the cycles, and to what
 
-Every set counts the sixteen causes on the fixed counters and its own events on the general ones
-(`top` 10, `cpi` and `memcpi` 13), so none multiplexes; the report prints the top-down, then the
+Every set counts the seventeen causes on the fixed counters and its own events on the general ones
+(`top` 10, `cpi` and `memcpi` 12: `cpi` leaves `REDIR` to `top` and `br`, `memcpi` leaves
+`MEM_DEVWAIT` out, a program under perf making no device loads), so none multiplexes; the report prints the top-down, then the
 set's own view, and stops if the fixed counters read 0 (a bitstream without them). `perf-smol rec`
 samples instead (`perf record -g`, Sscofpmf): for `td` every td_k bucket, so a function's cycles
 are its buckets' sum and its causes shares of them; for named events, each function's share of
@@ -2696,9 +2698,10 @@ split down to the core's own stall taps. The classifier is `smolrv64_core`'s `td
 cycle, printed as `perf stat` would) run through `tools/perf-cpi-stack.py` reproduces the
 `TOPDOWN-SIM` totals exactly (the `TDK_*` set; csr_file's event map is the bench's, read through
 `hpm_sel_of`/`hpm_val`, so the two cannot drift). Bad
-speculation (`bs:redirect`, `bs:drain` = `rd_wait`) wins over frontend (`fe:immu`, `fe:icache`,
+speculation (`bs:redirect`, `bs:recover` = `rd_wait` or the rename sweep) wins over frontend (`fe:immu`, `fe:icache`,
 `fe:align`, `fe:queue`), which wins over backend (`be:M-mem`, `be:rob-full`, `be:dep-load`, `be:dep-fp`, `be:iq-full`,
-`be:rename`, `be:sq-full`, `be:lq-full`, `be:serialize`, `be:held`, in `d_hold`'s order). The IR loads the group the queue head takes, so the cycle
+`be:regs`, `be:sq-full`, `be:lq-full`, `be:serialize`, `be:held`, in `d_hold`'s order, and `be:vec`, which takes
+the rob-full, dep-fp and iq-full cycles the vector unit causes). The IR loads the group the queue head takes, so the cycle
 after the head waits on a backend credit finds the IR empty with the queue still full: that
 refill cycle (`td_rf`) takes the previous cycle's backend cause, and no `FE_*` event counts it.
 Any other cycle is `ok:N`, where N is the number of instructions dispatched that cycle. The run
@@ -2708,7 +2711,7 @@ takes in a redirect's cycle is wrong-path, and the cycle is `bs:redirect`; the b
 counts those too). Either failing is a `$fatal`.
 
 Beside it, one line per backend cause splits that cause by the state the core holds that cycle,
-and each `$fatal`s on a cycle it cannot account for: `RENAME-SIM` (the shard below `LOWAT`, or the sweep; `SWEEP-SIM` counts the sweep's registers and cycles),
+and each `$fatal`s on a cycle it cannot account for: `RENAME-SIM` (be:regs by the shard below `LOWAT`, and bs:recover split into the drain and the sweep; `SWEEP-SIM` counts the sweep's registers and cycles), `VEC-SIM` (be:vec by its three cases),
 `IQFULL-SIM` (the head's missing credit: its lane's, the head-op register's, the FP queue's, the
 divide's; and its lane's alone while another lane has room), `ROT-SIM` (the instructions each lane
 dispatched, and the cycles a head op waited for lane A), `DEPLD-SIM` (the load the reported
@@ -2743,7 +2746,7 @@ register; it is keyed by the fetch sequence number until dispatch binds a ROB in
 |---|---|---|
 | `f` / `Q` | the bundle register / held there, the queue full | mirrors of the bundle register and the queue (`q_push`, `q_pop`; a mismatch with `q_cnt` is printed) |
 | `q` | the decoupling queue, behind the head group or popping | |
-| `g r O W I o n S L z` | at the queue head, not popping: a group rule; a redirect freeze; no ROB row; nothing issues, a load or FP result awaited; its scheduler full (a divide: the MD stage; the FP queue); a head op in flight; rename low or sweeping; SQ full; LQ full; a serialising, CSR or CBO gate | `take`, `rule`; slot A, the head, takes td_k's conditions in td_k's order (`st_rob`, `dep_ld`/`dep_fp`, `hd_sched`, `rn_stall`, `hd_sq`, `hd_lq`), so it names what the stall row names; slot k > 0 the room credit it lacks (`crd`) |
+| `g r O W I o n S L z` | at the queue head, not popping: a group rule; a redirect or sweep freeze; no ROB row; nothing issues, a load or FP result awaited; its scheduler full (a divide: the MD stage; the FP queue); a head op in flight; a rename shard low; SQ full; LQ full; a serialising, CSR or CBO gate | `take`, `rule`; slot A, the head, takes td_k's conditions in td_k's order (`st_rob`, `dep_ld`/`dep_fp`, `hd_sched`, `rn_low`, `hd_sq`, `hd_lq`), so it names what the stall row names; slot k > 0 the room credit it lacks (`crd`) |
 | `i` | the IR, dispatching | `s_v`, `d_take` |
 | `t` | a scheduler's dispatch stage (for F, the head of its FIFO) | `stg_v` |
 | `w` / `s` / `p` | in a scheduler: an operand pending / ready, not picked / picked | the scheduler's `v`, `srdy`, `iss_ent` |

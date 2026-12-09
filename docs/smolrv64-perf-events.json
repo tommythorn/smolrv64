@@ -82,7 +82,7 @@
   {
     "EventName": "ST_RN",
     "EventCode": "0x0307",
-    "BriefDescription": "The queue head: a rename shard is below LOWAT, or the map's sweep after a squash runs"
+    "BriefDescription": "The queue head: a rename shard is below LOWAT"
   },
   {
     "EventName": "ST_SQ",
@@ -207,7 +207,7 @@
   {
     "EventName": "TD_BS",
     "EventCode": "0x0401",
-    "BriefDescription": "top-down: bad speculation (a redirect, or a resolved restart waiting)"
+    "BriefDescription": "top-down: bad speculation (a redirect, or a restart's recovery: a mispredict's walk and release, or the rename map's sweep after a total squash)"
   },
   {
     "EventName": "TD_BE",
@@ -270,9 +270,9 @@
     "BriefDescription": "top-down cause td_k = 3: bad speculation: a redirect (bs:redirect)"
   },
   {
-    "EventName": "TDK_DRAIN",
+    "EventName": "TDK_RECOVER",
     "EventCode": "0x0504",
-    "BriefDescription": "top-down cause td_k = 4: bad speculation: a resolved restart waiting (bs:drain)"
+    "BriefDescription": "top-down cause td_k = 4: bad speculation: a restart's recovery, a resolved mispredict's walk and release or the rename map's sweep after a total squash (bs:recover)"
   },
   {
     "EventName": "TDK_FE_IMMU",
@@ -330,9 +330,9 @@
     "BriefDescription": "top-down cause td_k = 15: back-end: no scheduler credit at the queue head (be:iq-full)"
   },
   {
-    "EventName": "TDK_BE_RN",
+    "EventName": "TDK_BE_REGS",
     "EventCode": "0x0510",
-    "BriefDescription": "top-down cause td_k = 16: back-end: a rename shard below LOWAT, or the map's sweep (be:rename)"
+    "BriefDescription": "top-down cause td_k = 16: back-end: no free physical register, a rename shard below LOWAT (be:regs)"
   },
   {
     "EventName": "TDK_BE_SQ",
@@ -363,5 +363,10 @@
     "EventName": "TDK_OK4",
     "EventCode": "0x0516",
     "BriefDescription": "top-down cause td_k = 22: dispatched 4 (ok:4)"
+  },
+  {
+    "EventName": "TDK_BE_VEC",
+    "EventCode": "0x0517",
+    "BriefDescription": "top-down cause td_k = 23: back-end: the vector unit, a vector op at the ROB head, a wait on a vector register, or stage F holding a vector uop while the queue head waits for the FP queue (be:vec)"
   }
 ]

@@ -191,17 +191,17 @@ module csr_file
    always @(posedge clk) mimpid_q <= mimpid_q;
 
    // Zihpm: HPMN counters mhpmcounter3 .. mhpmcounter31, matching the DTB's event->counter map.
-   // The HPMG GENERAL counters (3..15) each count the event their mhpmeventN selects: 1 for a bit
+   // The HPMG GENERAL counters (3..14) each count the event their mhpmeventN selects: 1 for a bit
    // that is high, or a count (retirements, occupancies, dispatches); an unknown code adds 0. The
-   // HPMF FIXED counters (16..31) each count one top-down cause, counter 16+k the cycles with
+   // HPMF FIXED counters (15..31) each count one top-down cause, counter 15+k the cycles with
    // td_k == HPM_TDK[k]: every cause that can occur outside dispatching -- bad speculation's 3-4,
-   // the front-end's 5-8, the back-end's 10 and 12-20 (9, 11 and 21 cannot occur, asserted) -- so
-   // a session holds all of td_k with only the dispatch widths on general counters. Such a counter
-   // has no select, and counts only while its mhpmeventN holds its cause's code 0x05nn (WARL: the
-   // code field keeps that code or 0).
-   localparam integer HPMG = 13, HPMF = 16, HPMN = HPMG + HPMF;
-   localparam [79:0]  HPM_TDK = {5'd20, 5'd19, 5'd18, 5'd17, 5'd16, 5'd15, 5'd14, 5'd13,
-                                 5'd12, 5'd10, 5'd8,  5'd7,  5'd6,  5'd5,  5'd4,  5'd3};   // [5k +: 5]
+   // the front-end's 5-8, the back-end's 10, 12-20 and 23 (9, 11 and 21 cannot occur, asserted) --
+   // so a session holds all of td_k with only the dispatch widths on general counters. Counter 15
+   // counts be:vec (23), 16..31 the causes 3..20 in order. Such a counter has no select, and counts
+   // only while its mhpmeventN holds its cause's code 0x05nn (WARL: the code field keeps that code or 0).
+   localparam integer HPMG = 12, HPMF = 17, HPMN = HPMG + HPMF;
+   localparam [84:0]  HPM_TDK = {5'd20, 5'd19, 5'd18, 5'd17, 5'd16, 5'd15, 5'd14, 5'd13,
+                                 5'd12, 5'd10, 5'd8,  5'd7,  5'd6,  5'd5,  5'd4,  5'd3, 5'd23};   // [5k +: 5]
    localparam [63:0]  HPM_INHIBIT_MASK = (((64'h1 << (HPMN+3)) - 1) & ~64'h2); // 0,2,3..31 (not TIME)
    // THE event map. docs/smolrv64-perf-events.json is GENERATED from this block by
    // tools/gen-perf-events.py -- do not edit the JSON by hand, and keep one event per line
@@ -228,7 +228,7 @@ module csr_file
                       HPMEV_ST_DSP = 16'h0304,   // The queue head waits for a credit other than the ROB's while M can advance and no load or FP dependency holds issue: ST_IQ + ST_RN + ST_SQ + ST_LQ + ST_SRZ
                       HPMEV_ST_ROB = 16'h0305,   // The queue head waits for ROB room
                       HPMEV_ST_IQ  = 16'h0306,   // The queue head: its lane's scheduler, the FP FIFO and scheduler, the head-op register or the divide credit is full
-                      HPMEV_ST_RN  = 16'h0307,   // The queue head: a rename shard is below LOWAT, or the map's sweep after a squash runs
+                      HPMEV_ST_RN  = 16'h0307,   // The queue head: a rename shard is below LOWAT
                       HPMEV_ST_SQ  = 16'h0308,   // The queue head holds a store and has no store-queue credit (none while a head op is in flight or in the IR)
                       HPMEV_ST_LQ  = 16'h0309,   // The queue head holds a load and has no load-queue credit (none while a head op is in flight or in the IR)
                       HPMEV_ST_SRZ = 16'h030a,   // The queue head: a serializing op drains or is in flight, a CSR op waits for the one before it, or a CBO waits for older addresses (the rest of ST_DSP)
@@ -255,7 +255,7 @@ module csr_file
                      HPMEV_MEM_LQOCC    = 16'h0321,   // load-queue occupancy, summed per cycle
                      HPMEV_MEM_SQOCC    = 16'h0322,   // store-queue occupancy, summed per cycle
                      // TOP-DOWN (SmolRV64-Spec 11.2): TD_BS + TD_FE + TD_BE + the dispatching cycles = cycles, exactly
-                     HPMEV_TD_BS        = 16'h0401,   // top-down: bad speculation (a redirect, or a resolved restart waiting)
+                     HPMEV_TD_BS        = 16'h0401,   // top-down: bad speculation (a redirect, or a restart's recovery: a mispredict's walk and release, or the rename map's sweep after a total squash)
                      HPMEV_TD_BE        = 16'h0402,   // top-down: back-end (M held, the queue head without a credit, a frozen IR, or the refill cycle after one)
                      HPMEV_TD_BE_MEM    = 16'h0403,   // top-down: back-end waiting on memory (td_k 10 or 13: M on a head op, or a dependency on an integer load, AMO or CSR read)
                      HPMEV_TD_BE_ROB    = 16'h0404,   // top-down: back-end, no ROB room (td_k 12)
@@ -269,7 +269,7 @@ module csr_file
                      HPMEV_TDK_OK2      = 16'h0501,   // top-down cause td_k = 1: dispatched 2 (ok:2)
                      HPMEV_TDK_OK3      = 16'h0502,   // top-down cause td_k = 2: dispatched 3 (ok:3)
                      HPMEV_TDK_REDIRECT = 16'h0503,   // top-down cause td_k = 3: bad speculation: a redirect (bs:redirect)
-                     HPMEV_TDK_DRAIN    = 16'h0504,   // top-down cause td_k = 4: bad speculation: a resolved restart waiting (bs:drain)
+                     HPMEV_TDK_RECOVER  = 16'h0504,   // top-down cause td_k = 4: bad speculation: a restart's recovery, a resolved mispredict's walk and release or the rename map's sweep after a total squash (bs:recover)
                      HPMEV_TDK_FE_IMMU  = 16'h0505,   // top-down cause td_k = 5: front-end: the iMMU (fe:immu)
                      HPMEV_TDK_FE_ICACHE= 16'h0506,   // top-down cause td_k = 6: front-end: no fetch bytes (fe:icache)
                      HPMEV_TDK_FE_ALIGN = 16'h0507,   // top-down cause td_k = 7: front-end: bytes but no whole instruction (fe:align)
@@ -281,13 +281,14 @@ module csr_file
                      HPMEV_TDK_BE_DEPLD = 16'h050d,   // top-down cause td_k = 13: back-end: issue waits on an integer load, AMO or CSR read (be:dep-load)
                      HPMEV_TDK_BE_DEPFP = 16'h050e,   // top-down cause td_k = 14: back-end: issue waits on an FP, FP-load, FP-port or divide result (be:dep-fp)
                      HPMEV_TDK_BE_IQ    = 16'h050f,   // top-down cause td_k = 15: back-end: no scheduler credit at the queue head (be:iq-full)
-                     HPMEV_TDK_BE_RN    = 16'h0510,   // top-down cause td_k = 16: back-end: a rename shard below LOWAT, or the map's sweep (be:rename)
+                     HPMEV_TDK_BE_REGS  = 16'h0510,   // top-down cause td_k = 16: back-end: no free physical register, a rename shard below LOWAT (be:regs)
                      HPMEV_TDK_BE_SQ    = 16'h0511,   // top-down cause td_k = 17: back-end: no store-queue credit (be:sq-full)
                      HPMEV_TDK_BE_LQ    = 16'h0512,   // top-down cause td_k = 18: back-end: no load-queue credit (be:lq-full)
                      HPMEV_TDK_BE_SER   = 16'h0513,   // top-down cause td_k = 19: back-end: serialisation, a CSR op or a CBO waiting (be:serialize)
                      HPMEV_TDK_BE_HELD  = 16'h0514,   // top-down cause td_k = 20: back-end: the IR held otherwise (be:held)
                      HPMEV_TDK_OK0      = 16'h0515,   // top-down cause td_k = 21: dispatched 0: the take squashed (ok:0)
-                     HPMEV_TDK_OK4      = 16'h0516;   // top-down cause td_k = 22: dispatched 4 (ok:4)
+                     HPMEV_TDK_OK4      = 16'h0516,   // top-down cause td_k = 22: dispatched 4 (ok:4)
+                     HPMEV_TDK_BE_VEC   = 16'h0517;   // top-down cause td_k = 23: back-end: the vector unit, a vector op at the ROB head, a wait on a vector register, or stage F holding a vector uop while the queue head waits for the FP queue (be:vec)
    // per-counter increment this cycle for the mhpmeventN-selected event (0..retire_cnt).
    // EVERY input here is a register as far as this module is concerned: `hpm_ev` and
    // `hpm_retire_cnt` are both the caller's delayed copies. That is what keeps the mux and
@@ -300,7 +301,7 @@ module csr_file
    // index: 0 cycles, 1 instret, 2+b = hpm_ev[b], 46-49 the counts, 64+n = td_k == n, 127 none
    localparam [6:0] HSEL_NONE = 7'd127, HSEL_CYC = 7'd0, HSEL_RET = 7'd1, HSEL_LQ = 7'd46, HSEL_SQ = 7'd47,
                     HSEL_DSP = 7'd48, HSEL_LDI = 7'd49, HSEL_TDK = 7'd64;
-   localparam [7:0] TDK_N = 8'd23;   // td_k's values, 0..22
+   localparam [7:0] TDK_N = 8'd24;   // td_k's values, 0..23
    function [6:0] hpm_sel_of;   // event code -> index
       input [15:0] ev;
       case (ev)

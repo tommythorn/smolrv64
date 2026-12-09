@@ -97,7 +97,7 @@
    // Why queue-head slot k does not pop this cycle (it is in the head group's window). The head
    // (slot A) waiting on a credit is the back-end's cause, so its code takes td_k's conditions in
    // td_k's order -- the ROB, a dependency, the scheduler credits (its lane's, the head-op register,
-   // the FP queue, the MD stage), rename, the SQ, the LQ, serialisation -- and names what the stall
+   // the FP queue, the MD stage), a free register, the SQ, the LQ, serialisation -- and names what the stall
    // row names. Slot k > 0 behind a dispatching slot is cut by a group rule or a room credit.
    function [7:0] head_why;
       input integer k;
@@ -108,11 +108,11 @@
          else if (k > 0 && !dut.core.fe.take[k-1])         head_why = "q";   // an older one holds
          else if (!dut.core.fe.rule[k])                    head_why = "g";   // cut by a group rule
          else if (k == 0) begin
-            if (dut.core.redirect_q | dut.core.fr_v | dut.core.dec_red_q) head_why = "r";   // dispatch frozen
+            if (dut.core.redirect_q | dut.core.fr_v | dut.core.rn_sweep | dut.core.dec_red_q) head_why = "r";   // dispatch frozen
             else if (dut.core.st_rob)                      head_why = "O";   // no ROB row
             else if (dut.core.dep_ld | dut.core.dep_fp)    head_why = "W";   // nothing issues: a load or FP wait
             else if (!dut.core.hd_sched)                   head_why = (g[dut.core.GC_L] & !dut.core.cr_l) ? "o" : "I";
-            else if (dut.core.rn_stall)                    head_why = "n";   // a rename shard is low
+            else if (dut.core.rn_low)                      head_why = "n";   // a rename shard is low
             else if (dut.core.hd_sq)                       head_why = "S";
             else if (dut.core.hd_lq)                       head_why = "L";
             else                                           head_why = "z";   // serialisation, a CSR or CBO gate
@@ -347,12 +347,12 @@
          end
       end
       kan_gk = gk;
-      // 5. the stall row: one per run of cycles with the same non-producing cause (td_k 3..20);
+      // 5. the stall row: one per run of cycles with the same non-producing cause (td_k 3..20, 23);
       // the window's end closes it (31: outside the window)
       sk = trace_on ? td_k : 5'd31;
       if (sk != kan_sk) begin
          if (kan_sopen) begin kan_close(kan_sid, "#", 1'b1); kan_sopen = 1'b0; end
-         if (sk >= 5'd3 && sk <= 5'd20) begin
+         if ((sk >= 5'd3 && sk <= 5'd20) || sk == 5'd23) begin
             kan_sid = kan_next;  kan_next = kan_next + 64'd1;  kan_sopen = 1'b1;
             $sformat(lb, "** %0s", td_name(sk));
             kan_open(kan_sid, lb, "#");

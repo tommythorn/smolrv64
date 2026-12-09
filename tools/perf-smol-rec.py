@@ -6,7 +6,7 @@
     perf-smol-rec.py rec SPEC              # the events perf record samples for SPEC
     perf script -F event,period,ip,sym,dso --hide-call-graph | perf-smol-rec.py report SPEC
 
-SPEC is `td`, the sixteen top-down causes outside dispatching (each on its fixed counter), or
+SPEC is `td`, the seventeen top-down causes outside dispatching (each on its fixed counter), or
 event names or raw codes, comma-separated (TDK_BE_DEPLD,DCMISS or r0102). The names and codes
 come from the event table perf-cpi-stack.py reads, beside this script.
 
@@ -36,7 +36,7 @@ def table():
     return names, tag, cat
 
 
-# td_k's every bucket: the sixteen causes outside dispatching (the fixed counters) and dispatched
+# td_k's every bucket: the seventeen causes outside dispatching (the fixed counters) and dispatched
 # 1-4 (general counters). Each cycle is in exactly one, so a function's cycles are the sum of its.
 PARTITION = pcs.STALL_TDK + [k for k, _ in pcs.TDK["dispatching"]]
 

@@ -806,19 +806,19 @@ module tb;
    // td_k, the classifier its TD_* and TDK_* counters count, so these totals and the board's agree.
    // The same code drives the pipe views' stall rows and the TOPDOWN-SIM totals at the end. The
    // table names every value td_k has; the core asserts that fe:other, be:M-other and ok:0 never occur.
-   localparam integer TD_N = 23;
+   localparam integer TD_N = 24;
    function [8*14-1:0] td_name;   // the cause's printable name
       input integer k;
       case (k)
         0: td_name = "ok:1";          1: td_name = "ok:2";         2: td_name = "ok:3";
-        3: td_name = "bs:redirect";   4: td_name = "bs:drain";
+        3: td_name = "bs:redirect";   4: td_name = "bs:recover";
         5: td_name = "fe:immu";       6: td_name = "fe:icache";    7: td_name = "fe:align";
         8: td_name = "fe:queue";      9: td_name = "fe:other";
         10: td_name = "be:M-mem";     11: td_name = "be:M-other";  12: td_name = "be:rob-full";
         13: td_name = "be:dep-load";  14: td_name = "be:dep-fp";   15: td_name = "be:iq-full";
-        16: td_name = "be:rename";    17: td_name = "be:sq-full";  18: td_name = "be:lq-full";
+        16: td_name = "be:regs";      17: td_name = "be:sq-full";  18: td_name = "be:lq-full";
         19: td_name = "be:serialize"; 20: td_name = "be:held";     21: td_name = "ok:0";
-        22: td_name = "ok:4";
+        22: td_name = "ok:4";         23: td_name = "be:vec";
         default: td_name = "?";
       endcase
    endfunction
@@ -849,24 +849,42 @@ module tb;
    // cycle with them, so a cause's split covers exactly its cycles.
    wire td_rf = dut.core.td_rf;
 
-   // ---- RENAME-SIM: be:rename's cycles by the shards whose free list is low, and the sweep ---
-   // Rename stalls while any list is low or the map's sweep runs, so a cycle can count in several:
-   // which shard's size a rename stall is about. Shards 0..IW-1 are lanes A.., SH_FL takes the FP
-   // loads' landings and SH_FF the F stage's results; the report lists the shards this width uses.
-   // [8] is the sweep after a squash (smolrv64_rename x_busy).
-   reg [63:0] rn_low [0:8];
-   reg [8:0]  rn_fp;
+   // ---- RENAME-SIM: be:regs's cycles by the shards whose free list is low, and bs:recover's -----
+   // by its two recoveries. A cycle can count in several shards: which shard's size a rename stall
+   // is about. Shards 0..IW-1 are lanes A.., SH_FL takes the FP loads' landings and SH_FF the F
+   // stage's results; the report lists the shards this width uses. bs:recover is a mispredict's
+   // walk and release (rd_wait) or the map's sweep after a total squash (smolrv64_rename sweep).
+   reg [63:0] rn_low [0:7];
+   reg [63:0] rc_drain, rc_sweep;
+   reg [7:0]  rn_fp;
    integer rli;
-   initial begin for (rli = 0; rli < 9; rli = rli + 1) rn_low[rli] = 64'd0; rn_fp = 9'd0; end
-   wire [8:0] rn_now = {dut.core.u_rename.x_busy, dut.core.rn_shard_low};
-   wire [8:0] rn_f = td_rf ? rn_fp : rn_now;
+   initial begin for (rli = 0; rli < 8; rli = rli + 1) rn_low[rli] = 64'd0; rn_fp = 8'd0; rc_drain = 0; rc_sweep = 0; end
+   wire [7:0] rn_f = td_rf ? rn_fp : dut.core.rn_shard_low;
    always @(posedge clk) begin
-      if (!td_rf) rn_fp <= rn_now;
+      if (!td_rf) rn_fp <= dut.core.rn_shard_low;
       if (!reset && meas && (td_k == 5'd16)) begin
-         if (rn_f == 9'd0) $fatal(1, "tb: a be:rename cycle with no shard low and no sweep (c=%0d)", c);
-         for (rli = 0; rli < 9; rli = rli + 1)
+         if (rn_f == 8'd0) $fatal(1, "tb: a be:regs cycle with no shard low (c=%0d)", c);
+         for (rli = 0; rli < 8; rli = rli + 1)
             if (rn_f[rli]) rn_low[rli] <= rn_low[rli] + 64'd1;
       end
+      if (!reset && meas && (td_k == 5'd4)) begin
+         if (dut.core.rd_wait == dut.core.rn_sweep)
+            $fatal(1, "tb: a bs:recover cycle with the drain %b and the sweep %b (c=%0d)", dut.core.rd_wait, dut.core.rn_sweep, c);
+         if (dut.core.rd_wait) rc_drain <= rc_drain + 64'd1;
+         else                  rc_sweep <= rc_sweep + 64'd1;
+      end
+   end
+
+   // ---- VEC-SIM: be:vec's cycles by its case, in td_k's order: a vector op at the ROB's head, a
+   // wait on a vector register, F holding a vector uop while the queue head waits for the FP queue
+   reg [63:0] vc_c [0:2];
+   reg [1:0]  vc_fp;
+   initial begin vc_c[0] = 0; vc_c[1] = 0; vc_c[2] = 0; vc_fp = 2'd0; end
+   wire [1:0] vc_now = dut.core.st_rob ? 2'd0 : dut.core.dep_fp ? 2'd1 : 2'd2;
+   wire [1:0] vc_f = td_rf ? vc_fp : vc_now;
+   always @(posedge clk) begin
+      if (!td_rf) vc_fp <= vc_now;
+      if (!reset && meas && (td_k == 5'd23)) vc_c[vc_f] <= vc_c[vc_f] + 64'd1;
    end
 
    // ---- IQFULL-SIM: be:iq-full's cycles by the credit the queue head misses -------------
@@ -1935,15 +1953,16 @@ module tb;
                fx_div, fx_i2f, fx_sys, fx_st, fx_fst, fx_rd);
       $display("BTB-SIM trainings=%0d carried-hit=%0d | against the slots now: duplicate allocations=%0d stale rewrites=%0d",
                bt_n, bt_car, bt_dup, bt_stale);
-      $write("RENAME-SIM be:rename cycles each shard is low, and the sweep (a cycle can count in several):");
+      $write("RENAME-SIM be:regs cycles each shard is low (a cycle can count in several):");
       for (rli = 0; rli < 8; rli = rli + 1)
          if (dut.core.sh_used(3'(rli))) begin
             if (rli < IW)                   $write(" lane-%c=%0d", 8'("A" + rli), rn_low[rli]);
             else if (rli == 32'(SH_FL))     $write(" fp-loads=%0d", rn_low[rli]);
             else                            $write(" f-stage=%0d", rn_low[rli]);
          end
-      $write(" sweep=%0d", rn_low[8]);
-      $display("");
+      $display(" | bs:recover: drain=%0d sweep=%0d", rc_drain, rc_sweep);
+      $display("VEC-SIM be:vec cycles: a vector op at the ROB head=%0d, a wait on a vector register=%0d, F holds a vector uop and the head waits for the FP queue=%0d",
+               vc_c[0], vc_c[1], vc_c[2]);
       $display("SWEEP-SIM squashes=%0d dirty=%0d exact=%0d walk-only=%0d pick-cycles=%0d busy-cycles=%0d", dut.core.u_rename.sw_n, dut.core.u_rename.sw_d, dut.core.u_rename.sw_x, dut.core.u_rename.sw_w, dut.core.u_rename.sw_g, dut.core.u_rename.sw_c);
       $display("MEMDEP loads blocked only by unknown older store addresses: resolved clear=%0d (waited %0d cycles), resolved aliased=%0d (waited %0d cycles)",
                dut.core.u_sq.sp_clear, dut.core.u_sq.sp_clear_cyc, dut.core.u_sq.sp_alias, dut.core.u_sq.sp_alias_cyc);

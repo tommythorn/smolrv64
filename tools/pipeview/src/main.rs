@@ -56,8 +56,8 @@ Colours: executing (bold), moving (plain), waiting on data (yellow), held by a s
   icache-busy (the I$ refuses the request), icache-wait (requests out, no bytes yet),
   straddle, reject, bytes-late, align.
   stall rows ('** cause', '#'): a run of non-producing cycles, the core's top-down cause:
-    bs:redirect bs:drain fe:immu fe:icache fe:align fe:queue be:M-mem be:rob-full
-    be:dep-load be:dep-fp be:iq-full be:rename be:sq-full be:lq-full be:serialize be:held
+    bs:redirect bs:recover fe:immu fe:icache fe:align fe:queue be:M-mem be:rob-full
+    be:dep-load be:dep-fp be:iq-full be:regs be:sq-full be:lq-full be:serialize be:held be:vec
 
 The header counts the visible rows: the cycle span, retired instructions, IPC, flushed rows,
 and the cycles each fetch and stall cause took.

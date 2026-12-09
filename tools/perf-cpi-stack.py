@@ -4,7 +4,7 @@
 TOP-DOWN (every perf-smol set): the core charges every cycle to exactly one of bad speculation,
 front-end, back-end or dispatching, by one classifier (smolrv64_core td_k, SmolRV64-Spec 11.2) --
 the same one the simulator's TOPDOWN-SIM prints. The TDK_* events are td_k itself, one per
-TOPDOWN-SIM bucket, and the sixteen outside dispatching each have a fixed counter, so every set
+TOPDOWN-SIM bucket, and the seventeen outside dispatching each have a fixed counter, so every set
 counts all of them beside its own events: levels 1 and 2 are their sums, and level 1 closes to the
 cycles by construction. DPATCH (instructions dispatched) gives the slot view against IW x cycles.
 
@@ -24,8 +24,8 @@ Event names come from docs/smolrv64-perf-events.json, which tools/gen-perf-event
 generates from src/csr_file.v and src/lint.sh verifies -- so this cannot drift from the
 RTL.  Do not hardcode codes here.
 
-Usage (13 programmable counters -- one set per run, never the union, see perf-smol.sh):
-    perf-smol cpi CMD                   # the stack + ROB-full, drain, redirects, D$ misses
+Usage (12 programmable counters -- one set per run, never the union, see perf-smol.sh):
+    perf-smol cpi CMD                   # the stack + ROB-full, drain, D$ misses
     perf-smol br  CMD                   # redirects by cause
     perf-smol mem CMD                   # D$/I$ traffic, loads/stores
     tools/perf-cpi-stack.py perf-smol.cpi.txt     # re-read a run's counts
@@ -52,12 +52,12 @@ CANDIDATES = [os.environ.get("SMOLRV_PERF_EVENTS"),
 
 # The wait events (they overlap); ST_DIV and ST_MUL are occupancies, printed apart.
 BACKEND = [("ST_MEM", "a head op in M, or a wait on an integer load"), ("ST_FPU", "stage F held, or a wait on an FP result"),
-           ("ST_DSP", "queue head without a credit (scheduler / rename / queues / serializing)"),
+           ("ST_DSP", "queue head without a credit (scheduler / free registers / queues / serializing)"),
            ("ST_ROB", "queue head without ROB room")]
 OCCUPANCY = [("ST_DIV", "a divide in the MD stage"), ("ST_MUL", "a multiply in flight in a lane")]
 # ST_IQ..ST_SRZ are the disjoint parts of ST_DSP (the `hold` set): a breakdown underneath it.
 DSP_SUB = [("ST_IQ", "the head's lane's scheduler, the FP queue, the head-op register or the divide credit"),
-           ("ST_RN", "rename: a shard below LOWAT, or the map's sweep after a squash"),
+           ("ST_RN", "no free register: a rename shard below LOWAT"),
            ("ST_SQ", "no store-queue credit"), ("ST_LQ", "no load-queue credit"),
            ("ST_SRZ", "serialising, a CSR op or a CBO waiting")]
 # The memory events: cycle counts printed as shares of all cycles (they overlap ST_MEM and each
@@ -75,15 +75,17 @@ FE_SUB  = [("FE_MMU", "iMMU cannot translate"), ("FE_IC", "no fetch bytes"),
 REDIR_SUB = [("RED_BR", "conditional branch"), ("RED_JLR", "indirect jump (jalr)"),
              ("RED_TRP", "exception / interrupt / fault / replay")]
 # td_k's causes (TDK_*), under their level-1 parent; each parent's list is all of its causes.
-TDK = {"bad speculation": [("TDK_REDIRECT", "a redirect"), ("TDK_DRAIN", "a resolved restart waiting")],
+TDK = {"bad speculation": [("TDK_REDIRECT", "a redirect"),
+                           ("TDK_RECOVER", "a restart's recovery: a mispredict's walk and release, or the map's sweep")],
        "front-end": [("TDK_FE_IMMU", "the iMMU"), ("TDK_FE_ICACHE", "no fetch bytes"),
                      ("TDK_FE_ALIGN", "bytes, no whole instruction"), ("TDK_FE_QUEUE", "an instruction not yet in the IR")],
        "back-end": [("TDK_BE_MMEM", "M holds a head op"), ("TDK_BE_ROB", "no ROB room"),
                     ("TDK_BE_DEPLD", "a wait on an integer load / AMO / CSR read"),
                     ("TDK_BE_DEPFP", "a wait on an FP / FP-load / divide result"),
-                    ("TDK_BE_IQ", "no scheduler credit"), ("TDK_BE_RN", "rename below LOWAT or sweeping"),
+                    ("TDK_BE_IQ", "no scheduler credit"), ("TDK_BE_REGS", "no free register (a rename shard below LOWAT)"),
                     ("TDK_BE_SQ", "no store-queue credit"), ("TDK_BE_LQ", "no load-queue credit"),
-                    ("TDK_BE_SER", "serialising / CSR / CBO"), ("TDK_BE_HELD", "the IR held after a redirect or resteer")],
+                    ("TDK_BE_SER", "serialising / CSR / CBO"), ("TDK_BE_HELD", "the IR held after a redirect or resteer"),
+                    ("TDK_BE_VEC", "the vector unit: a vector op at the ROB head, a vector-register wait, F holding a vector uop")],
        "dispatching": [("TDK_OK1", "1 instruction"), ("TDK_OK2", "2"), ("TDK_OK3", "3"), ("TDK_OK4", "4")]}
 
 # The events a set counts beside the top-down's (perf-smol top counts only the top-down's): a run
@@ -184,10 +186,9 @@ def topdown(v, width, R, rates):
     tdk(v, {"bad speculation": bs, "front-end": fe, "back-end": be, "dispatching": disp}, pc, R)
     R.text("\n  level 2")
     R.row(0, "bad speculation", pc(bs))
-    if v.get("RD_WAIT") is not None:
-        drain = min(g("RD_WAIT"), bs)
-        R.row(1, "- a resolved restart waiting (drain)", pc(drain))
-        R.row(1, "- the redirect itself", pc(bs - drain))
+    if v.get("TDK_RECOVER") is not None:
+        R.row(1, "- a restart's recovery (a mispredict's walk and release, or the map's sweep)", pc(g("TDK_RECOVER")))
+        R.row(1, "- the redirect itself", pc(bs - g("TDK_RECOVER")))
     R.row(0, "front-end", pc(fe))
     sub(fe, [("latency: iMMU walk / no fetch bytes", "TD_FE_LAT")],
         "bytes but no whole instruction, or not yet in the IR")
@@ -195,7 +196,7 @@ def topdown(v, width, R, rates):
     sub(be, [("memory: a head op in M / an integer-load wait", "TD_BE_MEM"),
              ("no ROB room", "TD_BE_ROB"),
              ("no scheduler / load / store queue room", "TD_BE_IQ")],
-        "rename, serialising, FP results, the held IR")
+        "free registers, serialising, FP and vector results, the held IR")
     if v.get("DPATCH") is not None:
         slots = width * cyc
         R.text("\n  slots (%d x cycles)" % width)
@@ -219,21 +220,22 @@ def from_causes(v, cyc):
     """Level 1 and 2 from td_k's causes, when the run counted every cause and not the TD_*
     events: bad speculation, the front-end and the back-end are their causes' sums, and
     dispatching 4 is the cycles every other cause leaves (td_k charges each cycle once)."""
-    if v.get("TD_BS") is not None or any(v.get(k) is None for k in STALL_TDK):
+    if v.get("TD_BS") is not None or all(v.get(k) is None for k in STALL_TDK):
         return
     g = lambda k: v.get(k) or 0
-    if not sum(g(k) for k in STALL_TDK):
-        sys.exit("error: the sixteen fixed top-down counters (16..31) read 0 over %d cycles: the\n"
-                 "       bitstream predates them (main d9cbe5bf), or the DTB lacks their counter map\n"
-                 "       (riscv,raw-event-to-mhpmcounters; make -C workloads/ubuntu dtbs)." % cyc)
-    v["TD_BS"] = g("TDK_REDIRECT") + g("TDK_DRAIN")
+    lost = [k for k in STALL_TDK if v.get(k) is None]
+    if lost or not sum(g(k) for k in STALL_TDK):
+        sys.exit("error: the seventeen fixed top-down counters (15..31) %s over %d cycles: the\n"
+                 "       bitstream predates them, or the DTB lacks their counter map\n"
+                 "       (riscv,raw-event-to-mhpmcounters; make -C workloads/ubuntu dtbs)."
+                 % ("lack " + ", ".join(lost) if lost else "read 0", cyc))
+    v["TD_BS"] = g("TDK_REDIRECT") + g("TDK_RECOVER")
     v["TD_FE"] = sum(g(k) for k, _ in TDK["front-end"])
     v["TD_BE"] = sum(g(k) for k, _ in TDK["back-end"])
     v["TD_FE_LAT"] = g("TDK_FE_IMMU") + g("TDK_FE_ICACHE")
     v["TD_BE_MEM"] = g("TDK_BE_MMEM") + g("TDK_BE_DEPLD")
     v["TD_BE_ROB"] = g("TDK_BE_ROB")
     v["TD_BE_IQ"] = g("TDK_BE_IQ") + g("TDK_BE_SQ") + g("TDK_BE_LQ")
-    v["RD_WAIT"] = g("TDK_DRAIN")
     if all(v.get(k) is not None for k in ("TDK_OK1", "TDK_OK2", "TDK_OK3")) and v.get("TDK_OK4") is None:
         v["TDK_OK4"] = (cyc - v["TD_BS"] - v["TD_FE"] - v["TD_BE"]
                         - g("TDK_OK1") - g("TDK_OK2") - g("TDK_OK3"))
@@ -280,7 +282,7 @@ def main():
                  % (table, len(miss), ", ".join(miss[:6]), ", ..." if len(miss) > 6 else ""))
     g = lambda k: (v.get(k) or 0)
     R = Report()
-    # The events of one set fit the PMU (cycle, instret and 13 counters), so a share under 100%
+    # The events of one set fit the PMU (cycle, instret and 12 general counters), so a share under 100%
     # means another perf session held counters: the counts are scaled estimates and the
     # rotation's SBI calls slowed the run (a loop beside `perf stat -a`: -19%, instructions +9%).
     shared = [p for p in mux.values() if p < 98.0]
@@ -290,7 +292,7 @@ def main():
                "  comparable with an unshared run.\n" % (len(shared), min(shared), max(shared)))
 
     # FE_BUB is the sum of the FE_* causes.  perf-smol.sh's "cpi" set omits it to stay
-    # inside 13 counters, so reconstruct it rather than reporting a hole.
+    # inside 12 counters, so reconstruct it rather than reporting a hole.
     if v.get("FE_BUB") is None and any(v.get(k) is not None for k, _ in FE_SUB):
         v["FE_BUB"] = sum(v.get(k) or 0 for k, _ in FE_SUB)
         v["_FE_BUB_DERIVED"] = True
