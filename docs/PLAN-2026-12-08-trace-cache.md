@@ -52,8 +52,28 @@ and prediction comes from the predictor at fetch.
 
 | option | uop | per row | capacity | removed |
 |---|---|---|---|---|
-| **A, compact** | the expanded 32-bit word, RVC flag, PC offset, vector decode state and uop index, trace-end bits: fits 72 | 8 | 128 K uops | ring, aligner, `IW` pre-queue decoders |
+| **A, compact** | an instruction in 64 bits or fewer (the account below) | 9 | 144 K uops | ring, aligner, `IW` pre-queue decoders |
 | **B, decoded** | the record's static fields (`IR_RECW` without PCs, predict details and seq): ~190 bits (`IR_RECW` = 161 + 4 × `AREG_W` 7, less 25 if the vector state is not per uop), 144 only if squeezed | 3 (4 if 144) | 48-64 K uops | the above + the `IW` + 1 head decoders |
+
+**Option A's uop, bit by bit** (from `QR_REC`, core/smolrv64_irec.vh). One entry per *instruction*:
+the cracker runs after the store, so a vector instruction cracked into 128 uops is one entry.
+
+| field | bits | why it is stored |
+|---|--:|---|
+| the expanded instruction without its low `11` | 30 | |
+| RVC | 1 | the size: link address, fall-through, `auipc` |
+| PC offset in the page, in halfwords | 11 | rebuilding it from the trace start costs an add per taken jump, serially |
+| trace end | 1 | traces are packed end to end |
+| fusion idiom | 3 | the fill decides; the head joins the adjacent pair |
+| dispatch class (`gc`) | 16 | computed by the fill instead of at the head, as the queue does today |
+| **total** | **62** | 9 per 576-bit row, packed across the 72-bit columns |
+
+Not stored per instruction: `vz` + `vtype` (10, in the trace's key: a trace ends at a `vset`); the
+vl version (5, dynamic: applied after the store); the uop index and last bit (11, the cracker is
+after the store); a branch's direction (the next instruction's offset is or is not this one's plus
+its size); `illegal` (FS/VS Off, 2 bits in the key); faults (delivered, never stored); the PC's high
+bits, the predicted next PC, the predict details and the seq. Without `gc` it is 46 bits, 12 per row
+(192 K); that choice is open (Tommy 12-09: 64 bits or fewer for now).
 
 Either is far above the I$'s reach (128 KiB, about 40 K instructions with RVC). A is the safer first
 step: it keeps the head decoders, but takes out the wide alignment and expansion, which is the
