@@ -252,3 +252,33 @@ Half the L2 costs 0.55% of GB5 single-core cycles, a fifth of the 2.75% the whol
 measured; Clang loses 0.53% of its 9.5%. The first MiB holds most of what the L2 is worth. With SB-A's own fill cost from M3 (0.017% of GB5 cycles) the trace store
 costs GB5 about 0.57% in cycles. The boot was not run in the lockstep for M2; the systemd phase's
 L2 sensitivity is not measured.
+
+### M4: latency (2026-12-10)
+
+`core/ts_store.v` (on this branch only, nothing instantiates it) is the store's read side alone:
+16 K rows × 576 bits in eight cascades of four URAM288s, the next-row predictor (16 K × 15 in block
+RAM, read without its output register, so its loop is one cycle), and the redirect's two hash tables
+(8 K entries each, 45 bits: valid, a 30-bit tag, the row). `make ooc MODULE=ts_store GENERICS="RL=n"`,
+166.67 MHz, alone on the die:
+
+| path | slack | notes |
+|---|--:|---|
+| the next-row loop: predictor RAM → mux → its own address | **+2.42 ns** | 5 levels, 1.83 ns of it the RAM's clock-to-out |
+| the redirect: hash RAM → tag compare → the row register | +1.10 ns | 11 levels; the worst path of the module |
+| the URAM's address in / data out, `RL` = 3 | +1.77 / +3.19 ns | the address through the predictor run's fanout-replicated row register |
+| the same at `RL` = 4 (the block RAM run) | +3.17 / +3.78 ns | |
+| the whole module at `RL` = 3 / 4 / 5 | +0.99 / +1.19 / +0.75 | the first runs, with the predictor in distributed RAM (4.6 K LUTs); the variation is placement |
+
+27 BRAM36 (20 for the hash tables, 7 for the predictor), 32 URAM288, 154 LUTs. A 4-deep cascade reads
+in 3 cycles at this clock, the address register included.
+
+**The redirect penalty.** Today (main 34b0e851, Dhrystone, all 16 mispredicts in a 3,000-cycle pipe
+trace alike): the branch resolves at R, fetch restarts at R + 2, the first right-path instruction is in
+the bundle register at R + 10 and dispatches at R + 13. The store's path from the same restart:
+the hash read (1), the tag compare (1), the row address register (1), the URAM (`RL` = 3) puts the row
+out at R + 7; the head's decode and the IR are the part this does not measure: at today's 3 cycles
+from the bundle register to the IR, dispatch is at **R + 10, 3 cycles sooner**, without the I$, the
+ring or the aligner. Registering the redirect PC once more before the hash costs one of them.
+
+Not measured: the store in the full design, where the URAM column is fixed in the middle of the die
+and the predictor's block RAM must sit beside it; the fill path; the walker.
