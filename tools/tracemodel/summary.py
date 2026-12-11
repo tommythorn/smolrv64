@@ -29,6 +29,7 @@ for sub, w, ck in points:
     for line in open(p):
         f = line.rstrip("\n").split("\t")
         if f[0] == "#model": hdr = f[1:]; continue
+        if f[0].startswith("an-"): continue
         if f[0].startswith("fusion-"):
             n = int(f[1]); k = span[sub] * w / n
             F[f[0]]["insns"] += n * k

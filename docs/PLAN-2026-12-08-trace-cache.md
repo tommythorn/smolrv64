@@ -7,13 +7,10 @@ arithmetic from the current RTL, and the measurements in "What decides it" settl
 
 The frontend stops decoding on the hot path. A **miss path** builds traces one instruction at
 a time: fetch, expand, decode, (fuse), append. The hot path reads already aligned, expanded and
-decoded uops from a **trace store** and hands them to rename. The structure is Simmerv's:
-
-- the uops live in a **circular buffer**, allocated at a pointer `A` that wraps, with an
-  **epoch** `E` bumped at each wrap;
-- **two hash tables** (one direct-mapped, one skewed) map a trace's start key to its position
-  and the epoch it was written in. An entry is live if `(e == E && pos < A) || (e == E-1 && pos >= A)`;
-- a **slow walker** clears dead entries before the epoch wraps far enough to alias.
+decoded uops from a **trace store** and hands them to rename. The store is a 2-way set-associative
+array of eight-uop blocks, one block per URAM row, indexed by a trace's start address; its tags are
+read in sequence with the row (the POR section below). Simmerv's own store, a ring with two hash
+tables and an epoch, was the starting point and is measured against it below.
 
 What it removes (per lane, today `IW` = 4), from `core/smolrv64_frontend.v`:
 
@@ -83,37 +80,38 @@ part with the long timing paths. B saves more and stores fused uops naturally.
 
 The miss path could fill from the L2 directly (a line's first beat 8 cycles after the request),
 with a line buffer, instead of from a 128 KiB I$. That frees its block RAM (data alone is
-1,048,576 bits) for the hash tables (*estimate*: 2 × 8 K entries × ~80 bits ≈ 36 BRAM36) and takes
+1,048,576 bits) for the store's tags and the next-row predictor and takes
 the first-level iTLB and the I$ tags off the hot path: translation and permission are checked once,
 at fill. Whether trace misses are rare enough to pay the extra latency per fill is M3's answer.
 
-## One ring first; a second ring for hot traces later
+## The store: 2-way blocks of eight uops (Tommy's POR, 2026-12-10)
 
-The ring is what avoids fragmentation: traces are packed end to end at any length, so the only
-waste is the tail where a trace does not fit before the wrap. Nothing in the ring is ever kept past
-the pointer. Keeping a trace there would bring fragmentation back and make the allocator search for
-free space.
+The store is URAM-sized and has no ring. A trace lives in a block of eight uop slots, one block per
+576-bit row, in a 2-way set-associative array with LRU replacement, indexed by the trace's start
+address and checked by tag. The tag is read in sequence with the row (no way mux on the data), which
+costs one cycle; a way predictor at the branch can win it back. A trace ends at eight instructions, a
+taken CTI, any jump, a trap, a page boundary or a serialising instruction.
 
-A pure ring is FIFO replacement, so a hot trace dies when the pointer comes round. **Later**, once
-one ring works, there are **two rings, fast and slow** (Tommy's generational scheme). A trace
-about to be overwritten in the fast ring that has been used more than once is copied (promoted)
-to the slow ring. The slow ring keeps no survivors of its own: it is a plain FIFO too. A trace's use
-count lives beside its hash entry. M3 measures the one-ring hit rate first, then the two-ring gain.
+A ring packs traces end to end and wastes nothing to fragmentation, but it has FIFO replacement, so
+it cannot keep a hot trace past its pointer, and its redirect needs the hash lookup. Measured against
+it (the block results below), blocks lose at 16 K slots and cost little at URAM capacity, and the
+redirect is one indexed read. Groups do not merge across trace ends: a trace is the unit whose
+dispatch work the fill precomputes, and a merge would undo that (Tommy: "yet another reason to forgo
+it").
 
 ## The hard parts
 
 - **URAM latency vs the fetch loop.** A row read takes 3-5 cycles, so the next row cannot depend on
   the data the current read returns. The steady state needs a **next-row predictor** with a 1-cycle loop,
   keyed by the current row, whose answer the trace store's data confirms later (a trace cache's
-  next-trace predictor). The hash lookup (two dependent reads: table, then row) is only needed on a
-  miss or a mispredict. The redirect penalty becomes predictor → URAM → rename, against today's
+  next-trace predictor). The tag read, then the row, is only needed on a miss or a mispredict. The redirect penalty becomes predictor → URAM → rename, against today's
   I$ → ring/aligner → decode → queue: about the same if the decode stages really disappear (M4).
 - **Decode depends on dynamic state.** `mstatus.FS`/`VS` Off makes an FP or vector op decode illegal,
   and the vector decode state (`vst`) carries `vtype`-derived cracking across instructions. Either
   those bits are part of a trace's key, or the checks move after the store, to rename. A trace may not
   span a `vset`.
 - **Invalidation.** `fence.i`, `sfence.vma` and a `satp` write that changes the address space bump a
-  generation. Hash entries carry it, and the walker scrubs old generations. The key is {VA, ASID,
+  generation. The tags carry it, and a walker scrubs old generations. The key is {VA, ASID,
   privilege, the decode-state bits above}. A trace never crosses a page, and a fetch fault is
   delivered, never stored.
 - **Wrong-path fills.** A fill follows the predicted path, so a mispredicted path can allocate.
@@ -282,3 +280,81 @@ ring or the aligner. Registering the redirect PC once more before the hash costs
 
 Not measured: the store in the full design, where the URAM column is fixed in the middle of the die
 and the predictor's block RAM must sit beside it; the fill path; the walker.
+
+### Blocks against the ring (2026-12-10)
+
+The tracemodel's block models, GB5's single-core SimPoints, fill cycles per 1000 instructions:
+
+| slots | ring | 2-way LRU, blocks of 8 | direct-mapped blocks |
+|---|--:|--:|--:|
+| 16 K | 1.65 | 3.65 | 20-37 |
+| 128 K | 0.114 | 0.171 | |
+
+Blocks of 8 beat blocks of 16: fragmentation leaves 32% of the slots empty at 8 and 55% at 16. In the
+systemd userspace phase the ring takes 82 and 2w-b8 105 at 16 K, and 41 against 46 at 128 K. Against
+GB5's 1.77 restarts per 1000 instructions (Clang 10.4, l2-1m-sp), a block store's indexed redirect pays
+for its fragmentation at URAM capacity. The `RL` = 2 cascade closes out of context (+1.866 ns), which
+puts dispatch at R + 8 after a resolve at R, against today's R + 13, and at R + 7 with the way predicted.
+
+### What else the store can cache (2026-12-10)
+
+The point of the store is to do work once at fill and keep it. These candidates were measured with the
+tracemodel's analyzer (`an-summary.py`), on GB5's single-core SimPoints (weighted by SimPoint weight
+and span) and on 150 M instructions of the systemd userspace phase, with SB traces of at most 8
+instructions (6.55 instructions per trace on GB5).
+
+- **The fill path.** The double decode leaves the hit path, and the fill builds one instruction a
+  cycle (M1's 8.2 K or 12.7 K LUTs). An instruction cache under the fill path buys nothing on GB5
+  (0.171 to 0.146 fill cycles/kI with 16 KiB) and about 1% of the userspace phase's cycles (45.7 to
+  38.9 with 16 KiB, 37.1 with 64 KiB): the 1 MiB L2 serves the fill.
+- **Rename work.** In groups of four (no merging), 30% / 32% of the sources are produced inside the
+  group (25% by the previous instruction), a group has 3.2 / 1.7 live-ins, and 22% / 11% of the map
+  writes are overwritten inside the group. All three can be stored with the trace: intra-group
+  producer distances, the live-in list, the writes the map can skip. Truly dead writes are 0.1-0.2%.
+- **Translation per page.** A trace never crosses a page; 6.1 / 70 trace starts per 1000 instructions
+  enter a new page, so one iTLB check per page change, not per fetch.
+- **Static branches.** 74% / 80% of the dynamic conditional branches come from static branches that go
+  one way at least 99% of the time: candidates for promotion (the trace stores the direction, the
+  predictor is not consulted).
+- **Constant-target `jalr`.** An `auipc`/`lui`-fed non-return `jalr` (the PLT stub) is 0.26 / 6.8 per 1000
+  instructions, 88% of the userspace phase's non-return `jalr`s: the fill can store its target.
+
+### Trace-level prediction loses to YAGS (2026-12-10)
+
+**What trace-level prediction assumes.** A next-trace predictor (Jacobson, Rotenberg and Smith, 1997)
+replaces the per-branch direction predictor and the BTB with one table: indexed by a hash of the last
+few trace IDs (start address and the path through its branches), it returns the next trace's whole ID.
+One prediction a cycle covers every branch in a trace, and a hit names the next row directly. Three
+things work against it:
+
+- **Its learning is split.** One static branch sits in many traces (each start and path through it is
+  a different ID), and each copy learns separately; a per-branch predictor trains one entry per branch
+  and history.
+- **Its successor is combinatorial.** The next ID is the product of every branch's outcome in the
+  trace, so a trace with three branches has up to eight successors to learn, against three 2-bit
+  decisions.
+- **An entry is wide.** It holds a whole successor ID (16 bits or more) where YAGS keeps a 2-bit
+  counter and an 8-bit tag.
+
+**The core's predictor** (`smolrv64_predictor.v`) is YAGS: the BTB's 2-bit counter is the bimodal
+choice (2 K entries, 2-way skewed, a conditional allocated only when it resolves taken); the corrector
+(2 K entries, 8-bit tags, 8 banks by halfword) is indexed by the previous pair's row XOR an 11-bit
+folded path history, allocated when the bimodal choice was wrong on a BTB hit; returns use an 8-deep
+RAS.
+
+**Mispredicts per 1000 instructions** (direction, indirect targets and returns; the YAGS model trains
+in order and at once, with a 2-way LRU BTB, so the core does somewhat worse):
+
+| predictor | state | GB5 SimPoints | userspace |
+|---|---|--:|--:|
+| the core's YAGS | ~24 Kbit of direction state | 2.26 | 4.35 |
+| YAGS × 4 (8 K BTB, 8 K corrector, 13-bit history) | | **1.93** | **3.20** |
+| gshare 64 K, ideal indirect, 16-deep RAS | 128 Kbit | 1.88 | 4.20 |
+| next trace from the last 8 trace IDs, 64 K entries, RAS | ~1 Mbit | 2.22 | 5.38 |
+| next trace from the last 3, 64 K | | 3.00 | 4.74 |
+
+The best trace predictor needs about 40 times the state to match the core's YAGS on GB5, and is still
+24% worse on the userspace phase. So a row keeps both successors (taken and not taken) and YAGS
+chooses between them; the BTB's direct targets are what the store makes redundant. On the userspace
+phase the 8-deep RAS misses 0.22 returns per 1000 instructions, against 0.035 at 16 deep.
+
