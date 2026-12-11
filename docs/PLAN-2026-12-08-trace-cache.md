@@ -446,15 +446,37 @@ invalidates a way) and the squash of rows in flight, which is redundant with the
 The worst path is a tag RAM (8 K deep: seven cascaded RAMB36) → the tag compare → the LRU write
 enable.
 
+**The fill side** is `core/ts_fill.v`:
+- **Fetch.** It builds one instruction a cycle from two 64-byte lines. A line goes to the slot its
+  parity names, so `pc[5:0]` indexes the pair directly, and a 32-bit instruction may straddle the two.
+- **Decode.** One decode slot, `smolrv64_dslot`.
+- **The row.** Each uop is written into its slot in place. The row goes out the cycle after its last
+  uop, one idle cycle a trace.
+- **Ends and successors.** A trace ends as the store's rows require, and the fill goes on to the
+  successor the predictor picked.
+
+`core/run-tsfill-tb.sh` (7 s) checks 100,000 rows of a random program against an oracle. The program
+mixes addi, c.addi, beq, jal and jalr, straddles lines and crosses a page. All five injected bugs fail
+it.
+
+Out of context: **1,844 LUTs**, 1,703 FFs, **+0.058 ns**. The worst path runs from `pc` through the
+line pair, the decode and the immediate to the target adder (24 levels). It is not in a loop, so a
+register can split it if the full design needs one. The hierarchical run splits its 1,605 LUTs into the
+decode slot's 658 and 947 of fetch, adders and control. A first version took 2,272 LUTs: it swapped
+the line pair with a 1,024-bit mux and inserted each uop into the row with a 496-bit mux.
+
 **The area account against M1** (option A; LUTs):
 
 | | LUTs |
 |---|--:|
 | removed: `u_fetch`, `u_ring`, 4 × `u_ds`, `u_q` (M1) | −8,171 |
-| the store, its loop, confirm and delivery FIFO (above) | +681 |
-| the fill side's decoder: one `u_ds` (M1) | +752 |
-| the fill side's fetch and row assembly: one instruction a cycle from a line buffer, the successors' adders (*estimate*) | +500 |
-| **net** | **about −6,200 (4.7% of the core)** |
+| the store: its loop, confirm and delivery FIFO | +681 |
+| the fill side: fetch, one decode slot, row assembly | +1,844 |
+| **net** | **−5,646 (4.3% of the core)** |
+
+Not yet counted: what connects the store to the core. That is the dispatch side's reading of
+`u_uops`, the predictor's port for `dir`, the fill's line port to the L2, and the frontend's remaining
+control, which today's `fe` holds (M1's uncounted 2,536 LUTs).
 
 The block RAM moves rather than grows: the store's 27.5 RAMB36 against the I$'s 34, if the fill fetches
 from the L2.
