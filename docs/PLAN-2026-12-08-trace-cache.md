@@ -358,3 +358,47 @@ The best trace predictor needs about 40 times the state to match the core's YAGS
 chooses between them; the BTB's direct targets are what the store makes redundant. On the userspace
 phase the 8-deep RAS misses 0.22 returns per 1000 instructions, against 0.035 at 16 deep.
 
+### Dispatch without tail merging: 1×4 with rotation stays (2026-12-10)
+
+A trace store without tail merging ends a dispatch group at every predicted-taken CTI. The
+experiment switch `SMOLRV64_EXP_CUT` does this in today's core. Two questions follow. First: does it
+pay to split the four lanes into two pairs (2×2), where a ready instruction can issue on either lane of
+its pair? Second: is the lane rotation, lane = (`lc` + j) mod 4, worth its logic? Every run below is
+on GB5's 77 single-core SimPoints (20 M warm + 50 M measured each, weighted). The table gives
+single-core cycles against main 34b0e851, which is 1×4 with rotation, and whose groups continue past
+a taken CTI:
+
+| core | groups continue | groups cut |
+|---|--:|--:|
+| 1×4, rotation | (main) | +0.47% |
+| 1×4, rotation by 0 or 2 only | | +0.92% |
+| 1×4, no rotation | | +1.55% |
+| 2×2, rotation | −0.90% | −0.67% |
+| 2×2, no rotation | −0.82% | −0.35% |
+
+**The cut costs 0.47%.** **2×2 gains 0.8-1.1% over 1×4 when both are cut, and 0.35-0.90% against main**, all of it in integer code
+(AES −3 to −4.5%, Horizon Detection −2.5 to −3.4%). Tommy: this is within the noise and not a reason to
+build 2×2, and simplicity comes first (area, pipeline stages, cycle time). The core stays 1×4.
+
+**Rotation.** Without rotation, slot j always goes to lane j. The first slots are the busiest. The
+shares of dispatched instructions, weighted over all 21 subtests, are s0 36.0%, s1 26.3%, s2 21.3% and
+s3 16.4%. A flat out-of-context synthesis, place and route of `smolrv64_core` (cut, IW = 4, 6 ns) gives:
+
+| lane mapping | LUTs | FFs | cycles against full rotation |
+|---|--:|--:|--:|
+| full rotation (4 positions) | 131,292 | 35,742 | |
+| rotation by 0 or 2 | 131,259 | 35,657 | +0.45% |
+| none | 130,511 | 35,475 | +1.08% (AES +5.3%) |
+
+The whole rotation is 781 LUTs and 267 FFs, 0.6% of the core, and rotation is on none of the worst paths. The
+worst path is the FMA's `sh1` reset from `f_insn` with rotation, and a front-end queue write without it.
+The difference in slack between the three runs (−0.571 to −0.748 ns) depends on where the placer put
+those paths. Rotation by 0 or 2 replaces each 4:1 mux with a 2:1 mux, and saves 33 LUTs: a 4:1 mux is
+one 6-input LUT per bit, and so is a 2:1 mux.
+
+Tommy's alternative pairs the hottest slot with the coldest: the order is identity, or reversed
+(s0↔s3, s1↔s2). That pairing balances the lanes at 52/48, against rotation by 2's 57/43. Its cycle
+cost is *estimated* at 0.1-0.15% over full rotation: scaled from the other two mappings' cost by how
+far each leaves its busiest lane above 25%. It was not built. A reversed row cannot keep program order
+in the ROB tag {row, wrap, column}, so it needs either the tag re-encoded or the steering decoupled
+from the ROB column. Full rotation is cheaper than either.
