@@ -253,7 +253,7 @@ L2 sensitivity is not measured.
 
 ### M4: latency (2026-12-10)
 
-`core/ts_store.v` (on this branch only, nothing instantiates it) is the store's read side alone:
+The first `core/ts_store.v` (the ring version; the POR's store replaced it, below) was the store's read side alone:
 16 K rows × 576 bits in eight cascades of four URAM288s, the next-row predictor (16 K × 15 in block
 RAM, read without its output register, so its loop is one cycle), and the redirect's two hash tables
 (8 K entries each, 45 bits: valid, a 30-bit tag, the row). `make ooc MODULE=ts_store GENERICS="RL=n"`,
@@ -402,3 +402,59 @@ cost is *estimated* at 0.1-0.15% over full rotation: scaled from the other two m
 far each leaves its busiest lane above 25%. It was not built. A reversed row cannot keep program order
 in the ROB tag {row, wrap, column}, so it needs either the tag re-encoded or the steering decoupled
 from the ROB column. Full rotation is cheaper than either.
+
+### The POR's store in RTL (2026-12-11)
+
+`core/ts_store.v` is now the POR's store: the read and fill sides, and the delivery to dispatch. The
+core does not instantiate it yet. Its design:
+
+- **Geometry.** 8 K sets × 2 ways of 576-bit rows in 32 URAM288s. A trace is keyed by its start
+  address A (VA[38:1]) and a 19-bit context: ASID, privilege, and FS and VS off.
+- **Set and tag.** The set is A's low 26 bits folded in half, and the tag is A[37:13]. The pair gives A
+  back, so a hit is exact.
+- **A row.** Eight 62-bit uops, then n − 1, a stop bit, and both successors' A: 576 bits exactly.
+  Stop marks a trace that ends in an indirect jump, a trap or a serialising instruction; the core
+  redirects after it.
+- **The next-row loop.** `pred[row]` is a block RAM read in one cycle; its address register is the
+  loop's own register. It predicts the next row, and with it the way.
+- **The confirm, the tags read in sequence.** When a row arrives, the direction predictor picks its
+  successor's A, and the tags are looked up for that A. A cycle later, the next row is checked against
+  the answer. A mismatch restarts at the lookup's row and trains `pred`; a miss stops the store and
+  reports the address. The confirm alone keeps delivery correct: a bench variant that never squashes
+  rows in flight still passes, and only gets slower.
+- **Delivery.** An 8-row FIFO; dispatch takes uops 0-3 of a row, then 4-7.
+- **Fill.** The fill side writes the row for the last miss, its tag and LRU bit, and trains its
+  predecessor's prediction. The next redirect, with `redir_link`, trains the filled row's own.
+
+**The bench** (`core/run-ts-tb.sh`, 4 s) walks a random graph of 80 traces crowded into 20 sets. It
+checks every half row delivered against an oracle: 200,000 traces, 3,234 misses served as the core
+will serve them (drain, fill, deliver from the fill side, redirect with the link), and 7,183 redirects.
+Each random redirect changes every branch direction, so the predictions go stale: 6,850 restarts. Four
+of six injected bugs fail it. The two that pass are a tag's valid bit ignored (the bench never
+invalidates a way) and the squash of rows in flight, which is redundant with the confirm.
+
+**Out of context** (`make ooc MODULE=ts_store GENERICS="RL=3"`, 6 ns):
+
+| resource | used |
+|---|--:|
+| LUTs | 681: 372 logic, 309 LUTRAM (the FIFO) |
+| FFs | 1,471: the confirm stage's row, the URAM read pipeline |
+| block RAM | 27.5 RAMB36: two tag ways (8 K × 45), `pred` (16 K × 15), LRU |
+| URAM288 | 32 |
+| worst slack | **+0.878 ns** |
+
+The worst path is a tag RAM (8 K deep: seven cascaded RAMB36) → the tag compare → the LRU write
+enable.
+
+**The area account against M1** (option A; LUTs):
+
+| | LUTs |
+|---|--:|
+| removed: `u_fetch`, `u_ring`, 4 × `u_ds`, `u_q` (M1) | −8,171 |
+| the store, its loop, confirm and delivery FIFO (above) | +681 |
+| the fill side's decoder: one `u_ds` (M1) | +752 |
+| the fill side's fetch and row assembly: one instruction a cycle from a line buffer, the successors' adders (*estimate*) | +500 |
+| **net** | **about −6,200 (4.7% of the core)** |
+
+The block RAM moves rather than grows: the store's 27.5 RAMB36 against the I$'s 34, if the fill fetches
+from the L2.
