@@ -70,11 +70,14 @@
 `ifndef SMOLRV64_TS_FB
  `define SMOLRV64_TS_FB 3         // only STRONGEST taken branches are followed
 `endif
+`ifndef SMOLRV64_TS_KI
+ `define SMOLRV64_TS_KI 8         // the step past STRONG grows a little every 2^KI branches
+`endif
 `ifndef SMOLRV64_TS_FJ
  `define SMOLRV64_TS_FJ 1         // jumps are followed; calls always end a trace
 `endif
    ts_pred #(.VW(TVW), .PCW(PCW), .GHL(GHL), .RASB(RASB), .PDW(PDW), .RB(TSB + 1), .INC(`SMOLRV64_TS_INC),
-             .FB(`SMOLRV64_TS_FB)) u_tp
+             .FB(`SMOLRV64_TS_FB), .KI(`SMOLRV64_TS_KI)) u_tp
      (.clk(clk), .reset(reset), .p_last(s_plast), .a_v(s_ar), .a_kind(s_kind), .a_fall(s_fall),
       .a_tk(p_tk), .a_tgt(p_tgt), .a_pdet(p_pdet), .a_pre(), .rsp_nx(p_rsp), .undo(s_undo),
       .rollback(redirect), .rb_rsp(redirect_rsp), .rb_ghr(redirect_ghr), .f_a(f_ba), .f_tk(f_tk), .f_in(f_in), .f_fo(f_fo),

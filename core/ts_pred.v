@@ -25,8 +25,10 @@
 //
 // THE BIMODAL COUNTERS are {direction, confidence}: WEAK, STRONG, STRONGER, STRONGEST. A correct
 // prediction steps WEAK to STRONG, and STRONG to STRONGER and STRONGER to STRONGEST each with
-// probability 2^-PB (an LFSR); a wrong one drops any confidence to WEAK, and WEAK to the other
-// direction. The fill (f_tk, f_in) builds a branch inside a trace only when its counter says not taken
+// probability p (an LFSR below k: p = k / 2^16); a wrong one drops any confidence to WEAK, and WEAK
+// to the other direction. p adapts (Tommy): a STRONGEST counter found wrong halves k, and k climbs
+// by one every 2^KI conditional branches resolved, so the step is as rare as the mispredictions of
+// the confident demand. The fill (f_tk, f_in) builds a branch inside a trace only when its counter says not taken
 // with confidence INC or more, and follows one to its target only when it says taken with
 // confidence FB or more (f_fo; FB 4: never); any other branch ends the trace. A followed branch that resolves not taken drops its row
 // like an inside one that resolves taken. To the core a counter is the 2-bit one it knows: WEAK is
@@ -44,7 +46,7 @@ module ts_pred #(
    parameter integer YB   = 11,     // corrector entries: 2 K
    parameter integer YTW  = 8,
    parameter integer IB   = 9,      // indirect targets: 512
-   parameter integer PB   = 4,      // a step past STRONG: probability 2^-PB
+   parameter integer KI   = 8,      // k's climb: one step every 2^KI conditional branches
    parameter integer INC  = 3,      // the confidence a not-taken branch needs to sit inside a trace
    parameter integer FB   = 3       // ...and a taken one to be followed (4: never)
 ) (
@@ -157,7 +159,10 @@ module ts_pred #(
    wire [VW-1:0]   r_h   = res_last[VW:1];
    reg  [15:0]     lfsr;                                  // x^16 + x^14 + x^13 + x^11 + 1
    always @(posedge clk) lfsr <= reset ? 16'hACE1 : {lfsr[14:0], lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10]};
-   wire            luck  = lfsr[PB-1:0] == {PB{1'b0}};
+   reg  [15:0]     k;                                     // a step past STRONG: probability k / 2^16
+   reg  [KI-1:0]   k_t;
+   reg             luck;                                  // this resolution may step (a random draw: a cycle old)
+   always @(posedge clk) luck <= lfsr < k;
    wire [2:0]      r_b   = bim[r_h[BB-1:0]];
    wire [1:0]      r_c   = r_b[1:0];
    wire [2:0]      r_bn  = r_b[2] != res_taken ? (r_c == 2'd0 ? {res_taken, 2'd0} : {r_b[2], 2'd0})
@@ -171,6 +176,13 @@ module ts_pred #(
    wire [1:0]      r_ycn = res_taken ? (r_yc == 2'b11 ? 2'b11 : r_yc + 2'b01) : (r_yc == 2'b00 ? 2'b00 : r_yc - 2'b01);
    always @(posedge clk) begin
       if (res_v && res_cbr) bim[r_h[BB-1:0]] <= r_bn;
+      if (reset) begin
+         k <= 16'h1000;  k_t <= {KI{1'b0}};
+      end else if (res_v && res_cbr && r_c == 2'd3 && r_b[2] != res_taken) k <= {1'b0, k[15:1]} | 16'd1;
+      else if (res_v && res_cbr) begin
+         k_t <= k_t + 1'b1;
+         if (&k_t && k != 16'hFFFF) k <= k + 1'b1;
+      end
       if (res_v && res_cbr && r_hit) begin
          if (r_yh) yc[r_yi] <= {ytag(r_h), r_ycn};
          else if (res_pdet[1] != res_taken) yc[r_yi] <= {ytag(r_h), res_taken ? 2'b10 : 2'b01};
