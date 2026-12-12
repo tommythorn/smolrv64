@@ -1743,12 +1743,17 @@ module tb;
       if (dut.core.fe.u_tp.res_v && dut.core.fe.u_tp.res_cbr && dut.core.fe.u_tp.r_in) begin
          ts_inn <= ts_inn + 1;  ts_inm <= ts_inm + 64'(dut.core.fe.u_tp.res_taken);
       end
+      if (dut.core.fe.u_tp.res_v && dut.core.fe.u_tp.res_cbr && dut.core.fe.u_tp.r_fo) begin
+         ts_fon <= ts_fon + 1;  ts_fom <= ts_fom + 64'(!dut.core.fe.u_tp.res_taken);
+      end
+      if (dut.core.fe.s_take && dut.core.fe.s_utk && !dut.core.fe.s_ul) ts_fob <= ts_fob + 1;
    end
    // a squash is the row predicted after P disagreeing with the lookup of P's successor: P's kind
    // follows that lookup (l1, then ex)
    reg [2:0]  ts_k1, ts_kx;
    reg [63:0] ts_ark [0:7], ts_sqk [0:7];
    reg [63:0] ts_inn = 0, ts_inm = 0;                     // branches inside traces resolved; taken (mispredicted)
+   reg [63:0] ts_fon = 0, ts_fom = 0, ts_fob = 0;         // followed branches resolved; not taken; bundles ending at a followed transfer
    integer    tsk;
    initial for (tsk = 0; tsk < 8; tsk = tsk + 1) begin ts_ark[tsk] = 0; ts_sqk[tsk] = 0; end
    always @(posedge clk) begin
@@ -1969,7 +1974,8 @@ module tb;
       $display("TS-SIM rows arrived / squashes after them, by the row's end: none=%0d/%0d br=%0d/%0d jal=%0d/%0d call=%0d/%0d jalr=%0d/%0d calli=%0d/%0d ret=%0d/%0d",
                ts_ark[0], ts_sqk[0], ts_ark[1], ts_sqk[1], ts_ark[2], ts_sqk[2], ts_ark[3], ts_sqk[3],
                ts_ark[4], ts_sqk[4], ts_ark[5], ts_sqk[5], ts_ark[6], ts_sqk[6]);
-      $display("TS-SIM branches inside traces: resolved=%0d mispredicted=%0d (rows dropped %0d)", ts_inn, ts_inm, ts_inv);
+      $display("TS-SIM branches inside traces: resolved=%0d mispredicted=%0d | followed: bundles ending at one=%0d, branches resolved=%0d mispredicted=%0d (rows dropped %0d)",
+               ts_inn, ts_inm, ts_fob, ts_fon, ts_fom, ts_inv);
 `endif
       $display("XLATE-SIM M's translate passes: dtlb-hits=%0d address-faults=%0d to-the-walker=%0d | walker answers=%0d (faults %0d) | queue-entry traps=%0d",
                xs_hit, xs_aflt, xs_nopa, xs_wk, xs_wkf, xs_trap);

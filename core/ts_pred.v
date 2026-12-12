@@ -27,8 +27,10 @@
 // prediction steps WEAK to STRONG, and STRONG to STRONGER and STRONGER to STRONGEST each with
 // probability 2^-PB (an LFSR); a wrong one drops any confidence to WEAK, and WEAK to the other
 // direction. The fill (f_tk, f_in) builds a branch inside a trace only when its counter says not taken
-// with confidence INC or more; any other branch ends the trace. To the core a counter is the 2-bit
-// one it knows: WEAK is weak, the rest strong.
+// with confidence INC or more, and follows one to its target only when it says taken at STRONGEST
+// (f_fo); any other branch ends the trace. A followed branch that resolves not taken drops its row
+// like an inside one that resolves taken. To the core a counter is the 2-bit one it knows: WEAK is
+// weak, the rest strong.
 //
 // Everything here is a hint: the core checks every CTI's predicted next PC.
 module ts_pred #(
@@ -67,6 +69,7 @@ module ts_pred #(
    input  wire [VW-1:0]      f_a,
    output wire               f_tk,
    output wire               f_in,
+   output wire               f_fo,
    // training
    input  wire               res_v,
    input  wire               res_cbr,
@@ -146,6 +149,7 @@ module ts_pred #(
    wire [2:0]      f_b = bim[f_a[BB-1:0]];
    assign f_tk = f_b[2];
    assign f_in = !f_b[2] && f_b[1:0] >= INC2;
+   assign f_fo = f_b == 3'b111;
 
    // ---- training ----
    wire [VW-1:0]   r_h   = res_last[VW:1];
@@ -158,6 +162,7 @@ module ts_pred #(
                          : {r_b[2], r_c == 2'd0 ? 2'd1 : r_c == 2'd3 || !luck ? r_c : r_c + 2'd1};
    wire            r_hit = res_pdet[2];
    wire            r_in  = !r_hit && res_pdet[1:0] == 2'b00;                 // a branch inside a trace
+   wire            r_fo  = !r_hit && res_pdet[1:0] == 2'b11;                 // ...followed to its target
    wire            r_yh  = res_pdet[PDW-RASB-GHL-1];
    wire [1:0]      r_yc  = res_pdet[PDW-RASB-GHL-2 -: 2];
    wire [YB-1:0]   r_yi  = res_pdet[4 +: YB];
@@ -169,7 +174,8 @@ module ts_pred #(
          else if (res_pdet[1] != res_taken) yc[r_yi] <= {ytag(r_h), res_taken ? 2'b10 : 2'b01};
       end
       if (res_v && !res_cbr && !res_ret) it[r_h[IB-1:0]] <= res_tgt[VW:1];
-      inv_v   <= !reset && res_v && res_cbr && r_in && res_taken && !(!r_bn[2] && r_bn[1:0] >= INC2);
+      inv_v   <= !reset && res_v && res_cbr && ((r_in && res_taken && !(!r_bn[2] && r_bn[1:0] >= INC2))
+                                             || (r_fo && r_bn != 3'b111));
       inv_row <= res_pdet[3 +: RB];
    end
 endmodule

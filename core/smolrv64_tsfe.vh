@@ -41,7 +41,7 @@
    end
    wire [TCW-1:0] ts_ctx = {ts_ep, priv, fs_off, vs_off};
 
-   wire              s_ar, s_undo, s_miss, s_uv, s_ul, s_utk, s_inv, s_take, p_tk, f_tk, f_in;
+   wire              s_ar, s_undo, s_miss, s_uv, s_ul, s_utk, s_inv, s_take, p_tk, f_tk, f_in, f_fo;
    wire [2:0]        s_kind;
    wire [TVW-1:0]    s_plast, s_fall, s_ma, s_ua, s_utgt, p_tgt, f_ba, f_xa, f_fa;
    wire [PDW-1:0]    p_pdet, s_upd;
@@ -68,13 +68,13 @@
    ts_pred #(.VW(TVW), .PCW(PCW), .GHL(GHL), .RASB(RASB), .PDW(PDW), .RB(TSB + 1), .INC(`SMOLRV64_TS_INC)) u_tp
      (.clk(clk), .reset(reset), .p_last(s_plast), .a_v(s_ar), .a_kind(s_kind), .a_fall(s_fall),
       .a_tk(p_tk), .a_tgt(p_tgt), .a_pdet(p_pdet), .a_pre(), .rsp_nx(p_rsp), .undo(s_undo),
-      .rollback(redirect), .rb_rsp(redirect_rsp), .rb_ghr(redirect_ghr), .f_a(f_ba), .f_tk(f_tk), .f_in(f_in),
+      .rollback(redirect), .rb_rsp(redirect_rsp), .rb_ghr(redirect_ghr), .f_a(f_ba), .f_tk(f_tk), .f_in(f_in), .f_fo(f_fo),
       .res_v(res_v), .res_cbr(res_cbr), .res_ret(res_ret), .res_taken(res_taken), .res_pdet(res_pdet),
       .res_tgt(res_tgt), .res_last(res_last), .inv_v(s_inv), .inv_row(s_invr));
    ts_fill #(.VW(TVW), .UW(TUW), .PCW(PCW), .SEQW(SEQW), .PDW(PDW)) u_tf
      (.clk(clk), .reset(reset), .fs_off(fs_off), .vs_off(vs_off), .start(s_miss & ~ts_kill), .start_a(s_ma),
       .kill(ts_kill), .x_a(f_xa), .x_ok(imem_xlate_ok), .x_fault(imem_fault), .c_req(f_creq), .c_a(f_ca),
-      .c_ack(ic_ack), .c_v(ic_valid), .c_data(ic_data), .br_a(f_ba), .br_taken(f_tk), .br_in(f_in),
+      .c_ack(ic_ack), .c_v(ic_valid), .c_data(ic_data), .br_a(f_ba), .br_taken(f_tk), .br_in(f_in), .br_fo(f_fo),
       .fw_en(f_fw), .fw_data(f_fd), .fault(f_fault), .fault_hi(f_fhi), .fault_a(f_fa));
 
    // ---- the fill's translation and chunks: the iMMU translates x_a, the I$ reads the chunk in its page ----
@@ -90,10 +90,11 @@
    assign fe_ok      = 1'b0;
    assign cur_seq    = {SEQW{1'b0}};
 
-   // ---- the bundle: the head row's next four instructions ----
+   // ---- the bundle: the head row's next instructions, up to four, to the row's last or a followed one ----
    // A slot's PC is the trace's page and the uop's offset. Its details: the row's prediction for the
-   // row's last instruction; a branch inside the trace carries its row (ts_pred); any other, the
-   // details of an unpredicted instruction. All have the row's {rsp, ghr} before them.
+   // row's last instruction; a branch inside the trace carries its row (ts_pred), with ctr 0 (not
+   // taken, inside) or 3 (taken, followed: the bundle's last, to the next uop); any other, the details
+   // of an unpredicted instruction. All have the row's {rsp, ghr} before them.
    wire [4*PCW-1:0] ts_pcs;
    wire [4*PDW-1:0] ts_pds;
    wire [4*32-1:0]  ts_ins;
@@ -103,17 +104,18 @@
       wire [TUW-1:0] u  = s_uops[tg*TUW +: TUW];
       wire [2:0]     kd = u[45:43];
       wire           rl = s_ul && (tg == s_un1);
+      wire           fo = !s_ul && s_utk && (tg == s_un1);   // a followed taken transfer
       wire [RASB+GHL-1:0] pre = s_upd[PDW-1 -: RASB+GHL];
       assign ts_sv[tg] = tg <= s_un1;
       assign ts_ins[tg*32 +: 32]   = u[30] ? {16'd0, u[15:0]} : {u[29:0], 2'b11};
       assign ts_pcs[tg*PCW +: PCW] = ts_pc({s_ua[TVW-1:11], u[41:31]});
-      assign ts_pds[tg*PDW +: PDW] = rl ? s_upd : kd == TK_BR ? {pre, 1'b0, s_urow, 1'b0, 2'b00}
+      assign ts_pds[tg*PDW +: PDW] = rl ? s_upd : kd == TK_BR ? {pre, 1'b0, s_urow, 1'b0, {2{fo}}}
                                    : {pre, 1'b0, 2'b01, {(PDW-RASB-GHL-7){1'b0}}, 1'b0, 1'b0, 2'b01};
    end endgenerate
    // where the stream goes after the bundle: the row's successor, or the instruction after its last slot
    wire [TUW-1:0]   ts_lu  = s_uops[s_un1*TUW +: TUW];
    wire [TVW-1:0]   ts_lh  = {s_ua[TVW-1:11], ts_lu[41:31]};
-   wire [TVW-1:0]   ts_nxt = s_ul && s_utk ? s_utgt : ts_lh + (ts_lu[30] ? {{(TVW-1){1'b0}}, 1'b1} : {{(TVW-2){1'b0}}, 2'd2});
+   wire [TVW-1:0]   ts_nxt = s_utk ? s_utgt : ts_lh + (ts_lu[30] ? {{(TVW-1){1'b0}}, 1'b1} : {{(TVW-2){1'b0}}, 2'd2});
    wire [FW*PDW-1:0] ts_pd;
    reg  [FW-1:0]    ts_dsv;
    reg  [FW*32-1:0] ts_dins;
@@ -140,7 +142,7 @@
    assign dq_pc    = ts_dpc;
    assign ts_pd    = ts_dpd;
    assign dq_seq   = {FW*SEQW{1'b0}};
-   assign dq_pk    = irq_pres ? 2'd2 : (s_ul & s_utk) ? 2'd1 : 2'd0;
+   assign dq_pk    = irq_pres ? 2'd2 : s_utk ? 2'd1 : 2'd0;
    assign bp_tgt   = ts_pc(s_utgt);
    assign s_take   = fire & ~irq_pres;
    always @(posedge clk)

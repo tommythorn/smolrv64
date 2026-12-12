@@ -9,8 +9,9 @@
 // A miss is served as the core will: drain the store, check the missed address is the next trace,
 // fill it; the store looks it up again and delivers it. Random drops of a delivered trace's row and
 // rare scrubs make more misses. Dispatch takes at random.
-// Every half-row delivered is checked against the oracle: address, uops, count, first and last, and
-// with the last half the prediction (taken, target, details).
+// Every bundle delivered is checked against the oracle: address, uops, count (to the row's last, or
+// to a uop whose end bit is set -- random here -- at most four), first and last; a bundle ending at an
+// end bit is taken to the next uop, and with the last the row's prediction (taken, target, details).
 `timescale 1ns/1ps
 module tb;
    localparam integer VW = 38, SB = 13, CW = 12, UW = 62, NU = 8, NP = 60, NS = 16, PDW = 32;
@@ -133,7 +134,7 @@ module tb;
    integer undos = 0, drops = 0, scrubs = 0;
    integer state = 0;              // 0 running, 1 a miss: draining
    reg [VW-1:0] pend_a;
-   integer      rnd, nx;
+   integer      rnd, nx, be;
    task automatic fail(input string s);
       $display("TS-TB FAIL at cycle %0d: %s (trace %0d half %0d)", cyc, s, cur_t, half); $finish;
    endtask
@@ -174,26 +175,32 @@ module tb;
             redir = 1; redir_a = A[cur_t]; redirs = redirs + 1;
          end else if (u_v && (rnd % 10) < 7) begin
             u_take = 1;
+            // the bundle: from half (the next uop) to the row's last or the first uop ending a bundle
+            be = half;
+            while (be < half + 3 && be < n[cur_t] - 1 && !uop[cur_t][be][42]) be = be + 1;
             if (u_a != A[cur_t]) fail($sformatf("address %h, expected %h", u_a, A[cur_t]));
             if (u_first != (half == 0)) fail("first");
-            if (u_last != (n[cur_t] <= 4 * (half + 1))) fail("last");
-            if (int'(u_n1) + 1 != ((n[cur_t] - 4 * half) > 4 ? 4 : n[cur_t] - 4 * half)) fail("count");
+            if (u_last != (be == n[cur_t] - 1)) fail("last");
+            if (int'(u_n1) != be - half) fail($sformatf("count %0d, expected %0d", u_n1 + 1, be - half + 1));
             for (j = 0; j <= int'(u_n1); j = j + 1)
-               if (u_uops[j*UW +: UW] != uop[cur_t][4*half + j]) fail($sformatf("uop %0d", 4*half + j));
+               if (u_uops[j*UW +: UW] != uop[cur_t][half + j]) fail($sformatf("uop %0d", half + j));
+            if (!u_last && u_tk != uop[cur_t][be][42]) fail("a bundle's end: taken");
+            if (!u_last && u_tk && u_tgt != {A[cur_t][VW-1:11], uop[cur_t][be + 1][41:31]}) fail("a bundle's end: target");
             halves = halves + 1;
-            if (u_last) begin
+            if (!u_last) half = be + 1;
+            else begin
                nx = nxt(cur_t, epoch);
                if (u_tgt != A[nx]) fail($sformatf("successor %h, expected %h", u_tgt, A[nx]));
                if (u_tk != (A[nx] != fall_of(cur_t))) fail("taken");
                if (u_pdet != pdet_of(cur_t, epoch)) fail("details");
                if (rnd % 300 == 2) begin inv_v = 1; inv_row = u_row; drops = drops + 1; end
                traces = traces + 1; cur_t = nx; half = 0;
-            end else half = half + 1;
+            end
          end
          quiet = u_take || fw_en || redir || dut.scr ? 0 : quiet + 1;
          if (quiet > 2000) fail("no progress for 2000 cycles");
       end
-      $display("TS-TB PASS: %0d traces (%0d halves) in %0d cycles; %0d misses, %0d redirects, %0d confirm squashes (%0d undone), %0d restarts, %0d drops, %0d scrubs",
+      $display("TS-TB PASS: %0d traces (%0d bundles) in %0d cycles; %0d misses, %0d redirects, %0d confirm squashes (%0d undone), %0d restarts, %0d drops, %0d scrubs",
                traces, halves, cyc, misses, redirs, squashes, undos, restarts, drops, scrubs);
       $finish;
    end

@@ -3,7 +3,7 @@
 // The program mixes addi, c.addi, beq, jal and a return (jalr x0, 0(x1)) across a page boundary, so
 // instructions straddle chunks and traces end at the page. Branches and jumps target instruction
 // starts; the bimodal direction is a hash of the branch's last halfword, and so is whether a not-taken
-// one may sit inside the trace. Translations are refused at
+// one may sit inside the trace and a taken one be followed (as a jal is) to a target in its page. Translations are refused at
 // random; in some starts the second page faults, at random cycles, as walks complete. Chunks come
 // back in order after a random delay, one at a time, and after a kill as garbage. Each start builds
 // one row, checked against the oracle's trace: the count, each uop's instruction, kind, RVC bit, page
@@ -27,11 +27,11 @@ module tb;
    wire [VW-4:0]    c_a;
    wire [VW-1:0]    br_a, x_a, fault_a;
    wire [575:0]     fw_data;
-   reg              br_taken, br_in;
+   reg              br_taken, br_in, br_fo;
    ts_fill #(.VW(VW), .UW(UW), .NU(NU)) dut (
       .clk(clk), .reset(reset), .fs_off(1'b0), .vs_off(1'b0), .start(start), .start_a(start_a), .kill(kill),
       .x_a(x_a), .x_ok(x_ok), .x_fault(x_fault), .c_req(c_req), .c_a(c_a), .c_ack(c_ack), .c_v(c_v),
-      .c_data(c_data), .br_a(br_a), .br_taken(br_taken), .br_in(br_in),
+      .c_data(c_data), .br_a(br_a), .br_taken(br_taken), .br_in(br_in), .br_fo(br_fo),
       .fw_en(fw_en), .fw_data(fw_data), .fault(fault), .fault_hi(fault_hi), .fault_a(fault_a));
 
    // ---- the program ----
@@ -53,7 +53,10 @@ module tb;
    function automatic integer inf(input integer a);   // a not-taken branch may sit inside the trace
       reg [31:0] z; z = 32'(a) * 32'h85EBCA6B; inf = int'(z[19] | z[27]);
    endfunction
-   always @* begin br_taken = dirf(int'(br_a)) != 0; br_in = inf(int'(br_a)) != 0; end
+   function automatic integer fof(input integer a);   // a taken branch may be followed
+      reg [31:0] z; z = 32'(a) * 32'hC2B2AE35; fof = int'(z[21] | z[13]);
+   endfunction
+   always @* begin br_taken = dirf(int'(br_a)) != 0; br_in = inf(int'(br_a)) != 0; br_fo = fof(int'(br_a)) != 0; end
    integer i, a, r, off;
    initial begin
       for (i = 0; i < 65536; i = i + 1) mem[i] = 16'h0001;    // c.nop
@@ -111,7 +114,7 @@ module tb;
 
    // ---- the oracle: the row from instruction s ----
    integer o_n, o_st, o_nx, o_cut, o_end;
-   integer o_ix [0:NU-1];
+   integer o_ix [0:NU-1], o_fo [0:NU-1];
    function automatic [2:0] kd_of(input integer kk);  // ts_fill's K_*
       kd_of = kk == 2 ? 3'd1 : kk == 3 ? 3'd2 : kk == 4 ? 3'd6 : 3'd0;
    endfunction
@@ -119,20 +122,26 @@ module tb;
       pg_fault = flt && ((at[x] >> 11) == FP || (len[x] == 2 && ((at[x] + 1) >> 11) == FP)) ? 1 : 0;
    endfunction
    task automatic trace(input integer s);
-      integer x, last, fall, tk;
+      integer x, last, fall, tk, fo, hw;
       o_n = 0; x = s; last = 0; o_cut = 0; o_end = 0;
       while (last == 0) begin
          if (pg_fault(x) != 0) begin o_cut = 1; last = 1; end
          else begin
             o_ix[o_n] = x;
             fall = at[x] + len[x];
-            tk = kind[x] == 3 || kind[x] == 4 || (kind[x] == 2 && dirf(at[x] + len[x] - 1) != 0) ? 1 : 0;
+            hw = at[x] + len[x] - 1;
+            tk = kind[x] == 3 || kind[x] == 4 || (kind[x] == 2 && dirf(hw) != 0) ? 1 : 0;
+            // followed: a jal, or a taken branch the counters follow, to its own page, not the row's eighth
+            fo = o_n != NU - 1 && (at[tgi[x]] >> 11) == (at[x] >> 11)
+                 && (kind[x] == 3 || (kind[x] == 2 && dirf(hw) != 0 && fof(hw) != 0)) ? 1 : 0;
+            o_fo[o_n] = fo;
             o_end = kind[x] == 4 ? 1 : 0;
-            last = tk != 0 || (kind[x] == 2 && inf(at[x] + len[x] - 1) == 0) || o_n == NU - 1 || (fall >> 11) != (at[x] >> 11) ? 1 : 0;
+            last = (tk != 0 && fo == 0) || (kind[x] == 2 && dirf(hw) == 0 && inf(hw) == 0) || o_n == NU - 1
+                   || (fo == 0 && (fall >> 11) != (at[x] >> 11)) ? 1 : 0;
             o_st = (kind[x] == 2 || kind[x] == 3) ? at[tgi[x]] : fall;
             o_nx = tk != 0 && kind[x] != 4 ? at[tgi[x]] : fall;
             o_n = o_n + 1;
-            x = x + 1;
+            x = fo != 0 ? tgi[x] : x + 1;
          end
       end
    endtask
@@ -179,7 +188,7 @@ module tb;
                if (u[30] != (kind[ins] == 1)) fail($sformatf("uop %0d: rvc", k));
                if (u[45:43] != kd_of(kind[ins])) fail($sformatf("uop %0d: kind %0d", k, u[45:43]));
                if (int'(u[41:31]) != (at[ins] & 'h7ff)) fail($sformatf("uop %0d: offset", k));
-               if (u[42] != (k == o_n - 1 && o_cut == 0)) fail($sformatf("uop %0d: last", k));
+               if (u[42] != ((k == o_n - 1 && o_cut == 0) || o_fo[k] != 0)) fail($sformatf("uop %0d: the bundle's end", k));
             end
             rows = rows + 1; cuts = cuts + o_cut;
             nt = o_cut != 0 || o_end != 0 || !idx_of.exists(o_nx) || $urandom % 50 == 0 ? -1 : idx_of[o_nx];

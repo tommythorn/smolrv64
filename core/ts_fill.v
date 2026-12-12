@@ -4,9 +4,9 @@
 // From the store's missing address it builds one row: one instruction a cycle out of a two-chunk
 // buffer (16 bytes each: the chunk holding pc and the next, so a 32-bit instruction may straddle
 // them), decoded by one decode slot, its uop written into the row's next slot. A trace ends at its
-// eighth instruction, any jump, a conditional branch the bimodal counters do not let inside, a page's end,
-// or a serialising, CSR, fence.i or illegal instruction. The row goes to ts_store (fw_en), which
-// looks the address up again and delivers it.
+// eighth instruction, a jump or a conditional branch the bimodal counters neither let inside (not
+// taken) nor follow (taken, to a target in the page), a page's end, or a serialising, CSR, fence.i
+// or illegal instruction. The row goes to ts_store (fw_en), which restarts at it and delivers it.
 //
 // THE CHUNKS come through the iMMU and the I$, one request at a time: x_a is the halfword whose
 // translation the request needs (pc, or the straddle's high halfword in the next page), and a
@@ -20,7 +20,8 @@
 // delivers and looks it up. The row waits, complete or not, and its fault op stays hidden, until a
 // start: at its address it is the store's (written at once if complete), anywhere else it is dropped.
 //
-// A uop (62 bits): the dispatch class gc (16), the kind (3: K_* below), the trace's last (1), the
+// A uop (62 bits): the dispatch class gc (16), the kind (3: K_* below), the end of a bundle (1: the
+// trace's last, or a followed taken transfer, whose target is the next uop), the
 // halfword offset in the page (11), RVC (1), and the raw instruction (30: bits [31:2], or the 16 bits
 // of an RVC one).
 `include "smolrv64_irec.vh"
@@ -52,6 +53,7 @@ module ts_fill #(
    output wire [VW-1:0]      br_a,
    input  wire               br_taken,
    input  wire               br_in,         // ...and that it may sit inside the trace (not taken)
+   input  wire               br_fo,         // ...or be followed to its target (taken)
    // the row
    output reg                fw_en,
    output wire [575:0]       fw_data,
@@ -114,10 +116,15 @@ module ts_fill #(
                       : d_is_jump  ? (lrd ? K_CALLD : K_JAL) : K_NONE;
    wire          brk  = d_is_serialize || d_is_fencei || d_is_csr || d_illegal;
    wire          tk   = d_is_jump || d_is_jalr || (d_is_branch && br_taken);
-   wire          last = brk || tk || (d_is_branch && !br_in) || n == NL || fall[VW-1:11] != pc[VW-1:11];
+   // a taken transfer the trace goes on through: a jump (not a call) or a branch taken at STRONGEST, to
+   // its own page (a uop holds a page offset); the bundle ends at it
+   wire          fol  = !brk && n != NL && tgt[VW-1:11] == pc[VW-1:11]
+                     && ((d_is_jump && !d_is_jalr && !lrd) || (d_is_branch && br_taken && br_fo));
+   wire          last = brk || (tk && !fol) || (d_is_branch && !br_taken && !br_in) || n == NL
+                     || (!fol && fall[VW-1:11] != pc[VW-1:11]);
    assign br_a = pc + {{(VW-1){1'b0}}, !rvc};             // keyed by its last halfword, as the core trains
    wire [29:0]   raw  = rvc ? {14'd0, inst[15:0]} : inst[31:2];
-   wire [UW-1:0] uop  = {d_gc, kind, last, pc[10:0], rvc, raw};
+   wire [UW-1:0] uop  = {d_gc, kind, last || fol, pc[10:0], rvc, raw};   // ends a bundle
 
    // ---- translation and the chunk requests ----
    reg           out, drp;                                // a request in flight; its answer is stale
@@ -165,7 +172,7 @@ module ts_fill #(
          s_n1 <= n;
          if (last) begin busy <= 1'b0; rdy <= spec; end
          n  <= n + 1'b1;
-         pc <= fall;
+         pc <= fol ? tgt : fall;
       end else if (cut) begin busy <= 1'b0; rdy <= spec; s_ch <= 1'b0; end
       else if (xf && n == 3'd0 && !fw_en) begin flt <= 1'b1; fault_hi <= !need0; end
       if (!reset && start && busy && !spec) $fatal(1, "ts_fill: a start while a row is being built");
