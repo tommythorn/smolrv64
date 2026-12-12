@@ -141,9 +141,10 @@ module ts_fill #(
    // a fault: on pc's own chunk, or a straddle's high halfword; a prefetch in pc's page faults with it
    wire          xf    = ask && x_fault && (need0 || strad);
 
-   // ---- building: a uop is written into its slot in place; the row goes out the cycle after its
-   // last uop (or, at a fault past the first instruction, without it), a cycle the fill takes no
-   // instruction ----
+   // ---- building: a uop is registered with its slot (w_v, w_n, w_u) and written into the row a
+   // cycle later, so decode ends at one register and not at the row's enables; the row goes out two
+   // cycles after its last uop (or, at a fault past the first instruction, without it), a cycle the
+   // fill takes no instruction ----
    wire          step = busy && have && !flt && !kill && !start && !fw_en;
    wire          cut  = xf && n != 3'd0 && !fw_en;         // a fault after the first: the row ends before it
    reg  [VW-1:0] s_t;                                     // the last instruction's taken successor
@@ -156,10 +157,15 @@ module ts_fill #(
    wire          fin   = (step && last) || cut;          // the row is complete
    wire          chain = fw_en && s_ch && !kill && !start;
 
+   reg           w_v, fin_q;
+   reg  [2:0]    w_n;
+   reg  [UW-1:0] w_u;
    integer k;
    always @(posedge clk) begin
-      for (k = 0; k < NU; k = k + 1) if (step && n == k[2:0]) row[k*UW +: UW] <= uop;
-      fw_en <= !reset && !kill && ((fin && !spec) || (adopt && rdy));
+      w_v <= step;  w_n <= n;  w_u <= uop;
+      for (k = 0; k < NU; k = k + 1) if (w_v && w_n == k[2:0]) row[k*UW +: UW] <= w_u;
+      fin_q <= !reset && !kill && fin && !spec;
+      fw_en <= !reset && !kill && (fin_q || (adopt && rdy));
       if (reset || kill) begin busy <= 1'b0; flt <= 1'b0; spec <= 1'b0; rdy <= 1'b0; end
       else if (adopt) begin spec <= 1'b0; rdy <= 1'b0; end
       else if (start || chain) begin
