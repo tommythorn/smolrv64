@@ -68,13 +68,13 @@ module ts_store #(
    // fill: the row for the last miss
    input  wire               fw_en,
    input  wire [575:0]       fw_data,
-   // delivery, a bundle at a time: up to four uops, ending at the trace's last or at one whose end
-   // bit is set (a followed taken transfer: its target is the next uop)
+   // delivery, four uops at a time: uops 0-3, then 4-7 (a uop with its end bit set, not the row's
+   // last, is a followed taken transfer: its target is the next uop)
    output wire               u_v,
    output wire [4*UW-1:0]    u_uops,
    output wire [1:0]         u_n1,          // uops valid - 1
-   output wire               u_first,       // the trace's first bundle
-   output wire               u_last,        // ...its last
+   output wire               u_first,       // uops 0-3 of a trace
+   output wire               u_last,        // the trace's last uops
    output wire [VW-1:0]      u_a,           // the trace's start address
    output wire [SB:0]        u_row,         // ...its row
    output wire               u_tk,          // the bundle's last instruction is predicted to leave the sequence...
@@ -387,52 +387,32 @@ module ts_store #(
    // ---- delivery ----
    (* ram_style = "distributed" *) reg [DW-1:0] fifo [0:FD-1];
    reg  [FB-1:0] f_wp, f_rp;
-   reg  [2:0]    pos;                                     // the head row's next uop
+   reg           ph;                                      // uops 4-7 of the head row next
    wire [DW-1:0] fh  = fifo[f_rp];
    wire [2:0]    fn1 = fh[UB+2:UB];
    wire          r_tk;
    wire [VW-1:0] r_tgt;
+   wire [UW-1:0] u3  = fh[3*UW +: UW];
+   wire [UW-1:0] u4  = fh[4*UW +: UW];
    always @(posedge clk) if (push) fifo[f_wp] <= {qd_row, qd_e};
    assign {u_row, u_a, r_tk, r_tgt, u_pdet} = fh[DW-1:UB+3];
-   // the bundle: uops pos to e, e the first at or after pos that is the row's last or ends a bundle,
-   // at most pos + 3
-   reg  [4*UW-1:0] b_u;
-   reg  [1:0]    b_n1;
-   reg           b_end, b_fo;
-   reg  [10:0]   b_off;                                   // a followed transfer's target: the next uop's offset
-   reg  [3:0]    b_ix;
-   reg  [UW-1:0] b_w;
-   integer       bj;
-   always @* begin
-      b_u = {4*UW{1'b0}};  b_n1 = 2'd3;  b_end = 1'b0;  b_fo = 1'b0;  b_off = 11'd0;
-      for (bj = 0; bj < 4; bj = bj + 1) begin
-         b_ix = {1'b0, pos} + bj[3:0];
-         b_w  = fh[b_ix[2:0] * UW +: UW];
-         if (!b_ix[3]) b_u[bj*UW +: UW] = b_w;
-         if (!b_end && !b_ix[3] && (b_ix[2:0] == fn1 || b_w[42])) begin
-            b_end = 1'b1;  b_n1 = bj[1:0];  b_fo = b_ix[2:0] != fn1;
-         end
-      end
-      b_ix  = {1'b0, pos} + {2'b00, b_n1} + 4'd1;
-      b_w   = fh[b_ix[2:0] * UW +: UW];
-      b_off = b_w[41:31];
-   end
    assign u_v     = f_cnt != 0;
-   assign u_uops  = b_u;
-   assign u_n1    = b_n1;
-   assign u_first = pos == 3'd0;
-   assign u_last  = {1'b0, pos} + {2'b00, b_n1} == {1'b0, fn1};
-   assign u_tk    = u_last ? r_tk : b_fo;
-   assign u_tgt   = u_last ? r_tgt : {u_a[VW-1:11], b_off};
+   assign u_uops  = ph ? fh[UB-1:UB/2] : fh[UB/2-1:0];
+   assign u_n1    = ph || !fn1[2] ? fn1[1:0] : 2'd3;
+   assign u_first = !ph;
+   assign u_last  = ph || !fn1[2];
+   // the bundle's last: the row's, or uop 3 followed to uop 4
+   assign u_tk    = u_last ? r_tk : u3[42];
+   assign u_tgt   = u_last ? r_tgt : {u_a[VW-1:11], u4[41:31]};
    wire          pop = u_take && u_last;
    always @(posedge clk) begin
       if (reset || redir) begin
-         f_wp <= {FB{1'b0}}; f_rp <= {FB{1'b0}}; f_cnt <= {(FB+1){1'b0}}; pos <= 3'd0;
+         f_wp <= {FB{1'b0}}; f_rp <= {FB{1'b0}}; f_cnt <= {(FB+1){1'b0}}; ph <= 1'b0;
       end else begin
          if (push) f_wp <= f_wp + 1'b1;
          if (pop)  f_rp <= f_rp + 1'b1;
          f_cnt <= f_cnt + {{FB{1'b0}}, push} - {{FB{1'b0}}, pop};
-         if (u_take) pos <= u_last ? 3'd0 : pos + {1'b0, b_n1} + 3'd1;
+         if (u_take) ph <= !u_last;
       end
       if (!reset && u_take && !u_v) $fatal(1, "ts_store: a take with nothing to deliver");
       if (!reset && push && !pop && {{(31-FB){1'b0}}, f_cnt} == FD) $fatal(1, "ts_store: the FIFO overflowed");

@@ -99,23 +99,29 @@
    assign fe_ok      = 1'b0;
    assign cur_seq    = {SEQW{1'b0}};
 
-   // ---- the bundle: the head row's next instructions, up to four, to the row's last or a followed one ----
+   // ---- the bundle: the head row's uops 0-3, then 4-7 ----
    // A slot's PC is the trace's page and the uop's offset. Its details: the row's prediction for the
    // row's last instruction; a branch inside the trace carries its row (ts_pred), with ctr 0 (not
-   // taken, inside) or 3 (taken, followed: the bundle's last, to the next uop); any other, the details
-   // of an unpredicted instruction. All have the row's {rsp, ghr} before them.
+   // taken, inside) or 3 (taken, followed); any other, the details of an unpredicted instruction. All
+   // have the row's {rsp, ghr} before them. A followed transfer (its uop ends a bundle, and it is not
+   // the row's last) is predicted taken to the next uop: the next slot's PC, or, in slot 3, uop 4's
+   // as the bundle's target (u_tk, u_tgt).
    wire [4*PCW-1:0] ts_pcs;
    wire [4*PDW-1:0] ts_pds;
    wire [4*32-1:0]  ts_ins;
    wire [3:0]       ts_sv;
+   wire [FW-1:0]    ts_fo;                               // a followed transfer...
+   wire [FW*PCW-1:0] ts_otg;                             // ...and each slot's target
    genvar tg;
    generate for (tg = 0; tg < 4; tg = tg + 1) begin: tsl
       wire [TUW-1:0] u  = s_uops[tg*TUW +: TUW];
       wire [2:0]     kd = u[45:43];
       wire           rl = s_ul && (tg == s_un1);
-      wire           fo = !s_ul && s_utk && (tg == s_un1);   // a followed taken transfer
+      wire           fo = u[42] && !rl;
       wire [RASB+GHL-1:0] pre = s_upd[PDW-1 -: RASB+GHL];
       assign ts_sv[tg] = tg <= s_un1;
+      assign ts_fo[tg] = fo;
+      assign ts_otg[tg*PCW +: PCW] = tg == 3 ? bp_tgt : ts_pcs[(tg == 3 ? tg : tg + 1)*PCW +: PCW];
       assign ts_ins[tg*32 +: 32]   = u[30] ? {16'd0, u[15:0]} : {u[29:0], 2'b11};
       assign ts_pcs[tg*PCW +: PCW] = ts_pc({s_ua[TVW-1:11], u[41:31]});
       assign ts_pds[tg*PDW +: PDW] = rl ? s_upd : kd == TK_BR ? {pre, 1'b0, s_urow, 1'b0, {2{fo}}}

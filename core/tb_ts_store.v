@@ -9,9 +9,9 @@
 // A miss is served as the core will: drain the store, check the missed address is the next trace,
 // fill it; the store looks it up again and delivers it. Random drops of a delivered trace's row and
 // rare scrubs make more misses. Dispatch takes at random.
-// Every bundle delivered is checked against the oracle: address, uops, count (to the row's last, or
-// to a uop whose end bit is set -- random here -- at most four), first and last; a bundle ending at an
-// end bit is taken to the next uop, and with the last the row's prediction (taken, target, details).
+// Every bundle delivered is checked against the oracle: address, uops, count, first and last; a first
+// half is taken to uop 4 when uop 3's end bit is set (random here), and the last carries the row's
+// prediction (taken, target, details).
 `timescale 1ns/1ps
 module tb;
    localparam integer VW = 38, SB = 13, CW = 12, UW = 62, NU = 8, NP = 60, NS = 16, PDW = 32;
@@ -175,9 +175,8 @@ module tb;
             redir = 1; redir_a = A[cur_t]; redirs = redirs + 1;
          end else if (u_v && (rnd % 10) < 7) begin
             u_take = 1;
-            // the bundle: from half (the next uop) to the row's last or the first uop ending a bundle
-            be = half;
-            while (be < half + 3 && be < n[cur_t] - 1 && !uop[cur_t][be][42]) be = be + 1;
+            // the bundle: uops 0-3 or 4-7, to the row's last
+            be = half + 3 < n[cur_t] - 1 ? half + 3 : n[cur_t] - 1;
             if (u_a != A[cur_t]) fail($sformatf("address %h, expected %h", u_a, A[cur_t]));
             if (u_first != (half == 0)) fail("first");
             if (u_last != (be == n[cur_t] - 1)) fail("last");

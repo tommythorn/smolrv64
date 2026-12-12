@@ -20,7 +20,7 @@
 // delivers and looks it up. The row waits, complete or not, and its fault op stays hidden, until a
 // start: at its address it is the store's (written at once if complete), anywhere else it is dropped.
 //
-// A uop (62 bits): the dispatch class gc (16), the kind (3: K_* below), the end of a bundle (1: the
+// A uop (62 bits): the dispatch class gc (16), the kind (3: K_* below), an end (1: the
 // trace's last, or a followed taken transfer, whose target is the next uop), the
 // halfword offset in the page (11), RVC (1), and the raw instruction (30: bits [31:2], or the 16 bits
 // of an RVC one).
@@ -125,7 +125,7 @@ module ts_fill #(
                      || (!fol && fall[VW-1:11] != pc[VW-1:11]);
    assign br_a = pc + {{(VW-1){1'b0}}, !rvc};             // keyed by its last halfword, as the core trains
    wire [29:0]   raw  = rvc ? {14'd0, inst[15:0]} : inst[31:2];
-   wire [UW-1:0] uop  = {d_gc, kind, last || fol, pc[10:0], rvc, raw};   // ends a bundle
+   wire [UW-1:0] uop  = {d_gc, kind, last || fol, pc[10:0], rvc, raw};   // the trace leaves the sequence
 
    // ---- translation and the chunk requests ----
    reg           out, drp;                                // a request in flight; its answer is stale

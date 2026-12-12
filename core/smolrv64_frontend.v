@@ -1,6 +1,13 @@
 `include "smolrv64_tags.vh"
 `default_nettype none
 `include "smolrv64_irec.vh"
+// a slot can be predicted taken to its own target, not the bundle's last alone: the oracle predicts
+// every slot, and the trace store's followed transfers are taken to the next slot
+`ifdef SMOLRV64_ORACLE_FE
+ `define FE_SLOT_TGT
+`elsif SMOLRV64_TS
+ `define FE_SLOT_TGT
+`endif
 
 // In-order frontend (stage F): PC -> iMMU-translated I$ window -> aligner ->
 // RVC expand -> decode, terminating at the IR register that feeds stage X.
@@ -315,8 +322,8 @@ module smolrv64_frontend
    // ...and what is the bundle's, once: the predicted target (the last slot's to use), and a fetch
    // fault's cause and straddle bit (the fault pseudo-op's, slot 0)
    reg  [PCW-1:0] pb_tgt;
-`ifdef SMOLRV64_ORACLE_FE
-   reg  [PCW-1:0] pb_otgt [0:QNB-1];                    // the oracle predicts each slot itself
+`ifdef FE_SLOT_TGT
+   reg  [PCW-1:0] pb_otgt [0:QNB-1];                    // each slot's own target
 `endif
    reg  [3:0]     pb_cause;
    reg            pb_fhi;
@@ -329,7 +336,7 @@ module smolrv64_frontend
    reg  [PCW-1:0] fb_tgt;
    reg  [3:0]     fb_cause;
    reg            fb_fhi;
-`ifdef SMOLRV64_ORACLE_FE
+`ifdef FE_SLOT_TGT
    reg  [PCW-1:0] fb_otgt [0:FW-1];
 `endif
    // THE CRACKER. Each slot's uop count and the vector decode state before it are predecoded as the
@@ -449,7 +456,7 @@ module smolrv64_frontend
       wire [1:0]     pk_slot = or_tk[gk] ? 2'd1 : 2'd0;
 `elsif SMOLRV64_TS
       wire [PDW-1:0] pd_slot = ts_pd[gk*PDW +: PDW];
-      wire [1:0]     pk_slot = last ? dq_pk : 2'd0;
+      wire [1:0]     pk_slot = last ? dq_pk : {1'b0, ts_fo[gk]};
 `else
       wire [$clog2(FW+1)-1:0] mw = f_mi[gk*$clog2(FW+1) +: $clog2(FW+1)];
       wire [$clog2(FW+1)-1:0] m  = (mw < FW) ? mw : {$clog2(FW+1){1'b0}};   // past the run: any entry
@@ -479,6 +486,8 @@ module smolrv64_frontend
 `endif
 `ifdef SMOLRV64_ORACLE_FE
          for (k = 0; k < FW; k = k + 1) fb_otgt[k] <= or_tgt[k*PCW +: PCW];
+`elsif SMOLRV64_TS
+         for (k = 0; k < FW; k = k + 1) fb_otgt[k] <= ts_otg[k*PCW +: PCW];
 `endif
       end
    end
@@ -510,7 +519,7 @@ module smolrv64_frontend
       if (pb_ready) begin
          for (k = 0; k < FW; k = k + 1) pb_in[k] <= fb_q[k];
          pb_tgt <= fb_tgt;  pb_cause <= fb_cause;  pb_fhi <= fb_fhi;
-`ifdef SMOLRV64_ORACLE_FE
+`ifdef FE_SLOT_TGT
          for (k = 0; k < FW; k = k + 1) pb_otgt[k] <= fb_otgt[k];
 `endif
          pb_sv <= {fb_sv[FW-1:1], 1'b1};
@@ -535,7 +544,7 @@ module smolrv64_frontend
       wire [SEQW-1:0] seq = q_sn + {{(SEQW-QLB){1'b0}}, j};
       wire            ul  = ~pb_cr | ({{(UNB-QLB){1'b0}}, j} == pb_rm - 1'b1);
       smolrv64_dslot #(.PCW(PCW), .SEQW(SEQW), .PDW(PDW), .DCR_HIT(DCR_HIT), .DCR_BACK(DCR_BACK)) u_ds
-`ifdef SMOLRV64_ORACLE_FE
+`ifdef FE_SLOT_TGT
         (.pdet(pdet), .pc(pc), .inst(inst), .seq_in(seq), .pk(pk), .tgt(pb_otgt[js]), .fault_op(fault_op),
 `else
         (.pdet(pdet), .pc(pc), .inst(inst), .seq_in(seq), .pk(pk), .tgt(pb_tgt), .fault_op(fault_op),
@@ -725,5 +734,6 @@ module smolrv64_frontend
          if (take_l[k] & (ql[k] != q_frd[(IW + k)*IRW +: IRW]))
             $fatal(1, "smolrv64_frontend: lane %0d's record rebuilt at the head differs from its decode before the queue (pc %h)", k, q_frd[(IW + k)*IRW + IRW - PDW - PCW +: PCW]);
 endmodule
+`undef FE_SLOT_TGT
 
 `default_nettype wire
