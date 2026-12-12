@@ -8,7 +8,8 @@
 // one row, checked against the oracle's trace: the count, each uop's instruction, kind, RVC bit, page
 // offset and last bit, the taken successor (but an indirect jump's) and the row's own address; or, when the first
 // instruction faults, the fault op (its address, fault_hi) with the iMMU held at the faulting
-// halfword. Random kills interrupt builds; the faulting page changes only with a kill.
+// halfword. Random kills interrupt builds; the faulting page changes only with a kill. The next start
+// comes 0-13 cycles after a row, so the fill runs ahead; nothing of that may show before it.
 `timescale 1ns/1ps
 module tb;
    localparam integer VW = 38, UW = 62, NU = 8, UB = NU * UW;
@@ -133,6 +134,7 @@ module tb;
    endtask
 
    integer cyc = 0, rows = 0, cuts = 0, faults = 0, kills = 0, starts = 0, cur, quiet = 0, k, ins, nt;
+   integer wt = -1, adopts = 0;                       // cycles to the next start; starts the fill ran ahead to
    reg [UW-1:0] u;
    task automatic fail(input string s);
       $display("TS-FILL-TB FAIL at cycle %0d, row %0d from %h: %s", cyc, rows, at[cur], s); $finish;
@@ -151,6 +153,13 @@ module tb;
       while (rows < 100000) begin
          @(negedge clk);
          cyc = cyc + 1; quiet = quiet + 1; kill = 0; start = 0;
+         // the store looks the next row up and misses some cycles later: the fill runs ahead meanwhile,
+         // and nothing of it shows until the start
+         if (wt >= 0 && (fw_en || fault)) fail("a row or a fault op before its start");
+         if (wt == 0) begin
+            if (dut.spec && dut.ra == VW'(at[nt])) adopts = adopts + 1;
+            restart(nt, 0); wt = -1;
+         end else if (wt > 0) wt = wt - 1;
          if (fw_en) begin
             quiet = 0;
             trace(cur);
@@ -171,7 +180,7 @@ module tb;
             rows = rows + 1; cuts = cuts + o_cut;
             nt = o_cut != 0 || o_end != 0 || !idx_of.exists(o_nx) || $urandom % 50 == 0 ? -1 : idx_of[o_nx];
             if (nt > NI - 50) nt = -1;
-            restart(nt, 0);
+            wt = int'($urandom % 14);
          end else if (fault) begin
             trace(cur);
             if (o_n != 0) fail("a fault op where a row was due");
@@ -183,15 +192,15 @@ module tb;
                @(negedge clk); cyc = cyc + 1; kill = 0;
                restart(-1, 1);
             end
-         end else if ($urandom % 200 == 0) begin
-            kill = 1; kills = kills + 1;
+         end else if (wt != 0 && $urandom % 200 == 0) begin
+            kill = 1; kills = kills + 1; wt = -1;
             @(negedge clk); cyc = cyc + 1; kill = 0;
             restart(-1, 1);
          end
          if (quiet > 500) fail("no row for 500 cycles");
       end
-      $display("TS-FILL-TB PASS: %0d rows (%0d cut at a fault) from %0d starts in %0d cycles; %0d fault ops, %0d kills",
-               rows, cuts, starts, cyc, faults, kills);
+      $display("TS-FILL-TB PASS: %0d rows (%0d cut at a fault) from %0d starts (%0d it ran ahead to) in %0d cycles; %0d fault ops, %0d kills",
+               rows, cuts, starts, adopts, cyc, faults, kills);
       $finish;
    end
 endmodule

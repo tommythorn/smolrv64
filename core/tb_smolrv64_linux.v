@@ -1711,6 +1711,47 @@ module tb;
                dut.core.fe.q_cnt, dut.core.fe.q_room,
                dut.core.s_v, dut.core.s_takev, dut.core.fe.redirect);
 `endif
+   // TS-SIM: the cycles the bundle register could take a bundle and the store has none, by why --
+   // the epoch's scrub; a miss waiting for its fill (the fill translating, its chunk in flight,
+   // building, or done and the row being looked up again); the lookup pipeline after a restart; other
+   // -- and the store's events
+`ifdef SMOLRV64_TS
+   reg [63:0] ts_scr, ts_fx, ts_fc, ts_fb, ts_fw, ts_lk, ts_oth;
+   reg [63:0] ts_miss, ts_sq, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red;
+   initial begin ts_scr = 0; ts_fx = 0; ts_fc = 0; ts_fb = 0; ts_fw = 0; ts_lk = 0; ts_oth = 0;
+                 ts_miss = 0; ts_sq = 0; ts_rs = 0; ts_inv = 0; ts_scrubs = 0; ts_rows = 0; ts_red = 0; end
+   always @(posedge clk) if (!reset && meas) begin
+      if (dut.core.fe.pb_ready && !dut.core.fe.dq_valid && !dut.core.fe.redirect) begin
+         if (dut.core.fe.u_ts.scr)                                   ts_scr <= ts_scr + 1;
+         else if (dut.core.fe.u_ts.mp && dut.core.fe.u_tf.busy && dut.core.fe.u_tf.out) ts_fc <= ts_fc + 1;
+         else if (dut.core.fe.u_ts.mp && dut.core.fe.u_tf.busy && !dut.core.fe.u_tf.have && !dut.core.fe.imem_xlate_ok) ts_fx <= ts_fx + 1;
+         else if (dut.core.fe.u_ts.mp && dut.core.fe.u_tf.busy)      ts_fb <= ts_fb + 1;
+         else if (dut.core.fe.u_ts.mp)                               ts_fw <= ts_fw + 1;
+         else if (dut.core.fe.u_ts.sv != 0 || dut.core.fe.u_ts.l1_v || dut.core.fe.u_ts.ex_v
+                  || dut.core.fe.u_ts.cv || dut.core.fe.u_ts.qd_v) ts_lk <= ts_lk + 1;
+         else                                                        ts_oth <= ts_oth + 1;
+      end
+      ts_miss   <= ts_miss + 64'(dut.core.fe.s_miss);
+      ts_sq     <= ts_sq + 64'(dut.core.fe.u_ts.squash);
+      ts_rs     <= ts_rs + 64'(dut.core.fe.u_ts.restart);
+      ts_inv    <= ts_inv + 64'(dut.core.fe.s_inv);
+      ts_scrubs <= ts_scrubs + 64'(dut.core.fe.u_ts.scrub);
+      ts_rows   <= ts_rows + 64'(dut.core.fe.s_take & dut.core.fe.s_ul);
+      ts_red    <= ts_red + 64'(dut.core.fe.redirect);
+      if (dut.core.fe.s_ar)    ts_ark[dut.core.fe.s_kind] <= ts_ark[dut.core.fe.s_kind] + 1;
+      if (dut.core.fe.u_ts.squash) ts_sqk[ts_kx] <= ts_sqk[ts_kx] + 1;
+   end
+   // a squash is the row predicted after P disagreeing with the lookup of P's successor: P's kind
+   // follows that lookup (l1, then ex)
+   reg [2:0]  ts_k1, ts_kx;
+   reg [63:0] ts_ark [0:7], ts_sqk [0:7];
+   integer    tsk;
+   initial for (tsk = 0; tsk < 8; tsk = tsk + 1) begin ts_ark[tsk] = 0; ts_sqk[tsk] = 0; end
+   always @(posedge clk) begin
+      if (dut.core.fe.s_ar) ts_k1 <= dut.core.fe.s_kind;
+      if (dut.core.fe.u_ts.l1_v && !dut.core.fe.u_ts.redir && !dut.core.fe.u_ts.squash && !dut.core.fe.u_ts.scr) ts_kx <= ts_k1;
+   end
+`endif
    // +ts_trace: the trace store each cycle inside +trace_from/+trace_to -- the restart, the store's
    // lookup pipeline, its FIFO and the bundle taken, the fill and its chunk requests
 `ifdef SMOLRV64_TS
@@ -1918,6 +1959,13 @@ module tb;
                fr_req, fr_hw, fr_tk, fr_nt, fr_drop, fr_rft, fr_rmid, fr_pqfull, fr_rgfull);
       $display("FRING-EMPTY cycles: immu=%0d page=%0d icache-door=%0d in-flight=%0d other=%0d",
                fe_mmu, fe_page, fe_door, fe_infl, fe_oth);
+`ifdef SMOLRV64_TS
+      $display("TS-SIM no bundle: scrub=%0d fill: translating=%0d chunk=%0d building=%0d relookup=%0d | lookup=%0d other=%0d | misses=%0d squashes=%0d restarts=%0d drops=%0d scrubs=%0d rows=%0d redirects=%0d",
+               ts_scr, ts_fx, ts_fc, ts_fb, ts_fw, ts_lk, ts_oth, ts_miss, ts_sq, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red);
+      $display("TS-SIM rows arrived / squashes after them, by the row's end: none=%0d/%0d br=%0d/%0d jal=%0d/%0d call=%0d/%0d jalr=%0d/%0d calli=%0d/%0d ret=%0d/%0d",
+               ts_ark[0], ts_sqk[0], ts_ark[1], ts_sqk[1], ts_ark[2], ts_sqk[2], ts_ark[3], ts_sqk[3],
+               ts_ark[4], ts_sqk[4], ts_ark[5], ts_sqk[5], ts_ark[6], ts_sqk[6]);
+`endif
       $display("XLATE-SIM M's translate passes: dtlb-hits=%0d address-faults=%0d to-the-walker=%0d | walker answers=%0d (faults %0d) | queue-entry traps=%0d",
                xs_hit, xs_aflt, xs_nopa, xs_wk, xs_wkf, xs_trap);
       $display("ITLB-SIM walks=%0d unused=%0d (a walked page nothing retired from before 32 more walks)", iw_n, iw_waste);

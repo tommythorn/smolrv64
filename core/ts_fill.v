@@ -15,6 +15,11 @@
 // instruction is the fault op (fault, fault_hi), held until a kill; at a later instruction the row
 // ends before it, and the store's next miss finds the fault there.
 //
+// RUNNING AHEAD: a row that ends in neither an indirect jump nor a break names the row after it (its
+// taken successor or its fall-through), and the fill goes on to build that one while the store
+// delivers and looks it up. The row waits, complete or not, and its fault op stays hidden, until a
+// start: at its address it is the store's (written at once if complete), anywhere else it is dropped.
+//
 // A uop (62 bits): the dispatch class gc (16), the kind (3: K_* below), the trace's last (1), the
 // halfword offset in the page (11), RVC (1), and the raw instruction (30: bits [31:2], or the 16 bits
 // of an RVC one).
@@ -50,7 +55,7 @@ module ts_fill #(
    output reg                fw_en,
    output wire [575:0]       fw_data,
    // the fault op
-   output reg                fault,
+   output wire               fault,
    output reg                fault_hi,
    output wire [VW-1:0]      fault_a        // its instruction
 );
@@ -67,6 +72,9 @@ module ts_fill #(
    reg  [1:0]    cv;
    reg  [2:0]    n;                                       // instructions in the row so far
    reg  [UB-1:0] row;
+   reg           flt;                                     // the row's first instruction faults
+   reg           spec;                                    // running ahead: no start has named the row
+   reg           rdy;                                     // ...and it is complete
 
    // ---- the instruction at pc: halfwords h and h + 1 of the two chunks ----
    // A chunk goes to the slot its parity names, so the two slots are 16 consecutive halfwords
@@ -114,10 +122,10 @@ module ts_fill #(
    reg           out, drp;                                // a request in flight; its answer is stale
    reg           rq_s;                                    // the slot it fills
    reg  [VW-4:0] rq_a;
-   wire          need0 = busy && !fault && !has0;
-   wire          need1 = busy && !fault && has0 && !has1 && (strad || want1[VW-4:8] == pc[VW-1:11]);
+   wire          need0 = busy && !flt && !has0;
+   wire          need1 = busy && !flt && has0 && !has1 && (strad || want1[VW-4:8] == pc[VW-1:11]);
    // a fault holds its halfword at the iMMU, whose walk then reports it again for the fault op
-   assign x_a   = need0 || (fault && !fault_hi) ? pc : {want1, 3'd0};
+   assign x_a   = need0 || (flt && !fault_hi) ? pc : {want1, 3'd0};
    wire          ask   = (need0 || need1) && !out && !kill && !start;
    assign c_req = ask && x_ok;
    assign c_a   = need0 ? want0 : want1;
@@ -127,28 +135,39 @@ module ts_fill #(
    // ---- building: a uop is written into its slot in place; the row goes out the cycle after its
    // last uop (or, at a fault past the first instruction, without it), a cycle the fill takes no
    // instruction ----
-   wire          step = busy && have && !fault && !kill && !start && !fw_en;
+   wire          step = busy && have && !flt && !kill && !start && !fw_en;
    wire          cut  = xf && n != 3'd0 && !fw_en;         // a fault after the first: the row ends before it
    reg  [VW-1:0] s_t;                                     // the last instruction's taken successor
    reg  [2:0]    s_n1;
+   reg           s_tk, s_ch;                              // it leaves the sequence; the row after is known
    assign fw_data = {ra, s_t, 1'b0, s_n1, row};
+   assign fault   = flt && !spec;
    assign fault_a = pc;
+   wire          adopt = start && spec && start_a == ra;
+   wire          fin   = (step && last) || cut;          // the row is complete
+   wire          chain = fw_en && s_ch && !kill && !start;
 
    integer k;
    always @(posedge clk) begin
       for (k = 0; k < NU; k = k + 1) if (step && n == k[2:0]) row[k*UW +: UW] <= uop;
-      fw_en <= !reset && !kill && !start && ((step && last) || cut);
-      if (reset || kill) begin busy <= 1'b0; fault <= 1'b0; end
-      else if (start) begin busy <= 1'b1; fault <= 1'b0; ra <= start_a; pc <= start_a; n <= 3'd0; end
-      else if (step) begin
+      fw_en <= !reset && !kill && ((fin && !spec) || (adopt && rdy));
+      if (reset || kill) begin busy <= 1'b0; flt <= 1'b0; spec <= 1'b0; rdy <= 1'b0; end
+      else if (adopt) begin spec <= 1'b0; rdy <= 1'b0; end
+      else if (start || chain) begin
+         busy <= 1'b1; flt <= 1'b0; spec <= chain; rdy <= 1'b0; n <= 3'd0;
+         ra   <= start ? start_a : s_tk ? s_t : pc;
+         pc   <= start ? start_a : s_tk ? s_t : pc;
+      end else if (step) begin
          s_t  <= d_is_jump || d_is_branch ? tgt : fall;
+         s_tk <= tk;
+         s_ch <= !d_is_jalr && !brk;
          s_n1 <= n;
-         if (last) busy <= 1'b0;
+         if (last) begin busy <= 1'b0; rdy <= spec; end
          n  <= n + 1'b1;
          pc <= fall;
-      end else if (cut) busy <= 1'b0;
-      else if (xf && n == 3'd0 && !fw_en) begin fault <= 1'b1; fault_hi <= !need0; end
-      if (!reset && start && busy) $fatal(1, "ts_fill: a start while a row is being built");
+      end else if (cut) begin busy <= 1'b0; rdy <= spec; s_ch <= 1'b0; end
+      else if (xf && n == 3'd0 && !fw_en) begin flt <= 1'b1; fault_hi <= !need0; end
+      if (!reset && start && busy && !spec) $fatal(1, "ts_fill: a start while a row is being built");
    end
 
    // ---- the chunk buffer ----

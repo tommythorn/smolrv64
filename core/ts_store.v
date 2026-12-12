@@ -26,7 +26,7 @@
 //            then 4-7 of a row.
 //
 // A redirect squashes everything and looks its address up. A miss stops the store and reports the
-// address; the fill builds the row and writes it (fw_en), and the store looks the address up again.
+// address; the fill builds the row and writes it (fw_en), and the store restarts at that row.
 // scrub clears every tag (the epoch wrapped); a redirect meanwhile waits for it.
 module ts_store #(
    parameter integer RL  = 3,      // URAM read latency, address register included
@@ -123,8 +123,7 @@ module ts_store #(
                       : a_kind == K_NONE ? a_fall : a_tgt;
 
    // ---- the tag lookup: L0 request, L1 tag RAMs read, then ex ----
-   reg           rf;                                      // look the filled address up again
-   wire [VW-1:0] l0_a   = redir ? redir_a : rf ? miss_a : succ;
+   wire [VW-1:0] l0_a   = redir ? redir_a : succ;
    reg           l1_v, l1_train;
    reg  [VW-1:0] l1_a;
    reg  [RB-1:0] l1_prev;
@@ -163,7 +162,16 @@ module ts_store #(
    wire          ex_act = ex_v && (squash || idle) && !redir;           // no row matched: act on ex
    wire          use_ex = ex_v && (squash || idle || (push && !qd_head));
    wire          restart = ex_act && ex_hit;
+   wire          frs     = fw_en && !redir;               // the filled row: restart at it, trained
    wire          lk_miss = ex_act && !ex_hit;
+
+   // the fill's row and its tag
+   reg           mp;                                      // a miss waits for its fill
+   reg  [SB-1:0] mp_set;
+   reg  [EW-1:0] mp_key;
+   reg           mp_way, mp_train;
+   reg  [RB-1:0] mp_prev;
+   wire [RB-1:0] fw_row = {mp_set, mp_way};
 
    // ---- issue ----
    (* ram_style = "block" *) reg [RB:0] pred [0:(1 << RB) - 1];
@@ -176,13 +184,13 @@ module ts_store #(
    end
    wire          credit = {{(31-FB){1'b0}}, f_cnt} + inflight + {31'd0, qd_v} < FD;
    wire          iss    = cv && credit && !squash && !redir;
-   wire [RB-1:0] cur_d  = restart ? ex_row : iss ? nx[RB-1:0] : cur;
-   wire          cv_d   = restart || (cv && !squash && !redir && !(iss && !nx[RB]));
+   wire [RB-1:0] cur_d  = frs ? fw_row : restart ? ex_row : iss ? nx[RB-1:0] : cur;
+   wire          cv_d   = frs || restart || (cv && !squash && !redir && !(iss && !nx[RB]));
    always @(posedge clk) begin
       nx       <= pred[cur_d];
       cur      <= cur_d;
       cv       <= !reset && !scr && cv_d;
-      cur_head <= restart || (cur_head && !iss);
+      cur_head <= frs || restart || (cur_head && !iss);
    end
 
    // ---- the rows: RL cycles from the issue to P, one more to arrival ----
@@ -199,13 +207,6 @@ module ts_store #(
       a_fall <= p_last + 1'b1;
    end
 
-   // the fill's row and its tag
-   reg           mp;                                      // a miss waits for its fill
-   reg  [SB-1:0] mp_set;
-   reg  [EW-1:0] mp_key;
-   reg           mp_way, mp_train;
-   reg  [RB-1:0] mp_prev;
-   wire [RB-1:0] fw_row = {mp_set, mp_way};
 `ifdef SYNTHESIS
    xpm_memory_sdpram #(
       .ADDR_WIDTH_A        ( RB ),
@@ -282,10 +283,9 @@ module ts_store #(
    // ---- the lookup pipeline, confirm and miss ----
    wire          lk_int = ar_v;                           // the arriving row's successor
    always @(posedge clk) begin
-      rf       <= !reset && !redir && fw_en;
-      l1_v     <= !reset && (scr ? scr_end && (pend || redir) : redir || rf || (lk_int && !squash));
+      l1_v     <= !reset && (scr ? scr_end && (pend || redir) : redir || (lk_int && !squash));
       l1_a     <= scr ? (redir ? redir_a : pend_a) : l0_a;
-      l1_train <= scr ? 1'b0 : redir ? redir_link : !rf;
+      l1_train <= scr ? 1'b0 : redir ? redir_link : 1'b1;
       l1_prev  <= redir ? last_fill : sp[RS-1];
       if (reset || redir || squash || use_ex || scr) ex_v <= 1'b0;
       if (l1_v && !redir && !squash && !scr) begin
