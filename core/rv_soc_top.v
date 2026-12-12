@@ -1069,7 +1069,13 @@ module rv_soc_top #(
    // the L2: requests outside the SRAM; its own below, on the external DDR port
    wire           l2_q_ready;
    assign m_q_ready = m_is_local ? ~l_busy : l2_q_ready;
-   rv_l2 #(.IDW(MIDW), .AW(LAW)) u_l2
+   // with the trace store the L2 is 1 MiB: the store's rows take the other half of the URAM column
+`ifdef SMOLRV64_TS
+   localparam integer L2SB = 11;
+`else
+   localparam integer L2SB = 12;
+`endif
+   rv_l2 #(.IDW(MIDW), .AW(LAW), .SB(L2SB)) u_l2
      (.clk(clk), .reset(reset),
       .u_q_valid(m_q_valid & ~m_is_local), .u_q_ready(l2_q_ready), .u_q_id(m_q_id), .u_q_we(m_q_we),
       .u_q_addr(m_q_addr), .u_q_wmask(m_q_wmask), .u_q_wdata(m_q_wdata),
