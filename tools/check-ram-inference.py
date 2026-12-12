@@ -23,6 +23,8 @@ recorded here and CHECKED, rather than left to be rediscovered.
 Usage:  check-ram-inference.py <synthesis .vds> [manifest]
         manifest defaults to tools/ram-manifest.txt next to this script. A count `x{expr}` is
         evaluated in IW, the environment's SMOLRV64_IW (the build sets it to the width it built).
+        A line `@NAME ...` applies only to a build that defines NAME, `@!NAME ...` only to one
+        that does not: the defines are the environment's VDEFS, as build.tcl takes them.
 Exit 0 = every required array is a RAM.  Exit 1 = at least one regressed.
 """
 import re
@@ -87,13 +89,23 @@ def _base(qualified):
     return n[:-4] if n.endswith("_reg") else n
 
 
+def build_defines():
+    return {d.lstrip("-").removeprefix("D").split("=", 1)[0] for d in os.environ.get("VDEFS", "").split()}
+
+
 def load_manifest(path):
     req = []
+    defs = build_defines()
     with open(path) as fh:
         for raw in fh:
             line = raw.split("#", 1)[0].strip()
             if not line:
                 continue
+            if line.startswith("@"):
+                cond, _, line = line[1:].partition(" ")
+                if (cond[1:] in defs) if cond.startswith("!") else (cond not in defs):
+                    continue
+                line = line.strip()
             name, _, why = line.partition(":")
             req.append((name.strip(), why.strip()))
     return req
