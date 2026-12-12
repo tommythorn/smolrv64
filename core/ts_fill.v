@@ -31,7 +31,8 @@ module ts_fill #(
    parameter integer NU   = 8,
    parameter integer PCW  = 40,
    parameter integer SEQW = 8,
-   parameter integer PDW  = 32
+   parameter integer PDW  = 32,
+   parameter integer FJ   = 1      // a jump that is not a call is followed to a target in its page
 ) (
    input  wire               clk,
    input  wire               reset,
@@ -119,7 +120,7 @@ module ts_fill #(
    // a taken transfer the trace goes on through: a jump (not a call) or a branch taken at STRONGEST, to
    // its own page (a uop holds a page offset); the bundle ends at it
    wire          fol  = !brk && n != NL && tgt[VW-1:11] == pc[VW-1:11]
-                     && ((d_is_jump && !d_is_jalr && !lrd) || (d_is_branch && br_taken && br_fo));
+                     && ((FJ != 0 && d_is_jump && !d_is_jalr && !lrd) || (d_is_branch && br_taken && br_fo));
    wire          last = brk || (tk && !fol) || (d_is_branch && !br_taken && !br_in) || n == NL
                      || (!fol && fall[VW-1:11] != pc[VW-1:11]);
    assign br_a = pc + {{(VW-1){1'b0}}, !rvc};             // keyed by its last halfword, as the core trains

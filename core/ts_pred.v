@@ -27,8 +27,8 @@
 // prediction steps WEAK to STRONG, and STRONG to STRONGER and STRONGER to STRONGEST each with
 // probability 2^-PB (an LFSR); a wrong one drops any confidence to WEAK, and WEAK to the other
 // direction. The fill (f_tk, f_in) builds a branch inside a trace only when its counter says not taken
-// with confidence INC or more, and follows one to its target only when it says taken at STRONGEST
-// (f_fo); any other branch ends the trace. A followed branch that resolves not taken drops its row
+// with confidence INC or more, and follows one to its target only when it says taken with
+// confidence FB or more (f_fo; FB 4: never); any other branch ends the trace. A followed branch that resolves not taken drops its row
 // like an inside one that resolves taken. To the core a counter is the 2-bit one it knows: WEAK is
 // weak, the rest strong.
 //
@@ -45,7 +45,8 @@ module ts_pred #(
    parameter integer YTW  = 8,
    parameter integer IB   = 9,      // indirect targets: 512
    parameter integer PB   = 4,      // a step past STRONG: probability 2^-PB
-   parameter integer INC  = 3       // the confidence a not-taken branch needs to sit inside a trace
+   parameter integer INC  = 3,      // the confidence a not-taken branch needs to sit inside a trace
+   parameter integer FB   = 3       // ...and a taken one to be followed (4: never)
 ) (
    input  wire               clk,
    input  wire               reset,
@@ -88,6 +89,7 @@ module ts_pred #(
              RASB + GHL + 1 + 2 + YB + 1 + 1 + 2);
    localparam integer YEW = YTW + 2;
    localparam [1:0]   INC2 = INC[1:0];
+   localparam [2:0]   FB3  = FB[2:0];
 
    // ---- the tables ----
    (* ram_style = "distributed" *) reg [2:0] bim [0:(1 << BB) - 1];   // {direction, confidence}
@@ -149,7 +151,7 @@ module ts_pred #(
    wire [2:0]      f_b = bim[f_a[BB-1:0]];
    assign f_tk = f_b[2];
    assign f_in = !f_b[2] && f_b[1:0] >= INC2;
-   assign f_fo = f_b == 3'b111;
+   assign f_fo = f_b[2] && {1'b0, f_b[1:0]} >= FB3;
 
    // ---- training ----
    wire [VW-1:0]   r_h   = res_last[VW:1];
@@ -175,7 +177,7 @@ module ts_pred #(
       end
       if (res_v && !res_cbr && !res_ret) it[r_h[IB-1:0]] <= res_tgt[VW:1];
       inv_v   <= !reset && res_v && res_cbr && ((r_in && res_taken && !(!r_bn[2] && r_bn[1:0] >= INC2))
-                                             || (r_fo && r_bn != 3'b111));
+                                             || (r_fo && !(r_bn[2] && {1'b0, r_bn[1:0]} >= FB3)));
       inv_row <= res_pdet[3 +: RB];
    end
 endmodule

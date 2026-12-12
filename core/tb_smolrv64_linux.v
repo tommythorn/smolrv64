@@ -1753,7 +1753,33 @@ module tb;
    reg [2:0]  ts_k1, ts_kx;
    reg [63:0] ts_ark [0:7], ts_sqk [0:7];
    reg [63:0] ts_inn = 0, ts_inm = 0;                     // branches inside traces resolved; taken (mispredicted)
-   reg [63:0] ts_fon = 0, ts_fom = 0, ts_fob = 0;         // followed branches resolved; not taken; bundles ending at a followed transfer
+   reg [63:0] ts_fon = 0, ts_fom = 0, ts_fob = 0;
+   // Trace explosion: the store's resident instructions against the distinct ones among them (an
+   // instruction is its context and address), and the rows holding them.
+   task automatic ts_redundancy;
+      int seen [bit [127:0]];
+      longint res, rows;
+      bit [575:0] r;
+      bit [127:0] key;
+      int set, w, j, ew, vw, sb;
+      ew = dut.core.fe.u_ts.EW;  vw = dut.core.fe.u_ts.VW;  sb = dut.core.fe.u_ts.SB;
+      res = 0; rows = 0;
+      for (set = 0; set < (1 << sb); set = set + 1)
+         for (w = 0; w < 2; w = w + 1) begin
+            key = 128'(w == 0 ? dut.core.fe.u_ts.tag0[set] : dut.core.fe.u_ts.tag1[set]);
+            if (!key[ew-1]) continue;
+            r = dut.core.fe.u_ts.rows[set * 2 + w];
+            rows = rows + 1;
+            for (j = 0; j <= int'(r[dut.core.fe.u_ts.UB +: 3]); j = j + 1) begin
+               // the context above the address's page, then the page and the uop's offset
+               seen[((key >> (vw - sb)) << 64) | (128'(r[dut.core.fe.u_ts.UB + 4 + vw +: 38] >> 11) << 11)
+                    | 128'(r[j * dut.core.fe.u_ts.UW + 31 +: 11])] = 1;
+               res = res + 1;
+            end
+         end
+      $display("TS-SIM residency: rows=%0d instructions=%0d distinct=%0d (%0.3f copies each)",
+               rows, res, seen.size(), seen.size() == 0 ? 0.0 : real'(res) / real'(seen.size()));
+   endtask         // followed branches resolved; not taken; bundles ending at a followed transfer
    integer    tsk;
    initial for (tsk = 0; tsk < 8; tsk = tsk + 1) begin ts_ark[tsk] = 0; ts_sqk[tsk] = 0; end
    always @(posedge clk) begin
@@ -1976,6 +2002,7 @@ module tb;
                ts_ark[4], ts_sqk[4], ts_ark[5], ts_sqk[5], ts_ark[6], ts_sqk[6]);
       $display("TS-SIM branches inside traces: resolved=%0d mispredicted=%0d | followed: bundles ending at one=%0d, branches resolved=%0d mispredicted=%0d (rows dropped %0d)",
                ts_inn, ts_inm, ts_fob, ts_fon, ts_fom, ts_inv);
+      ts_redundancy();
 `endif
       $display("XLATE-SIM M's translate passes: dtlb-hits=%0d address-faults=%0d to-the-walker=%0d | walker answers=%0d (faults %0d) | queue-entry traps=%0d",
                xs_hit, xs_aflt, xs_nopa, xs_wk, xs_wkf, xs_trap);

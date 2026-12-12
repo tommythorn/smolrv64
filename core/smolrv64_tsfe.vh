@@ -62,16 +62,25 @@
       .miss(s_miss), .miss_a(s_ma), .fw_en(f_fw), .fw_data(f_fd),
       .u_v(s_uv), .u_uops(s_uops), .u_n1(s_un1), .u_first(), .u_last(s_ul), .u_a(s_ua), .u_row(s_urow),
       .u_tk(s_utk), .u_tgt(s_utgt), .u_pdet(s_upd), .u_take(s_take));
+// The trace's shape, tunable: the confidence a not-taken branch needs to sit inside a trace (INC) and a
+// taken one to be followed (FB, 4: never), and whether a jump that is not a call is followed (FJ)
 `ifndef SMOLRV64_TS_INC
  `define SMOLRV64_TS_INC 3        // only STRONGEST not-taken branches sit inside a trace
 `endif
-   ts_pred #(.VW(TVW), .PCW(PCW), .GHL(GHL), .RASB(RASB), .PDW(PDW), .RB(TSB + 1), .INC(`SMOLRV64_TS_INC)) u_tp
+`ifndef SMOLRV64_TS_FB
+ `define SMOLRV64_TS_FB 3         // only STRONGEST taken branches are followed
+`endif
+`ifndef SMOLRV64_TS_FJ
+ `define SMOLRV64_TS_FJ 1         // jumps are followed; calls always end a trace
+`endif
+   ts_pred #(.VW(TVW), .PCW(PCW), .GHL(GHL), .RASB(RASB), .PDW(PDW), .RB(TSB + 1), .INC(`SMOLRV64_TS_INC),
+             .FB(`SMOLRV64_TS_FB)) u_tp
      (.clk(clk), .reset(reset), .p_last(s_plast), .a_v(s_ar), .a_kind(s_kind), .a_fall(s_fall),
       .a_tk(p_tk), .a_tgt(p_tgt), .a_pdet(p_pdet), .a_pre(), .rsp_nx(p_rsp), .undo(s_undo),
       .rollback(redirect), .rb_rsp(redirect_rsp), .rb_ghr(redirect_ghr), .f_a(f_ba), .f_tk(f_tk), .f_in(f_in), .f_fo(f_fo),
       .res_v(res_v), .res_cbr(res_cbr), .res_ret(res_ret), .res_taken(res_taken), .res_pdet(res_pdet),
       .res_tgt(res_tgt), .res_last(res_last), .inv_v(s_inv), .inv_row(s_invr));
-   ts_fill #(.VW(TVW), .UW(TUW), .PCW(PCW), .SEQW(SEQW), .PDW(PDW)) u_tf
+   ts_fill #(.VW(TVW), .UW(TUW), .PCW(PCW), .SEQW(SEQW), .PDW(PDW), .FJ(`SMOLRV64_TS_FJ)) u_tf
      (.clk(clk), .reset(reset), .fs_off(fs_off), .vs_off(vs_off), .start(s_miss & ~ts_kill), .start_a(s_ma),
       .kill(ts_kill), .x_a(f_xa), .x_ok(imem_xlate_ok), .x_fault(imem_fault), .c_req(f_creq), .c_a(f_ca),
       .c_ack(ic_ack), .c_v(ic_valid), .c_data(ic_data), .br_a(f_ba), .br_taken(f_tk), .br_in(f_in), .br_fo(f_fo),
