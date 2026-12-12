@@ -25,10 +25,11 @@
 //
 // THE BIMODAL COUNTERS are {direction, confidence}: WEAK, STRONG, STRONGER, STRONGEST. A correct
 // prediction steps WEAK to STRONG, and STRONG to STRONGER and STRONGER to STRONGEST each with
-// probability p (an LFSR below k: p = k / 2^16); a wrong one drops any confidence to WEAK, and WEAK
-// to the other direction. p adapts (Tommy): a STRONGEST counter found wrong halves k, and k climbs
-// by one every 2^KI conditional branches resolved, so the step is as rare as the mispredictions of
-// the confident demand. The fill (f_tk, f_in) builds a branch inside a trace only when its counter says not taken
+// probability p (an LFSR below k: p = k / 2^32); a wrong one drops any confidence to WEAK, and WEAK
+// to the other direction. p adapts (Tommy): a STRONGEST counter found wrong halves k, and every 2^KI
+// conditional branches resolved k climbs by k / 2^KS (and one), so a halving and about 2^KS ln 2
+// climbs cancel at any p and the step is as rare as the confident counters' mispredictions demand.
+// The LFSR leaps 8 steps a cycle, so draws a cycle or two apart share few bits. The fill (f_tk, f_in) builds a branch inside a trace only when its counter says not taken
 // with confidence INC or more, and follows one to its target only when it says taken with
 // confidence FB or more (f_fo; FB 4: never); any other branch ends the trace. A followed branch that resolves not taken drops its row
 // like an inside one that resolves taken. To the core a counter is the 2-bit one it knows: WEAK is
@@ -46,7 +47,8 @@ module ts_pred #(
    parameter integer YB   = 11,     // corrector entries: 2 K
    parameter integer YTW  = 8,
    parameter integer IB   = 9,      // indirect targets: 512
-   parameter integer KI   = 8,      // k's climb: one step every 2^KI conditional branches
+   parameter integer KI   = 8,      // k's climb: one step every 2^KI conditional branches...
+   parameter integer KS   = 4,      // ...of k / 2^KS
    parameter integer INC  = 3,      // the confidence a not-taken branch needs to sit inside a trace
    parameter integer FB   = 3       // ...and a taken one to be followed (4: never)
 ) (
@@ -157,10 +159,17 @@ module ts_pred #(
 
    // ---- training ----
    wire [VW-1:0]   r_h   = res_last[VW:1];
-   reg  [15:0]     lfsr;                                  // x^16 + x^14 + x^13 + x^11 + 1
-   always @(posedge clk) lfsr <= reset ? 16'hACE1 : {lfsr[14:0], lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10]};
-   reg  [15:0]     k;                                     // a step past STRONG: probability k / 2^16
+   reg  [31:0]     lfsr;                                  // x^32 + x^22 + x^2 + x + 1, 8 steps a cycle
+   reg  [31:0]     lf_n;
+   integer         ls;
+   always @* begin
+      lf_n = lfsr;
+      for (ls = 0; ls < 8; ls = ls + 1) lf_n = {lf_n[30:0], lf_n[31] ^ lf_n[21] ^ lf_n[1] ^ lf_n[0]};
+   end
+   always @(posedge clk) lfsr <= reset ? 32'hACE1_2468 : lf_n;
+   reg  [31:0]     k;                                     // a step past STRONG: probability k / 2^32
    reg  [KI-1:0]   k_t;
+   wire [32:0]     k_up = {1'b0, k} + {1'b0, k >> KS} + 33'd1;
    reg             luck;                                  // this resolution may step (a random draw: a cycle old)
    always @(posedge clk) luck <= lfsr < k;
    wire [2:0]      r_b   = bim[r_h[BB-1:0]];
@@ -177,11 +186,11 @@ module ts_pred #(
    always @(posedge clk) begin
       if (res_v && res_cbr) bim[r_h[BB-1:0]] <= r_bn;
       if (reset) begin
-         k <= 16'h1000;  k_t <= {KI{1'b0}};
-      end else if (res_v && res_cbr && r_c == 2'd3 && r_b[2] != res_taken) k <= {1'b0, k[15:1]} | 16'd1;
+         k <= 32'h1000_0000;  k_t <= {KI{1'b0}};
+      end else if (res_v && res_cbr && r_c == 2'd3 && r_b[2] != res_taken) k <= {1'b0, k[31:1]} | 32'd1;
       else if (res_v && res_cbr) begin
          k_t <= k_t + 1'b1;
-         if (&k_t && k != 16'hFFFF) k <= k + 1'b1;
+         if (&k_t) k <= k_up[32] ? 32'hFFFF_FFFF : k_up[31:0];
       end
       if (res_v && res_cbr && r_hit) begin
          if (r_yh) yc[r_yi] <= {ytag(r_h), r_ycn};
