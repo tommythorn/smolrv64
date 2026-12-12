@@ -1802,6 +1802,10 @@ module tb;
                dut.core.fe.fire, dut.core.fe.irq_pres,
                dut.core.fe.u_tf.busy, dut.core.fe.u_tf.pc, dut.core.fe.u_tf.n, dut.core.fe.u_tf.fault, dut.core.fe.f_xa,
                dut.core.fe.imem_xlate_ok, dut.core.fe.ic_req, dut.core.fe.ic_ack, dut.core.fe.f_ca, dut.core.fe.ic_valid, dut.core.fe.u_tf.out);
+   always @(posedge clk) if (!reset && ts_tr_on && trace_on && dut.core.fe.s_take)
+      $display("TS c=%0d bundle sv=%b fo=%b pk=%0d tk=%b tgt=%h pcs=%h %h %h %h", c, dut.core.fe.ts_sv, dut.core.fe.ts_fo,
+               dut.core.fe.dq_pk, dut.core.fe.s_utk, dut.core.fe.bp_tgt, dut.core.fe.ts_pcs[0 +: 40],
+               dut.core.fe.ts_pcs[40 +: 40], dut.core.fe.ts_pcs[80 +: 40], dut.core.fe.ts_pcs[120 +: 40]);
 `endif
 
    // +mq_trace: M's fill and the load queue each cycle inside +trace_from/+trace_to -- M's op, what

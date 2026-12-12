@@ -127,7 +127,7 @@
       wire [RASB+GHL-1:0] pre = s_upd[PDW-1 -: RASB+GHL];
       assign ts_sv[tg] = tg <= s_un1;
       assign ts_fo[tg] = fo;
-      assign ts_otg[tg*PCW +: PCW] = tg == 3 ? bp_tgt : ts_pcs[(tg == 3 ? tg : tg + 1)*PCW +: PCW];
+      assign ts_otg[tg*PCW +: PCW] = tg == 3 || tg == s_un1 ? bp_tgt : ts_pcs[(tg == 3 ? tg : tg + 1)*PCW +: PCW];
       assign ts_ins[tg*32 +: 32]   = u[30] ? {16'd0, u[15:0]} : {u[29:0], 2'b11};
       assign ts_pcs[tg*PCW +: PCW] = ts_pc({s_ua[TVW-1:11], u[41:31]});
       assign ts_pds[tg*PDW +: PDW] = rl ? s_upd : kd == TK_BR ? {pre, 1'b0, s_urow, 1'b0, {2{fo}}}

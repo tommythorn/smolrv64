@@ -463,6 +463,25 @@ module smolrv64_frontend
       wire [PDW-1:0] pd_slot = f_emk[gk] ? pd_mk[m*PDW +: PDW] : pd_no[m*PDW +: PDW];
       wire [1:0]     pk_slot = last ? dq_pk : 2'd0;
 `endif
+      // A bundle is a path: a slot followed by another predicts that slot's PC, and the last, predicted
+      // taken, the bundle's target.
+`ifdef SMOLRV64_ORACLE_FE
+      wire [PCW-1:0] tg_slot = or_tgt[gk*PCW +: PCW];
+`elsif SMOLRV64_TS
+      wire [PCW-1:0] tg_slot = ts_otg[gk*PCW +: PCW];
+`else
+      wire [PCW-1:0] tg_slot = bp_tgt;
+`endif
+      wire [PCW-1:0] ft_slot = dq_pc[gk*PCW +: PCW] + (dq_inst[gk*32 +: 2] == 2'b11 ? 3'd4 : 3'd2);
+      wire [PCW-1:0] nx_slot = dq_pc[((gk == FW - 1) ? gk : gk + 1)*PCW +: PCW];
+      always @(posedge clk) if (!reset && fb_load && !dq_fault && dq_sv[gk]) begin
+         if (!last && (pk_slot == 2'd1 ? tg_slot : ft_slot) != nx_slot)
+            $fatal(1, "smolrv64_frontend: slot %0d at %h predicts %h, but slot %0d is at %h", gk,
+                   dq_pc[gk*PCW +: PCW], pk_slot == 2'd1 ? tg_slot : ft_slot, gk + 1, nx_slot);
+         if (last && pk_slot == 2'd1 && tg_slot != bp_tgt)
+            $fatal(1, "smolrv64_frontend: the last slot %0d at %h predicts %h, not the bundle's target %h", gk,
+                   dq_pc[gk*PCW +: PCW], tg_slot, bp_tgt);
+      end
       assign q_in[gk] = {pd_slot, ((gk == 0) & dq_fault) ? imem_ipc : dq_pc[gk*PCW +: PCW],
                          dq_inst[gk*32 +: 32], dq_seq[gk*SEQW +: SEQW], pk_slot, (gk == 0) & dq_fault};
    end endgenerate
