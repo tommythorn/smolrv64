@@ -1,75 +1,93 @@
 `default_nettype none
-// ts_fill: the trace store's fill side, for out-of-context area and timing and the unit bench
-// (core/tb_ts_fill.v); nothing in the core instantiates it. docs/PLAN-2026-12-08-trace-cache.md, "The POR's store in RTL".
+// ts_fill: the trace store's fill side (docs/PLAN-2026-12-08-trace-cache.md, "Integration").
 //
-// From a start address it builds one row a trace: one instruction a cycle out of a two-line buffer
-// (the line holding pc and the next, so a 32-bit instruction may straddle them), expanded and
-// decoded by one decode slot, its uop written into the row's next slot. A trace ends at its eighth
-// instruction, a jal (both successors its target), a conditional branch the predictor calls taken
-// (taken: the target; not taken: the fall-through), a page's end, or an instruction the store does
-// not follow (jalr, a serialising instruction, fence.i, CSR, an illegal one): stop. The row goes to
-// ts_store (fw_en) with the successor the predictor chose (nx_a), where the fill goes on.
+// From the store's missing address it builds one row: one instruction a cycle out of a two-chunk
+// buffer (16 bytes each: the chunk holding pc and the next, so a 32-bit instruction may straddle
+// them), decoded by one decode slot, its uop written into the row's next slot. A trace ends at its
+// eighth instruction, any jump, a conditional branch the bimodal counters call taken, a page's end,
+// or a serialising, CSR, fence.i or illegal instruction. The row goes to ts_store (fw_en), which
+// looks the address up again and delivers it.
 //
-// A uop (62 bits): the expanded instruction without its low 11 (30), RVC, its halfword offset in the
-// page (11), the trace's last (1), a fusion idiom (3, none yet), the dispatch class gc (16).
+// THE CHUNKS come through the iMMU and the I$, one request at a time: x_a is the halfword whose
+// translation the request needs (pc, or the straddle's high halfword in the next page), and a
+// request goes out once it translates. The chunks stay across rows; a kill (a redirect or a freeze)
+// drops them, and the answer to a request in flight then. A translation fault at the row's first
+// instruction is the fault op (fault, fault_hi), held until a kill; at a later instruction the row
+// ends before it, and the store's next miss finds the fault there.
+//
+// A uop (62 bits): the dispatch class gc (16), the kind (3: K_* below), the trace's last (1), the
+// halfword offset in the page (11), RVC (1), and the raw instruction (30: bits [31:2], or the 16 bits
+// of an RVC one).
 `include "smolrv64_irec.vh"
 module ts_fill #(
-   parameter integer VW  = 38,    // VA[38:1]
-   parameter integer UW  = 62,
-   parameter integer NU  = 8,
-   parameter integer PCW = 64,
+   parameter integer VW   = 38,   // VA[38:1]
+   parameter integer UW   = 62,
+   parameter integer NU   = 8,
+   parameter integer PCW  = 40,
    parameter integer SEQW = 8,
-   parameter integer PDW = 32
+   parameter integer PDW  = 32
 ) (
    input  wire               clk,
    input  wire               reset,
    input  wire               fs_off,
    input  wire               vs_off,
-   input  wire               start,         // build traces from start_a (the store's miss)
+   input  wire               start,         // build the row at start_a (the store's miss)
    input  wire [VW-1:0]      start_a,
-   input  wire               kill,         // a redirect
-   // lines: one request at a time, the 64-byte line at l_a
-   output reg                l_req,
-   output reg  [VW-6:0]      l_a,
-   input  wire               l_v,
-   input  wire [511:0]       l_data,
-   // the direction predictor, for the conditional branch at br_a
+   input  wire               kill,          // a redirect or a freeze
+   // translation (the iMMU, this cycle) and the I$ (one request at a time, answered in order)
+   output wire [VW-1:0]      x_a,
+   input  wire               x_ok,
+   input  wire               x_fault,
+   output wire               c_req,
+   output wire [VW-4:0]      c_a,           // the chunk: VA[38:4]
+   input  wire               c_ack,
+   input  wire               c_v,
+   input  wire [127:0]       c_data,
+   // the bimodal counters, for the conditional branch at br_a
    output wire [VW-1:0]      br_a,
    input  wire               br_taken,
    // the row
    output reg                fw_en,
    output wire [575:0]       fw_data,
-   output reg  [VW-1:0]      nx_a,          // the predicted successor (valid with fw_en, unless stop)
-   output reg                nx_stop
+   // the fault op
+   output reg                fault,
+   output reg                fault_hi,
+   output wire [VW-1:0]      fault_a        // its instruction
 );
    localparam integer UB = NU * UW;
-   localparam [2:0]   NL = NU - 1;
+   localparam integer NLI = NU - 1;
+   localparam [2:0]   NL = NLI[2:0];
+   localparam [2:0]   K_NONE = 3'd0, K_BR = 3'd1, K_JAL = 3'd2, K_CALLD = 3'd3, K_JALR = 3'd4,
+                      K_CALLI = 3'd5, K_RET = 3'd6;
    reg           busy;
+   reg  [VW-1:0] ra;                                      // the row's start
    reg  [VW-1:0] pc;                                      // the instruction being built
-   reg  [511:0]  lb [0:1];                                // the lines at pc's line and the next
-   reg  [VW-6:0] lt [0:1];
-   reg  [1:0]    lv;
-   reg           rq;                                      // l_req's slot: which line it fills
+   reg  [127:0]  cb [0:1];                                // the chunks at pc's and the next
+   reg  [VW-4:0] ct [0:1];
+   reg  [1:0]    cv;
    reg  [2:0]    n;                                       // instructions in the row so far
    reg  [UB-1:0] row;
 
-   // ---- the instruction at pc: halfwords h and h + 1 of the two lines ----
-   // A line goes to the slot its parity names, so the two slots are 64 consecutive halfwords
-   // (mod 64) and pc[5:0] indexes them directly.
-   wire          sel = pc[5];                             // the slot holding pc's line
-   wire [4:0]    h   = pc[4:0];
-   wire [1023:0] hw  = {lb[1], lb[0]};
-   wire [5:0]    hn  = pc[5:0] + 6'd1;
-   wire [15:0]   lo  = hw[{pc[5:0], 4'd0} +: 16];
+   // ---- the instruction at pc: halfwords h and h + 1 of the two chunks ----
+   // A chunk goes to the slot its parity names, so the two slots are 16 consecutive halfwords
+   // (mod 16) and pc[3:0] indexes them directly.
+   wire          sel = pc[3];
+   wire [255:0]  hw  = {cb[1], cb[0]};
+   wire [3:0]    hn  = pc[3:0] + 4'd1;
+   wire [15:0]   lo  = hw[{pc[3:0], 4'd0} +: 16];
    wire [15:0]   hi  = hw[{hn, 4'd0} +: 16];
    wire          rvc = lo[1:0] != 2'b11;
-   wire          have = lv[sel] && lt[sel] == pc[VW-1:5] && (rvc || h != 5'd31 || (lv[!sel] && lt[!sel] == pc[VW-1:5] + 1'b1));
-   wire [31:0]   inst = {hi, lo};
+   wire [VW-4:0] want0 = pc[VW-1:3], want1 = pc[VW-1:3] + 1'b1;
+   wire          has0  = cv[sel] && ct[sel] == want0;
+   wire          has1  = cv[!sel] && ct[!sel] == want1;
+   wire          strad = !rvc && pc[2:0] == 3'd7;          // its high halfword is in the next chunk
+   wire          have  = has0 && (!strad || has1);
+   wire [31:0]   inst  = {hi, lo};
 
    // ---- decode ----
    wire [`IR_RECW-1:0] rec;
    smolrv64_dslot #(.PCW(PCW), .SEQW(SEQW), .PDW(PDW)) u_dec
-     (.pdet({PDW{1'b0}}), .pc({{(PCW-VW-1){1'b0}}, pc, 1'b0}), .inst(inst), .seq_in({SEQW{1'b0}}), .pk(2'd0),
+     (.pdet({PDW{1'b0}}), .pc({{(PCW-VW-1){pc[VW-1]}}, pc, 1'b0}), .inst(inst), .seq_in({SEQW{1'b0}}), .pk(2'd0),
       .tgt({PCW{1'b0}}), .fault_op(1'b0), .cause(4'd0), .fault_hi(1'b0), .fs_off(fs_off), .vs_off(vs_off),
       .ux({`SMOLRV64_UX_W{1'b0}}), .ul(1'b1), .vst({`SMOLRV64_VST_W{1'b0}}),
       .q_rvc(1'b0), .q_pnpc({PCW{1'b0}}), .q_illegal(1'b0), .q_mis_taken(1'b0), .q_mis_nt(1'b0), .q_gc(16'd0),
@@ -77,56 +95,77 @@ module ts_fill #(
    `IR_DECL(d_)
    assign `IR_REC(d_) = rec;
 
-   // ---- the trace's end and successors ----
-   wire [VW-1:0] fall = pc + (d_rvc ? {{(VW-1){1'b0}}, 1'b1} : {{(VW-2){1'b0}}, 2'd2});
+   // ---- the trace's end and the taken successor ----
+   wire [VW-1:0] fall = pc + (rvc ? {{(VW-1){1'b0}}, 1'b1} : {{(VW-2){1'b0}}, 2'd2});
    wire [VW-1:0] tgt  = pc + {{(VW-31){d_imm32[31]}}, d_imm32[31:1]};
-   wire          stop = d_is_jalr || d_is_serialize || d_is_fencei || d_is_csr || d_illegal;
-   wire          tk   = d_is_jump || (d_is_branch && br_taken);
-   wire          last = stop || tk || n == NL || fall[VW-1:11] != pc[VW-1:11];
-   assign br_a = pc;
-   wire [UW-1:0] uop = {d_gc, 3'd0, last, pc[10:0], d_rvc, d_insn[31:2]};
-   // A uop is written into its slot in place; the row goes out the cycle after its last uop, a
-   // cycle in which the fill takes no instruction.
-   wire          step = busy && have && !kill && !fw_en;
-   reg  [VW-1:0] s_t, s_n;                                // the row's successors
-   reg           s_stop;
+   wire          lrd  = d_rd[4:0] == 5'd1 || d_rd[4:0] == 5'd5;
+   wire          lrs  = d_rs1[4:0] == 5'd1 || d_rs1[4:0] == 5'd5;
+   wire [2:0]    kind = d_is_branch ? K_BR
+                      : d_is_jalr  ? (lrd ? K_CALLI : lrs ? K_RET : K_JALR)
+                      : d_is_jump  ? (lrd ? K_CALLD : K_JAL) : K_NONE;
+   wire          brk  = d_is_serialize || d_is_fencei || d_is_csr || d_illegal;
+   wire          tk   = d_is_jump || d_is_jalr || (d_is_branch && br_taken);
+   wire          last = brk || tk || n == NL || fall[VW-1:11] != pc[VW-1:11];
+   assign br_a = pc + {{(VW-1){1'b0}}, !rvc};             // keyed by its last halfword, as the core trains
+   wire [29:0]   raw  = rvc ? {14'd0, inst[15:0]} : inst[31:2];
+   wire [UW-1:0] uop  = {d_gc, kind, last, pc[10:0], rvc, raw};
+
+   // ---- translation and the chunk requests ----
+   reg           out, drp;                                // a request in flight; its answer is stale
+   reg           rq_s;                                    // the slot it fills
+   reg  [VW-4:0] rq_a;
+   wire          need0 = busy && !fault && !has0;
+   wire          need1 = busy && !fault && has0 && !has1 && (strad || want1[VW-4:8] == pc[VW-1:11]);
+   // a fault holds its halfword at the iMMU, whose walk then reports it again for the fault op
+   assign x_a   = need0 || (fault && !fault_hi) ? pc : {want1, 3'd0};
+   wire          ask   = (need0 || need1) && !out && !kill && !start;
+   assign c_req = ask && x_ok;
+   assign c_a   = need0 ? want0 : want1;
+   // a fault: on pc's own chunk, or a straddle's high halfword; a prefetch in pc's page faults with it
+   wire          xf    = ask && x_fault && (need0 || strad);
+
+   // ---- building: a uop is written into its slot in place; the row goes out the cycle after its
+   // last uop (or, at a fault past the first instruction, without it), a cycle the fill takes no
+   // instruction ----
+   wire          step = busy && have && !fault && !kill && !start && !fw_en;
+   wire          cut  = xf && n != 3'd0 && !fw_en;         // a fault after the first: the row ends before it
+   reg  [VW-1:0] s_t;                                     // the last instruction's taken successor
    reg  [2:0]    s_n1;
-   assign fw_data = {s_n, s_t, s_stop, s_n1, row};
+   assign fw_data = {ra, s_t, 1'b0, s_n1, row};
+   assign fault_a = pc;
 
    integer k;
    always @(posedge clk) begin
       for (k = 0; k < NU; k = k + 1) if (step && n == k[2:0]) row[k*UW +: UW] <= uop;
-      fw_en <= !reset && !kill && !start && step && last;
-      if (reset || kill) busy <= 1'b0;
-      else if (start) begin busy <= 1'b1; pc <= start_a; n <= 3'd0; end
+      fw_en <= !reset && !kill && !start && ((step && last) || cut);
+      if (reset || kill) begin busy <= 1'b0; fault <= 1'b0; end
+      else if (start) begin busy <= 1'b1; fault <= 1'b0; ra <= start_a; pc <= start_a; n <= 3'd0; end
       else if (step) begin
-         if (last) begin
-            s_n     <= d_is_jump ? tgt : fall;
-            s_t     <= d_is_jump || d_is_branch ? tgt : fall;
-            s_stop  <= stop;
-            s_n1    <= n;
-            nx_a    <= tk ? tgt : fall;
-            nx_stop <= stop;
-            n       <= 3'd0;
-         end else n <= n + 1'b1;
-         pc <= tk ? tgt : fall;
-      end
+         s_t  <= d_is_jump || d_is_branch ? tgt : fall;
+         s_n1 <= n;
+         if (last) busy <= 1'b0;
+         n  <= n + 1'b1;
+         pc <= fall;
+      end else if (cut) busy <= 1'b0;
+      else if (xf && n == 3'd0 && !fw_en) begin fault <= 1'b1; fault_hi <= !need0; end
+      if (!reset && start && busy) $fatal(1, "ts_fill: a start while a row is being built");
    end
 
-   // ---- the line buffer: keep pc's line and the next ----
-   wire [VW-6:0] want0 = pc[VW-1:5], want1 = pc[VW-1:5] + 1'b1;
-   wire          need0 = !(lv[sel] && lt[sel] == want0);
-   wire          need1 = !(lv[!sel] && lt[!sel] == want1);
+   // ---- the chunk buffer ----
    always @(posedge clk) begin
-      if (reset || kill || start) begin lv <= 2'b00; l_req <= 1'b0; end
-      else if (l_req) begin
-         if (l_v) begin lb[rq] <= l_data; lt[rq] <= l_a; lv[rq] <= 1'b1; l_req <= 1'b0; end
-      end else if (busy && (need0 || need1)) begin
-         l_req <= 1'b1;
-         l_a   <= need0 ? want0 : want1;
-         rq    <= need0 ? sel : !sel;
-         lv[need0 ? sel : !sel] <= 1'b0;
+      if (reset) begin cv <= 2'b00; out <= 1'b0; drp <= 1'b0; end
+      else begin
+         if (kill) cv <= 2'b00;
+         if (c_req && c_ack) begin
+            out <= 1'b1; drp <= 1'b0; rq_a <= c_a; rq_s <= c_a[0];
+            cv[c_a[0]] <= 1'b0;
+         end else if (out && c_v) begin
+            out <= 1'b0;
+            if (!drp && !kill) begin cb[rq_s] <= c_data; ct[rq_s] <= rq_a; cv[rq_s] <= 1'b1; end
+         end
+         if (kill && out && !c_v) drp <= 1'b1;
       end
+      if (!reset && c_v && !out) $fatal(1, "ts_fill: a chunk answered with no request in flight");
    end
 endmodule
 `default_nettype wire

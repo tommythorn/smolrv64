@@ -1,50 +1,62 @@
 `default_nettype none
-// ts_store: the trace store's read and fill sides, for out-of-context area and timing and the unit
-// bench (core/tb_ts_store.v); nothing in the core instantiates it. docs/PLAN-2026-12-08-trace-cache.md
-// is the design: 2-way set-associative blocks of eight uops, one block per URAM row, tags read in
-// sequence with the rows.
+// ts_store: the trace store's read side, fill write and delivery (docs/PLAN-2026-12-08-trace-cache.md,
+// "The POR's store in RTL" and "Integration"). 2-way set-associative blocks of eight uops, one block
+// per URAM row, tags read in sequence with the rows.
 //
-// A trace is keyed by its start address A (VA[38:1], halfwords) and the context ctx (ASID, privilege,
-// the decode-state bits). Set = A[SB-1:0] ^ A[2SB-1:SB], tag = A[VW-1:SB]: the pair gives A back, so a
-// tag hit is exact. Its row is {set, way}.
+// A trace is keyed by its start address A (VA[38:1], halfwords) and the context ctx (the epoch,
+// privilege, FS and VS off). Set = A[SB-1:0] ^ A[2SB-1:SB], tag = A[VW-1:SB]: the pair gives A back,
+// so a tag hit is exact. Its row is {set, way}.
 //
-// A row (576 bits): NU uops of UW bits, then n-1 (3), stop (1), the taken successor's A (VW), the
-// not-taken successor's A (VW). A trace ending in an unconditional direct jump has both successors
-// equal; one ending in an indirect jump, a trap or a serialising instruction has stop set: the core
-// redirects after it.
+// A row (576 bits): NU uops of UW bits, then n-1 (3), a spare bit, the taken successor's A (VW: a
+// branch's or a JAL's target), and the row's own A (VW). A uop is {gc, kind, last, page offset, RVC,
+// the instruction}; the not-taken successor is the last instruction's fall-through.
 //
 //   issue    cur, the next row, goes to the URAM; pred[cur], a block RAM whose address register IS
 //            cur's D input, names the row after it, one cycle later. That is the next-row loop, and it
 //            predicts the way too.
-//   arrive   a row's data RL cycles after its issue. Its successor's A, chosen by dir (the direction
-//            predictor's answer for the branch ending this trace), starts a tag lookup.
+//   P        a row's data RL cycles after its issue. Its last instruction's address goes to the row
+//            predictor (ts_pred), which reads its tables.
+//   arrive   a cycle later the predictor's answer picks the row's successor (the taken target, the
+//            fall-through, or a predicted jalr target), and a tag lookup of it starts.
 //   confirm  a cycle after it arrives, the row is checked against the lookup its predecessor started:
 //            the same row, or a restart at the lookup's row (training pred[predecessor]) or a miss.
-//            The first row after a restart came from a lookup and needs no check.
-//   deliver  confirmed rows wait in an FD-deep FIFO; dispatch takes uops 0-3, then 4-7 of a row.
+//            The first row after a restart came from a lookup and needs no check. A row that fails
+//            undoes its prediction (undo).
+//   deliver  confirmed rows wait in an FD-deep FIFO with their prediction; dispatch takes uops 0-3,
+//            then 4-7 of a row.
 //
 // A redirect squashes everything and looks its address up. A miss stops the store and reports the
-// key; the fill path builds the row and writes it (fw_en), and the core's next redirect (with
-// redir_link: "the successor of the row just filled") trains the filled row's prediction.
+// address; the fill builds the row and writes it (fw_en), and the store looks the address up again.
+// scrub clears every tag (the epoch wrapped); a redirect meanwhile waits for it.
 module ts_store #(
-   parameter integer RL = 3,      // URAM read latency, address register included
-   parameter integer SB = 13,     // set bits: 8 K sets x 2 ways = 16 K rows
-   parameter integer VW = 38,     // a trace's start address: VA[38:1]
-   parameter integer CW = 19,     // context: ASID 16, privilege, FS and VS off
-   parameter integer UW = 62,     // uop bits
-   parameter integer NU = 8,      // uops per row
-   parameter integer FD = 8       // delivery FIFO rows
+   parameter integer RL  = 3,      // URAM read latency, address register included
+   parameter integer SB  = 13,     // set bits: 8 K sets x 2 ways = 16 K rows
+   parameter integer VW  = 38,     // a trace's start address: VA[38:1]
+   parameter integer CW  = 12,     // context: the epoch, privilege, FS and VS off
+   parameter integer UW  = 62,     // uop bits
+   parameter integer NU  = 8,      // uops per row
+   parameter integer FD  = 8,      // delivery FIFO rows
+   parameter integer PDW = 32      // the row predictor's details
 ) (
    input  wire               clk,
    input  wire               reset,
    input  wire [CW-1:0]      ctx,
+   input  wire               scrub,
    // a redirect: the address whose trace to fetch
    input  wire               redir,
    input  wire [VW-1:0]      redir_a,
    input  wire               redir_link,    // redir_a is the successor of the row just filled
-   // the direction of the trace-ending branch of the row arriving now (ar_v)
-   output wire               ar_v,
-   input  wire               dir,
+   // the row predictor (ts_pred)
+   output wire [VW-1:0]      p_last,        // P: the next row's last instruction's last halfword
+   output wire               ar_v,          // a row arrives and stands
+   output reg  [2:0]         a_kind,        // ...its last instruction's kind
+   output reg  [VW-1:0]      a_fall,        // ...and fall-through
+   input  wire               a_tk,
+   input  wire [VW-1:0]      a_tgt,
+   input  wire [PDW-1:0]     a_pdet,
+   output wire               undo,          // the row that arrived last cycle did not stand
+   input  wire               inv_v,         // drop the trace in this row
+   input  wire [SB:0]        inv_row,
    // a miss: the store waits for the fill or a redirect
    output reg                miss,
    output reg  [VW-1:0]      miss_a,
@@ -58,42 +70,61 @@ module ts_store #(
    output wire               u_first,       // uops 0-3 of a trace
    output wire               u_last,        // the trace's last uops
    output wire [VW-1:0]      u_a,           // the trace's start address
+   output wire [SB:0]        u_row,         // ...its row
+   output wire               u_tk,          // its last instruction is predicted to leave the sequence...
+   output wire [VW-1:0]      u_tgt,         // ...to here
+   output wire [PDW-1:0]     u_pdet,        // ...with these details
    input  wire               u_take
 );
    localparam integer TG = VW - SB;                       // tag bits
    localparam integer RB = SB + 1;                        // row bits: {set, way}
    localparam integer EW = 1 + CW + TG;                   // a tag entry: {valid, ctx, tag}
    localparam integer UB = NU * UW;                       // 496
-   localparam integer DW = VW + 3 + UB;                   // a FIFO entry: {start, n-1, uops}
+   localparam integer DW = RB + VW + 1 + VW + PDW + 3 + UB;   // a FIFO entry: {row, A, tk, tgt, pdet, n-1, uops}
    localparam integer FB = $clog2(FD);
+   localparam integer RS = RL + 1;                        // issue to arrival
+   localparam [2:0]   K_NONE = 3'd0, K_BR = 3'd1, K_JAL = 3'd2, K_CALLD = 3'd3;
+   initial if (UB + 4 + 2 * VW != 576) $fatal(1, "ts_store: a row is %0d bits, not 576", UB + 4 + 2 * VW);
 
    /* verilator lint_off UNUSEDSIGNAL */   // the set is the low 2*SB bits folded; the tag holds all of them
    function [SB-1:0] set_of(input [VW-1:0] a); set_of = a[SB-1:0] ^ a[2*SB-1:SB]; endfunction
    /* verilator lint_on UNUSEDSIGNAL */
 
-   // ---- the row's fields ----
-   wire [575:0]  q;                                       // the URAM's data, RL cycles after the issue
+   // ---- the row's fields: at P (the URAM's data) and at arrival (q) ----
+   wire [575:0]  qp_d;                                    // the URAM's data, RL cycles after the issue
+   wire [2:0]    p_n1  = qp_d[UB+2:UB];
+   wire [VW-1:0] p_a   = qp_d[UB+4+VW +: VW];
+   wire [UW-1:0] p_lu  = qp_d[p_n1 * UW +: UW];           // the last uop
+   wire [10:0]   p_off = p_lu[41:31];
+   wire          p_rvc = p_lu[30];
+   wire [VW-1:0] p_ins = {p_a[VW-1:11], p_off};           // the last instruction's first halfword
+   assign p_last = p_ins + {{(VW-1){1'b0}}, !p_rvc};
+   reg  [575:0]  q;
    wire [2:0]    q_n1  = q[UB+2:UB];
-   wire          q_stop = q[UB+3];
-   wire [VW-1:0] q_at  = q[UB+4+VW-1:UB+4];
-   wire [VW-1:0] q_an  = q[UB+4+2*VW-1:UB+4+VW];
+   wire [VW-1:0] q_at  = q[UB+4 +: VW];
+   wire [VW-1:0] q_a   = q[UB+4+VW +: VW];
 
    // ---- issue state ----
    reg  [RB-1:0] cur;                                     // the next row to issue
    reg           cv, cur_head;
-   reg  [VW-1:0] head_a;                                  // the first row after a restart: its start address
    reg  [RB:0]   nx;                                      // pred[cur]: {valid, row}
 
-   // ---- in flight: issued rows, RL stages ----
-   reg  [RL-1:0] sv;                                      // a row in flight
-   reg  [RL-1:0] sh;                                      // it is the first row after a restart
-   reg  [RB-1:0] sp [0:RL-1];                             // its row
+   // ---- in flight: issued rows, RS stages ----
+   reg  [RS-1:0] sv;                                      // a row in flight
+   reg  [RS-1:0] sh;                                      // it is the first row after a restart
+   reg  [RB-1:0] sp [0:RS-1];                             // its row
    wire          squash;                                  // a confirm failed: every younger row dies
-   assign ar_v   = sv[RL-1] && !squash && !redir;
+   reg           scr;                                     // scrubbing
+   assign ar_v   = sv[RS-1] && !squash && !redir && !scr;
+
+   // ---- the arriving row's successor and prediction ----
+   wire [VW-1:0] succ = a_kind == K_BR ? (a_tk ? q_at : a_fall)
+                      : a_kind == K_JAL || a_kind == K_CALLD ? q_at
+                      : a_kind == K_NONE ? a_fall : a_tgt;
 
    // ---- the tag lookup: L0 request, L1 tag RAMs read, then ex ----
-   wire          lk_int = ar_v && !q_stop;                // the arriving row's successor
-   wire [VW-1:0] l0_a   = redir ? redir_a : dir ? q_at : q_an;
+   reg           rf;                                      // look the filled address up again
+   wire [VW-1:0] l0_a   = redir ? redir_a : rf ? miss_a : succ;
    reg           l1_v, l1_train;
    reg  [VW-1:0] l1_a;
    reg  [RB-1:0] l1_prev;
@@ -123,11 +154,10 @@ module ts_store #(
    // ---- confirm: the arrived row, a cycle later ----
    reg           qd_v, qd_head;
    reg  [RB-1:0] qd_row;
-   reg  [VW-1:0] qd_a;                                    // a head row's start address
-   reg  [2:0]    qd_n1;
-   reg  [UB-1:0] qd_u;
+   reg  [DW-RB-1:0] qd_e;                                 // its FIFO entry but the row
    wire          qd_ok  = qd_head || (ex_v && ex_hit && ex_row == qd_row);
    assign squash        = qd_v && !qd_ok;
+   assign undo          = squash;
    wire          push   = qd_v && qd_ok;
    wire          idle   = sv == 0 && !qd_v && !cv;        // nothing issued or waiting to be
    wire          ex_act = ex_v && (squash || idle) && !redir;           // no row matched: act on ex
@@ -142,7 +172,7 @@ module ts_store #(
    integer       k, inflight;
    always @* begin
       inflight = 0;
-      for (k = 0; k < RL; k = k + 1) inflight = inflight + {31'd0, sv[k]};
+      for (k = 0; k < RS; k = k + 1) inflight = inflight + {31'd0, sv[k]};
    end
    wire          credit = {{(31-FB){1'b0}}, f_cnt} + inflight + {31'd0, qd_v} < FD;
    wire          iss    = cv && credit && !squash && !redir;
@@ -151,20 +181,22 @@ module ts_store #(
    always @(posedge clk) begin
       nx       <= pred[cur_d];
       cur      <= cur_d;
-      cv       <= !reset && cv_d;
+      cv       <= !reset && !scr && cv_d;
       cur_head <= restart || (cur_head && !iss);
-      if (restart) head_a <= ex_a;
    end
 
-   // ---- the rows: RL cycles from the issue to the data ----
+   // ---- the rows: RL cycles from the issue to P, one more to arrival ----
    reg  [RB-1:0] raddr;
    integer i;
    always @(posedge clk) begin
       raddr <= cur;
-      sv    <= reset || squash || redir ? {RL{1'b0}} : {sv[RL-2:0], iss};
-      sh    <= {sh[RL-2:0], cur_head};
+      sv    <= reset || squash || redir || scr ? {RS{1'b0}} : {sv[RS-2:0], iss};
+      sh    <= {sh[RS-2:0], cur_head};
       sp[0] <= cur;
-      for (i = 1; i < RL; i = i + 1) sp[i] <= sp[i-1];
+      for (i = 1; i < RS; i = i + 1) sp[i] <= sp[i-1];
+      q      <= qp_d;
+      a_kind <= p_lu[45:43];
+      a_fall <= p_last + 1'b1;
    end
 
    // the fill's row and its tag
@@ -202,7 +234,7 @@ module ts_store #(
       .WRITE_MODE_B        ( "read_first" )
    ) u_rows (
       .dbiterrb       ( ),
-      .doutb          ( q ),
+      .doutb          ( qp_d ),
       .sbiterrb       ( ),
       .addra          ( fw_row ),
       .addrb          ( raddr ),
@@ -226,17 +258,37 @@ module ts_store #(
       qp[0] <= rows[raddr];
       for (i = 1; i < RL - 1; i = i + 1) qp[i] <= qp[i-1];
    end
-   assign q = qp[RL-2];
+   assign qp_d = qp[RL-2];
 `endif
 
-   // ---- the lookup pipeline, confirm and miss ----
+   // ---- the scrub: every set's tags cleared, a set a cycle; a redirect meanwhile waits ----
+   reg  [SB-1:0] scr_set;
+   reg           pend;
+   reg  [VW-1:0] pend_a;
+   wire          scr_end = scr && scr_set == {SB{1'b1}};
    always @(posedge clk) begin
-      l1_v     <= !reset && (redir || (lk_int && !squash));
-      l1_a     <= l0_a;
-      l1_train <= redir ? redir_link : 1'b1;
-      l1_prev  <= redir ? last_fill : sp[RL-1];
-      if (reset || redir || squash || use_ex) ex_v <= 1'b0;
-      if (l1_v && !redir && !squash) begin
+      if (reset) begin scr <= 1'b0; pend <= 1'b0; end
+      else begin
+         if (scrub) begin scr <= 1'b1; scr_set <= {SB{1'b0}}; end
+         else if (scr) begin scr <= !scr_end; scr_set <= scr_set + 1'b1; end
+         // the scrub's own redirect (it comes with one: nothing else restarts the store) and any later
+         // one wait for its end
+         if ((scrub || scr) && redir) begin pend <= 1'b1; pend_a <= redir_a; end
+         else if (scr_end) pend <= 1'b0;
+         if (scrub && !redir) $fatal(1, "ts_store: a scrub with no redirect");
+      end
+   end
+
+   // ---- the lookup pipeline, confirm and miss ----
+   wire          lk_int = ar_v;                           // the arriving row's successor
+   always @(posedge clk) begin
+      rf       <= !reset && !redir && fw_en;
+      l1_v     <= !reset && (scr ? scr_end && (pend || redir) : redir || rf || (lk_int && !squash));
+      l1_a     <= scr ? (redir ? redir_a : pend_a) : l0_a;
+      l1_train <= scr ? 1'b0 : redir ? redir_link : !rf;
+      l1_prev  <= redir ? last_fill : sp[RS-1];
+      if (reset || redir || squash || use_ex || scr) ex_v <= 1'b0;
+      if (l1_v && !redir && !squash && !scr) begin
          ex_v     <= 1'b1;
          ex_hit   <= h0 || h1;
          ex_row   <= {set_of(l1_a), h1};
@@ -246,11 +298,9 @@ module ts_store #(
          ex_prev  <= l1_prev;
       end
       qd_v    <= !reset && ar_v;
-      qd_head <= sh[RL-1];
-      qd_row  <= sp[RL-1];
-      qd_n1   <= q_n1;
-      qd_u    <= q[UB-1:0];
-      qd_a    <= head_a;
+      qd_head <= sh[RS-1];
+      qd_row  <= sp[RS-1];
+      qd_e    <= {q_a, succ != a_fall, succ, a_pdet, q_n1, q[UB-1:0]};
       miss    <= lk_miss;
       if (lk_miss) begin
          miss_a <= ex_a;
@@ -260,13 +310,17 @@ module ts_store #(
          mp_train <= ex_train;
          mp_prev  <= ex_prev;
       end
-      mp <= !reset && !redir && (lk_miss || (mp && !fw_en));
+      mp <= !reset && !redir && !scr && (lk_miss || (mp && !fw_en));
       if (fw_en) last_fill <= fw_row;
       if (fw_en && !mp) $fatal(1, "ts_store: a fill with no miss waiting for it");
    end
-   // one write port each
-   always @(posedge clk) if (fw_en && !mp_way) tag0[mp_set] <= mp_key;
-   always @(posedge clk) if (fw_en &&  mp_way) tag1[mp_set] <= mp_key;
+   // one write port each: the fill, else the scrub, else an inside branch's drop
+   wire          tw0  = fw_en ? !mp_way : scr || (inv_v && !inv_row[0]);
+   wire          tw1  = fw_en ?  mp_way : scr || (inv_v &&  inv_row[0]);
+   wire [SB-1:0] tw_s = fw_en ? mp_set : scr ? scr_set : inv_row[RB-1:1];
+   wire [EW-1:0] tw_d = fw_en ? mp_key : {EW{1'b0}};
+   always @(posedge clk) if (tw0) tag0[tw_s] <= tw_d;
+   always @(posedge clk) if (tw1) tag1[tw_s] <= tw_d;
    wire          lru_we = fw_en || (l1_v && (h0 || h1));
    wire [SB-1:0] lru_ix = fw_en ? mp_set : set_of(l1_a);
    wire          lru_d  = fw_en ? !mp_way : !h1;
@@ -282,13 +336,13 @@ module ts_store #(
    reg           ph;                                      // uops 4-7 of the head row next
    wire [DW-1:0] fh  = fifo[f_rp];
    wire [2:0]    fn1 = fh[UB+2:UB];
-   always @(posedge clk) if (push) fifo[f_wp] <= {qd_head ? qd_a : ex_a, qd_n1, qd_u};
+   always @(posedge clk) if (push) fifo[f_wp] <= {qd_row, qd_e};
    assign u_v     = f_cnt != 0;
    assign u_uops  = ph ? fh[UB-1:UB/2] : fh[UB/2-1:0];
    assign u_n1    = ph || !fn1[2] ? fn1[1:0] : 2'd3;
    assign u_first = !ph;
    assign u_last  = ph || !fn1[2];
-   assign u_a     = fh[DW-1:UB+3];
+   assign {u_row, u_a, u_tk, u_tgt, u_pdet} = fh[DW-1:UB+3];
    wire          pop = u_take && u_last;
    always @(posedge clk) begin
       if (reset || redir) begin

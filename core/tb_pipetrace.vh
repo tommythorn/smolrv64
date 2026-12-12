@@ -134,6 +134,9 @@
       input dummy;
       begin
          if (dut.core.fe.redirect)                                 fetch_k = 4'd0;
+`ifdef SMOLRV64_TS
+         else                                                      fetch_k = 4'd11;   // the trace store: unclassified
+`else
          else if (!dut.core.fe.u_fetch.imem_ok) begin
             if (dut.core.fe.u_ring.freeze)                         fetch_k = 4'd1;
             else if (!dut.core.fe.u_ring.xlate_ok)                 fetch_k = 4'd2;
@@ -147,6 +150,7 @@
          else if (dut.core.fe.u_fetch.reject)                      fetch_k = 4'd9;
          else if (dut.core.fe.u_fetch.bytes_late)                  fetch_k = 4'd10;
          else                                                      fetch_k = 4'd11;
+`endif
       end
    endfunction
    function [8*12-1:0] fetch_name;

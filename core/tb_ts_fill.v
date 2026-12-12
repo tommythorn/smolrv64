@@ -1,35 +1,40 @@
 // tb_ts_fill: the trace store's fill side (ts_fill.v) against an oracle over a random program.
 //
-// The program mixes addi, c.addi, beq, jal and jalr across a page boundary, so instructions straddle
-// lines and traces end at the page. Branches and jumps target instruction starts; the predictor's
-// direction is a hash of the branch's address. Lines come back after a random delay. From a random
-// start the fill builds traces back to back; every row is checked against the oracle's trace: the
-// count, each uop's expanded instruction, RVC bit, page offset and last bit, stop and both
-// successors, and the successor the fill goes on to.
+// The program mixes addi, c.addi, beq, jal and a return (jalr x0, 0(x1)) across a page boundary, so
+// instructions straddle chunks and traces end at the page. Branches and jumps target instruction
+// starts; the bimodal direction is a hash of the branch's last halfword. Translations are refused at
+// random; in some starts the second page faults, at random cycles, as walks complete. Chunks come
+// back in order after a random delay, one at a time, and after a kill as garbage. Each start builds
+// one row, checked against the oracle's trace: the count, each uop's instruction, kind, RVC bit, page
+// offset and last bit, the taken successor (but an indirect jump's) and the row's own address; or, when the first
+// instruction faults, the fault op (its address, fault_hi) with the iMMU held at the faulting
+// halfword. Random kills interrupt builds; the faulting page changes only with a kill.
 `timescale 1ns/1ps
 module tb;
    localparam integer VW = 38, UW = 62, NU = 8, UB = NU * UW;
    localparam integer NI = 1400;                     // instructions
    localparam integer BASE = 'h1800 / 2;             // halfword address of the first; the page ends at 'h2000
+   localparam integer FP = 'h2000 / 4096;            // the page that may fault (a halfword's page: >> 11)
    reg clk = 0, reset = 1;
    always #5 clk = !clk;
 
-   reg              start = 0, kill = 0, l_v = 0;
+   reg              start = 0, kill = 0, c_v = 0, c_ack, x_ok, x_fault;
    reg  [VW-1:0]    start_a = 0;
-   reg  [511:0]     l_data = 0;
-   wire             l_req, fw_en, nx_stop;
-   wire [VW-6:0]    l_a;
-   wire [VW-1:0]    br_a, nx_a;
+   reg  [127:0]     c_data = 0;
+   wire             c_req, fw_en, fault, fault_hi;
+   wire [VW-4:0]    c_a;
+   wire [VW-1:0]    br_a, x_a, fault_a;
    wire [575:0]     fw_data;
    reg              br_taken;
    ts_fill #(.VW(VW), .UW(UW), .NU(NU)) dut (
       .clk(clk), .reset(reset), .fs_off(1'b0), .vs_off(1'b0), .start(start), .start_a(start_a), .kill(kill),
-      .l_req(l_req), .l_a(l_a), .l_v(l_v), .l_data(l_data), .br_a(br_a), .br_taken(br_taken),
-      .fw_en(fw_en), .fw_data(fw_data), .nx_a(nx_a), .nx_stop(nx_stop));
+      .x_a(x_a), .x_ok(x_ok), .x_fault(x_fault), .c_req(c_req), .c_a(c_a), .c_ack(c_ack), .c_v(c_v),
+      .c_data(c_data), .br_a(br_a), .br_taken(br_taken),
+      .fw_en(fw_en), .fw_data(fw_data), .fault(fault), .fault_hi(fault_hi), .fault_a(fault_a));
 
    // ---- the program ----
    reg [15:0]   mem [0:65535];                       // halfwords
-   integer      at [0:NI-1], kind [0:NI-1], len [0:NI-1], tgi [0:NI-1];   // kind: 0 addi, 1 c.addi, 2 beq, 3 jal, 4 jalr
+   integer      at [0:NI-1], kind [0:NI-1], len [0:NI-1], tgi [0:NI-1];   // kind: 0 addi, 1 c.addi, 2 beq, 3 jal, 4 ret
    reg [31:0]   exp [0:NI-1];
    integer      idx_of [integer];                     // halfword address -> instruction
    function automatic [31:0] encb(input integer off);
@@ -51,6 +56,8 @@ module tb;
       for (i = 0; i < NI; i = i + 1) begin
          r = int'($urandom % 100);
          kind[i] = r < 40 ? 0 : r < 70 ? 1 : r < 85 ? 2 : r < 95 ? 3 : 4;
+         if (a == FP * 2048 - 2) kind[i] = 1;          // a c.addi, then an addi straddling into the
+         if (a == FP * 2048 - 1) kind[i] = 0;          // faulting page
          len[i] = kind[i] == 1 ? 1 : 2;
          at[i] = a; idx_of[a] = i; a = a + len[i];
       end
@@ -71,80 +78,120 @@ module tb;
       end
    end
 
-   // ---- lines, after a random delay ----
-   integer wait_l = -1, j;
+   // ---- translation: refused at random; the faulting page's walks complete at random cycles ----
+   reg flt = 0;                                      // this start's second page faults
+   always @(negedge clk) begin
+      x_fault = flt && (int'(x_a) >> 11) == FP && ($urandom % 3 == 0);
+      x_ok    = !(flt && (int'(x_a) >> 11) == FP) && ($urandom % 5 != 0);
+      c_ack   = $urandom % 4 != 0;
+   end
+
+   // ---- chunks, in order, after a random delay; garbage after a kill ----
+   integer wait_c = -1, j;
+   reg          busy_c = 0, killed = 0;
+   reg [VW-4:0] ca;
    always @(posedge clk) begin
-      l_v <= 1'b0;
-      if (l_req && !l_v) begin
-         if (wait_l < 0) wait_l <= int'($urandom % 6);
-         else if (wait_l == 0) begin
-            for (j = 0; j < 32; j = j + 1) l_data[j*16 +: 16] <= mem[{l_a, 5'd0} + j];
-            l_v <= 1'b1; wait_l <= -1;
-         end else wait_l <= wait_l - 1;
+      c_v <= 1'b0;
+      if (kill) killed <= 1'b1;
+      if (c_req && c_ack) begin
+         if (busy_c) $fatal(1, "tb: a second chunk request in flight");
+         busy_c <= 1'b1; ca <= c_a; killed <= 1'b0; wait_c <= int'($urandom % 6);
+      end else if (busy_c) begin
+         if (wait_c == 0) begin
+            for (j = 0; j < 8; j = j + 1) c_data[j*16 +: 16] <= killed || kill ? 16'hdead : mem[16'({ca, 3'd0} + j)];
+            c_v <= 1'b1; busy_c <= 1'b0;
+         end else wait_c <= wait_c - 1;
       end
    end
 
-   // ---- the oracle: the trace from instruction s ----
-   integer o_n, o_stop, o_st, o_sn, o_nx;
+   // ---- the oracle: the row from instruction s ----
+   integer o_n, o_st, o_nx, o_cut, o_end;
    integer o_ix [0:NU-1];
+   function automatic [2:0] kd_of(input integer kk);  // ts_fill's K_*
+      kd_of = kk == 2 ? 3'd1 : kk == 3 ? 3'd2 : kk == 4 ? 3'd6 : 3'd0;
+   endfunction
+   function automatic integer pg_fault(input integer x);   // instruction x touches the faulting page
+      pg_fault = flt && ((at[x] >> 11) == FP || (len[x] == 2 && ((at[x] + 1) >> 11) == FP)) ? 1 : 0;
+   endfunction
    task automatic trace(input integer s);
-      integer x, last, fall, pg;
-      o_n = 0; x = s; last = 0;
-      while (!last) begin
-         o_ix[o_n] = x;
-         fall = at[x] + len[x];
-         pg = (fall >> 11) != (at[x] >> 11);
-         o_stop = kind[x] == 4;
-         last = o_stop || kind[x] == 3 || (kind[x] == 2 && dirf(at[x]) != 0) || o_n == NU - 1 || pg;
-         o_st = (kind[x] == 2 || kind[x] == 3) ? at[tgi[x]] : fall;
-         o_sn = kind[x] == 3 ? at[tgi[x]] : fall;
-         o_nx = (kind[x] == 3 || (kind[x] == 2 && dirf(at[x]) != 0)) ? at[tgi[x]] : fall;
-         o_n = o_n + 1;
-         x = x + 1;
+      integer x, last, fall, tk;
+      o_n = 0; x = s; last = 0; o_cut = 0; o_end = 0;
+      while (last == 0) begin
+         if (pg_fault(x) != 0) begin o_cut = 1; last = 1; end
+         else begin
+            o_ix[o_n] = x;
+            fall = at[x] + len[x];
+            tk = kind[x] == 3 || kind[x] == 4 || (kind[x] == 2 && dirf(at[x] + len[x] - 1) != 0) ? 1 : 0;
+            o_end = kind[x] == 4 ? 1 : 0;
+            last = tk != 0 || o_n == NU - 1 || (fall >> 11) != (at[x] >> 11) ? 1 : 0;
+            o_st = (kind[x] == 2 || kind[x] == 3) ? at[tgi[x]] : fall;
+            o_nx = tk != 0 && kind[x] != 4 ? at[tgi[x]] : fall;
+            o_n = o_n + 1;
+            x = x + 1;
+         end
       end
    endtask
 
-   integer cyc = 0, rows = 0, starts = 0, cur, quiet = 0, k, ins;
+   integer cyc = 0, rows = 0, cuts = 0, faults = 0, kills = 0, starts = 0, cur, quiet = 0, k, ins, nt;
    reg [UW-1:0] u;
    task automatic fail(input string s);
       $display("TS-FILL-TB FAIL at cycle %0d, row %0d from %h: %s", cyc, rows, at[cur], s); $finish;
    endtask
+   // the next start: the next trace, or anywhere; after a kill the faulting page may change (in the
+   // core a translation changes only with one: the fill keeps its chunks from row to row)
+   task automatic restart(input integer t, input integer killed);
+      cur = t >= 0 ? t : int'($urandom % (NI - 50));
+      if (killed != 0) flt = $urandom % 4 == 0;
+      start = 1; start_a = VW'(at[cur]); starts = starts + 1;
+   endtask
    initial begin
       repeat (4) @(posedge clk);
       reset <= 0;
-      cur = int'($urandom % (NI - 50));
-      @(negedge clk); start = 1; start_a = VW'(at[cur]); starts = starts + 1;
-      @(negedge clk); start = 0;
+      @(negedge clk); restart(-1, 1);
       while (rows < 100000) begin
          @(negedge clk);
          cyc = cyc + 1; quiet = quiet + 1; kill = 0; start = 0;
          if (fw_en) begin
             quiet = 0;
             trace(cur);
+            if (o_n == 0) fail("a row where the fault op was due");
             if (int'(fw_data[UB+2:UB]) != o_n - 1) fail($sformatf("count %0d, expected %0d", fw_data[UB+2:UB] + 1, o_n));
-            if (fw_data[UB+3] != (o_stop != 0)) fail("stop");
-            if (!o_stop && int'(fw_data[UB+4 +: VW]) != o_st) fail("taken successor");
-            if (!o_stop && int'(fw_data[UB+4+VW +: VW]) != o_sn) fail("not-taken successor");
-            if (!o_stop && int'(nx_a) != o_nx) fail("the next trace");
+            if (int'(fw_data[UB+4+VW +: VW]) != at[cur]) fail("the row's address");
+            // (an indirect jump's successor is the predictor's: the row's is unused)
+            if (o_end == 0 && int'(fw_data[UB+4 +: VW]) != o_st) fail($sformatf("taken successor %h, expected %h", fw_data[UB+4 +: VW], o_st));
             for (k = 0; k < o_n; k = k + 1) begin
                u = fw_data[k*UW +: UW]; ins = o_ix[k];
-               if (u[29:0] != exp[ins][31:2]) fail($sformatf("uop %0d: %h, expected %h", k, {u[29:0], 2'b11}, exp[ins]));
+               if (kind[ins] == 1 ? u[15:0] != 16'h0085 : u[29:0] != exp[ins][31:2])
+                  fail($sformatf("uop %0d: %h, expected %h", k, u[29:0], exp[ins]));
                if (u[30] != (kind[ins] == 1)) fail($sformatf("uop %0d: rvc", k));
+               if (u[45:43] != kd_of(kind[ins])) fail($sformatf("uop %0d: kind %0d", k, u[45:43]));
                if (int'(u[41:31]) != (at[ins] & 'h7ff)) fail($sformatf("uop %0d: offset", k));
-               if (u[42] != (k == o_n - 1)) fail($sformatf("uop %0d: last", k));
+               if (u[42] != (k == o_n - 1 && o_cut == 0)) fail($sformatf("uop %0d: last", k));
             end
-            rows = rows + 1;
-            // go on with the next trace, unless it stops or leaves the program; now and then restart
-            if (o_stop || !idx_of.exists(o_nx) || idx_of[o_nx] > NI - 50 || $urandom % 50 == 0) begin
-               kill = 1;
+            rows = rows + 1; cuts = cuts + o_cut;
+            nt = o_cut != 0 || o_end != 0 || !idx_of.exists(o_nx) || $urandom % 50 == 0 ? -1 : idx_of[o_nx];
+            if (nt > NI - 50) nt = -1;
+            restart(nt, 0);
+         end else if (fault) begin
+            trace(cur);
+            if (o_n != 0) fail("a fault op where a row was due");
+            if (int'(fault_a) != at[cur]) fail("the fault op's address");
+            if (fault_hi != ((at[cur] >> 11) != FP)) fail("fault_hi");
+            if (!fault_hi && int'(x_a) != at[cur]) fail("the iMMU not held at the fault");
+            if ($urandom % 4 == 0) begin
+               quiet = 0; faults = faults + 1; kill = 1;
                @(negedge clk); cyc = cyc + 1; kill = 0;
-               cur = int'($urandom % (NI - 50));
-               start = 1; start_a = VW'(at[cur]); starts = starts + 1;
-            end else cur = idx_of[o_nx];
+               restart(-1, 1);
+            end
+         end else if ($urandom % 200 == 0) begin
+            kill = 1; kills = kills + 1;
+            @(negedge clk); cyc = cyc + 1; kill = 0;
+            restart(-1, 1);
          end
          if (quiet > 500) fail("no row for 500 cycles");
       end
-      $display("TS-FILL-TB PASS: %0d rows from %0d starts in %0d cycles", rows, starts, cyc);
+      $display("TS-FILL-TB PASS: %0d rows (%0d cut at a fault) from %0d starts in %0d cycles; %0d fault ops, %0d kills",
+               rows, cuts, starts, cyc, faults, kills);
       $finish;
    end
 endmodule

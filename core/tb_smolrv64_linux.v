@@ -17,6 +17,12 @@
 `include "smolrv64_tags.vh"           // the queue sizes FWD-SIM and DEPLD-SIM walk (SMOLRV64_LQB, SMOLRV64_SQB)
 `include "smolrv64_areg.vh"
 `include "smolrv64_width.vh"
+// the fetch PC the progress lines print: the trace store's next instruction, or fetch's PC
+`ifdef SMOLRV64_TS
+ `define TB_FPC dut.core.fe.ts_npc
+`else
+ `define TB_FPC dut.core.fe.u_fetch.pc_q
+`endif
 module tb;
    localparam integer IW = `SMOLRV64_IW;     // the core's width (the same define sets its IW)
 `include "smolrv64_credits.vh"               // the dispatch credits' indices (CR_*), at this width
@@ -679,6 +685,7 @@ module tb;
    // tag is btag() at RB=7, TAGW=12; an entry's sits above {type, target[38:1]}.
    reg [63:0] bt_n, bt_car, bt_dup, bt_stale;
    initial begin bt_n = 0; bt_car = 0; bt_dup = 0; bt_stale = 0; end
+`ifndef SMOLRV64_TS
    wire [63:0] bt_a   = 64'($signed(dut.core.fe.u_bp.t_last));   // a PC's sign extension
    wire [11:0] bt_tag = bt_a[22:11] ^ bt_a[34:23] ^ {11'd0, bt_a[63]};
    wire [1:0]  bt_now;
@@ -703,6 +710,7 @@ module tb;
       if (dut.core.fe.u_bp.tw_v & ~dut.core.fe.u_bp.tr_hit & (|bt_now))   bt_dup   <= bt_dup + 1;
       if (dut.core.fe.u_bp.tr_hit & ~|(dut.core.fe.u_bp.tm & bt_now))     bt_stale <= bt_stale + 1;
    end
+`endif
    // +trace_out=<file>: every retired PC (the core's 40-bit form), in order, one hex word a line --
    // the correct path the oracle frontend replays (-DSMOLRV64_ORACLE_FE +oracle=<file>; the commit
    // ports are the head row's positions, in program order)
@@ -1635,6 +1643,7 @@ module tb;
          iw_wp = iw_wp + 1; iw_n = iw_n + 1;
       end
    end
+`ifndef SMOLRV64_TS
    always @(posedge clk) if (!reset && meas && dut.core.fe.u_ring.rg_cnt == 0 && !dut.core.fe.u_ring.freeze) begin
       if (!dut.core.fe.u_ring.xlate_ok)                               fe_mmu  <= fe_mmu + 1;
       else if (!dut.core.fe.u_ring.inpg)                              fe_page <= fe_page + 1;
@@ -1642,6 +1651,7 @@ module tb;
       else if (dut.core.fe.u_ring.rg_infl != 0)                       fe_infl <= fe_infl + 1;
       else                                                            fe_oth  <= fe_oth + 1;
    end
+`endif
    initial begin fr_req = 0; fr_hw = 0; fr_tk = 0; fr_nt = 0; fr_drop = 0; fr_rft = 0; fr_rmid = 0;
                  fr_pqfull = 0; fr_rgfull = 0; end
    // TRAIN-SIM: the trainings (smolrv64_core's training queue: its head trains once its CTI is
@@ -1653,6 +1663,7 @@ module tb;
       if (dut.core.res_v) tr_n <= tr_n + 1;
       tr_drops <= tr_drops + 64'(dut.core.tr_drop);
    end
+`ifndef SMOLRV64_TS
    wire fr_open = ~dut.core.fe.u_ring.freeze & dut.core.fe.u_ring.xlate_ok & dut.core.fe.u_ring.inpg;
    wire fr_rej  = dut.core.fe.f_rej;
    always @(posedge clk) if (!reset && meas) begin
@@ -1670,6 +1681,7 @@ module tb;
       if (fr_open & ~dut.core.fe.pq_room)                    fr_pqfull <= fr_pqfull + 1;
       if (fr_open & dut.core.fe.pq_room & ~dut.core.fe.u_ring.ic_req) fr_rgfull <= fr_rgfull + 1;
    end
+`endif
 
    // +tohost=<hex addr>: a bare-metal program's EXIT, the riscv-tests convention (tohost =
    // code<<1 | 1, an 8-byte store). The run ends there instead of spinning to +cycles, and the
@@ -1690,6 +1702,7 @@ module tb;
    // bundle register, the queue, the IR and dispatch.
    reg fe_tr_on;
    initial fe_tr_on = $test$plusargs("fe_trace");
+`ifndef SMOLRV64_TS
    always @(posedge clk) if (!reset && fe_tr_on && trace_on)
       $display("FE c=%0d pc=%h avail=%0d ok=%b mk=%b adv=%0d taken=%b rej=%b pq=%0d fire=%b pb=%b q=%0d room=%b ir=%b disp=%b red=%b",
                c, dut.core.fe.u_fetch.pc_q, dut.core.fe.imem_avail, dut.core.fe.imem_ok,
@@ -1697,6 +1710,23 @@ module tb;
                dut.core.fe.f_rej, dut.core.fe.pq_cnt, dut.core.fe.fire, dut.core.fe.pb_v,
                dut.core.fe.q_cnt, dut.core.fe.q_room,
                dut.core.s_v, dut.core.s_takev, dut.core.fe.redirect);
+`endif
+   // +ts_trace: the trace store each cycle inside +trace_from/+trace_to -- the restart, the store's
+   // lookup pipeline, its FIFO and the bundle taken, the fill and its chunk requests
+`ifdef SMOLRV64_TS
+   reg ts_tr_on;
+   initial ts_tr_on = $test$plusargs("ts_trace");
+   always @(posedge clk) if (!reset && ts_tr_on && trace_on)
+      $display("TS c=%0d red=%b frz=%b npc=%h | l1=%b@%h ex=%b hit=%b sv=%b cv=%b ar=%b sq=%b rs=%b miss=%b mp=%b fw=%b | fifo=%0d uv=%b a=%h n1=%0d last=%b take=%b fire=%b irq=%b | fill busy=%b pc=%h n=%0d flt=%b xa=%h xok=%b req=%b ack=%b ca=%h cv=%b out=%b",
+               c, dut.core.fe.redirect, dut.core.fe.imem_freeze, dut.core.fe.ts_npc,
+               dut.core.fe.u_ts.l1_v, dut.core.fe.u_ts.l1_a, dut.core.fe.u_ts.ex_v, dut.core.fe.u_ts.ex_hit,
+               dut.core.fe.u_ts.sv, dut.core.fe.u_ts.cv, dut.core.fe.s_ar, dut.core.fe.u_ts.squash, dut.core.fe.u_ts.restart,
+               dut.core.fe.s_miss, dut.core.fe.u_ts.mp, dut.core.fe.f_fw,
+               dut.core.fe.u_ts.f_cnt, dut.core.fe.s_uv, dut.core.fe.s_ua, dut.core.fe.s_un1, dut.core.fe.s_ul, dut.core.fe.s_take,
+               dut.core.fe.fire, dut.core.fe.irq_pres,
+               dut.core.fe.u_tf.busy, dut.core.fe.u_tf.pc, dut.core.fe.u_tf.n, dut.core.fe.u_tf.fault, dut.core.fe.f_xa,
+               dut.core.fe.imem_xlate_ok, dut.core.fe.ic_req, dut.core.fe.ic_ack, dut.core.fe.f_ca, dut.core.fe.ic_valid, dut.core.fe.u_tf.out);
+`endif
 
    // +mq_trace: M's fill and the load queue each cycle inside +trace_from/+trace_to -- M's op, what
    // M takes (an arrival or a lane's bypass), the lanes' addresses, the arrivals waiting, the load
@@ -1811,6 +1841,7 @@ module tb;
                      $display("tb: restart fr_v=%b fr_rob=%0d walk run=%b end=%b kill=%b age=%0d fpu_dead=%b rob v[head]=%b done[head]=%b",
                               dut.core.fr_v, dut.core.fr_rob, dut.core.u_rob.wl_run, dut.core.u_rob.wl_end, dut.core.rob_kd_v,
                               dut.core.kd_age, dut.core.fpu_dead, dut.core.u_rob.v[dut.core.u_rob.hsx], dut.core.u_rob.done[dut.core.u_rob.hsx]);
+`ifndef SMOLRV64_TS
                      $display("tb: fetch: I$ st=%0d door=%b s1=%b sk=%b f_l2=%b pf=%b%b%b inv=%b%b hold=%b | ring cnt=%0d resv=%0d infl=%0d drop=%0d ic_req=%b xlate_ok=%b inpg=%b pq_room=%b | walk_hold=%b wk_e=%0d immu_ready=%b irq_inject=%b strad=%b rob_empty=%b",
                               dut.u_icache.st, dut.u_icache.door, dut.u_icache.s1_v, dut.u_icache.sk_v, dut.u_icache.f_l2,
                               dut.u_icache.pf_val, dut.u_icache.pf_want, dut.u_icache.pf_infl, dut.u_icache.inv_pend, dut.u_icache.inv_busy,
@@ -1819,6 +1850,15 @@ module tb;
                               dut.core.fe.u_ring.xlate_ok, dut.core.fe.u_ring.inpg, dut.core.fe.u_ring.pq_room,
                               dut.core.walk_hold, $countones(dut.core.wk_e), dut.core.immu_ready, dut.core.irq_inject,
                               dut.core.fe.u_fetch.strad, dut.core.rob_empty);
+`else
+                     $display("tb: trace store: npc=%h uv=%b f_cnt=%0d sv=%b cv=%b ex_v=%b l1_v=%b qd_v=%b mp=%b scr=%b pend=%b nc=%b | fill busy=%b pc=%h n=%0d fault=%b out=%b drp=%b cv=%b x_ok=%b | freeze=%b ic_busy=%b irq_inject=%b rob_empty=%b",
+                              dut.core.fe.ts_npc, dut.core.fe.s_uv, dut.core.fe.u_ts.f_cnt, dut.core.fe.u_ts.sv, dut.core.fe.u_ts.cv,
+                              dut.core.fe.u_ts.ex_v, dut.core.fe.u_ts.l1_v, dut.core.fe.u_ts.qd_v, dut.core.fe.u_ts.mp,
+                              dut.core.fe.u_ts.scr, dut.core.fe.u_ts.pend, dut.core.fe.ts_nc,
+                              dut.core.fe.u_tf.busy, dut.core.fe.u_tf.pc, dut.core.fe.u_tf.n, dut.core.fe.u_tf.fault,
+                              dut.core.fe.u_tf.out, dut.core.fe.u_tf.drp, dut.core.fe.u_tf.cv, dut.core.fe.imem_xlate_ok,
+                              dut.core.fe.imem_freeze, dut.core.ic_busy, dut.core.irq_inject, dut.core.rob_empty);
+`endif
                      $fatal(1, "tb: nothing retired for %0d cycles (retires=%0d, ROB head %0d, pc~%h)",
                             c - last_ret, nret, dut.core.rob_head_idx, dut.imem_addr);
                   end
@@ -1828,7 +1868,7 @@ module tb;
                      for (pe = 0; pe < pe_n; pe = pe + 1) pev[pe] = pev[pe] + 64'(dut.core.u_csr.hpm_val(pe_sel[pe]));
          if ((c % 1000000) == 0)
             $display("[c=%0d retires=%0d va=%h pa=%h prv=%0d satp=%h inj=%0d uirq=%0d seip=%0d ier=%h]",
-                     c, nret, dut.core.fe.u_fetch.pc_q, dut.imem_addr, dut.core.mmu_priv,
+                     c, nret, `TB_FPC, dut.imem_addr, dut.core.mmu_priv,
                      dut.core.mmu_satp, n_inject, n_uirq, n_seip, dut.uart_ier);
       end
       if (tro_fd != 0) $fclose(tro_fd);

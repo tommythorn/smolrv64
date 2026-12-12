@@ -71,6 +71,8 @@ module smolrv64_frontend
     input  wire [1:0]              imem_xlvl,         // its leaf level: 0 = 4 KiB, else >= 2 MiB
     input  wire                    imem_xlate_ok,     // the iMMU holds a good translation of imem_addr
     input  wire                    imem_freeze,       // fence.i, an I$ invalidation, a mapping change
+    input  wire                    ts_flush,          // fence.i or a TLB flush (the trace store's epoch)
+    input  wire [1:0]              priv,              // the fetch privilege (the trace store's key)
     output wire                    imem_flush,        // the stream restarts: every I$ request in flight is stale
     output wire [$clog2(HW+2)-1:0] fe_avail,          // the fetch ring's window: halfwords held (counters)
     output wire                    fe_ok,             // ...and the window is the PC's bytes
@@ -125,6 +127,9 @@ module smolrv64_frontend
    wire [FW*PCW-1:0]  bp_tgts;                 // ...to here
    wire [1:0]         dq_pk;
 
+`ifdef SMOLRV64_TS
+`include "smolrv64_tsfe.vh"
+`else
    // ------------------------------------------------------------- the fetch ring
    wire                f_drop, f_rej, f_rej_np, f_take;
    wire [$clog2(FW+1)-1:0] f_pop;
@@ -205,6 +210,7 @@ module smolrv64_frontend
    assign dq_valid = fv_valid;  assign dq_sv = fv_sv;  assign dq_inst = fv_inst;  assign dq_pc = fv_pc;
    assign dq_seq = fv_seq;  assign cur_seq = fv_cur_seq;
 `endif
+`endif
 
    // THE BUNDLE IS REGISTERED BEFORE THE QUEUE WRITE (plan item T1 (F), step 2, 2026-09-06).
    // With the fetch buffer's compare out of the data path (step 1), the decoupling queue's 826
@@ -247,6 +253,7 @@ module smolrv64_frontend
    // made one and the queue simply had nothing to hand over (refill latency).
    assign fe_dq_valid = dq_valid;
 
+`ifndef SMOLRV64_TS
    // ------------------------------------------------------- branch predictor
    wire [FW*PDW-1:0] pd_mk, pd_no;
    smolrv64_predictor #(.PCW(PCW), .PDW(PDW), .RASB(RASB), .GHL(GHL), .PQB(PQB), .IW(FW)) u_bp
@@ -258,6 +265,7 @@ module smolrv64_frontend
       .res_v(res_v), .res_cbr(res_cbr), .res_call(res_call), .res_ret(res_ret),
       .res_taken(res_taken), .res_pdet(res_pdet), .res_tgt(res_tgt), .res_last(res_last),
       .err(bp_err));
+`endif
 
    // ------------------------------------------------------------- decoupling queue
    // THE point of this module's shape. fetch's .ready() used to be `accept`, which is
@@ -286,6 +294,8 @@ module smolrv64_frontend
    localparam integer QRW = `QR_RECW;              // ...and what the queue holds of it
 `ifdef SMOLRV64_ORACLE_FE
    wire           dq_fault = 1'b0;
+`elsif SMOLRV64_TS
+   wire           dq_fault = ts_fault & imem_fault & ~dq_valid;   // the fill's fault op, as the iMMU reports it
 `else
    wire           dq_fault = imem_fault & ~dq_valid;    // fetch-fault pseudo-op, pushed like a bundle
 `endif
@@ -434,12 +444,15 @@ module smolrv64_frontend
    genvar gk;
    generate for (gk = 0; gk < FW; gk = gk + 1) begin: qi
       wire last = (gk == FW - 1) ? 1'b1 : ~dq_sv[(gk == FW - 1) ? gk : gk + 1];
-      wire [$clog2(FW+1)-1:0] mw = f_mi[gk*$clog2(FW+1) +: $clog2(FW+1)];
-      wire [$clog2(FW+1)-1:0] m  = (mw < FW) ? mw : {$clog2(FW+1){1'b0}};   // past the run: any entry
 `ifdef SMOLRV64_ORACLE_FE
       wire [PDW-1:0] pd_slot = {PDW{1'b0}};
       wire [1:0]     pk_slot = or_tk[gk] ? 2'd1 : 2'd0;
+`elsif SMOLRV64_TS
+      wire [PDW-1:0] pd_slot = ts_pd[gk*PDW +: PDW];
+      wire [1:0]     pk_slot = last ? dq_pk : 2'd0;
 `else
+      wire [$clog2(FW+1)-1:0] mw = f_mi[gk*$clog2(FW+1) +: $clog2(FW+1)];
+      wire [$clog2(FW+1)-1:0] m  = (mw < FW) ? mw : {$clog2(FW+1){1'b0}};   // past the run: any entry
       wire [PDW-1:0] pd_slot = f_emk[gk] ? pd_mk[m*PDW +: PDW] : pd_no[m*PDW +: PDW];
       wire [1:0]     pk_slot = last ? dq_pk : 2'd0;
 `endif
@@ -459,7 +472,11 @@ module smolrv64_frontend
          fb_sv <= dq_sv & {FW{dq_valid}};  fb_fault <= dq_fault;
          // a fetch fault's address is its instruction's pc, or pc+2 for a straddler's high halfword
          // (src/fetch.v: imem_addr is pc_q, which is ipc_q but while it fetches that halfword)
+`ifdef SMOLRV64_TS
+         fb_tgt <= bp_tgt;  fb_cause <= imem_cause;  fb_fhi <= ts_fhi;
+`else
          fb_tgt <= bp_tgt;  fb_cause <= imem_cause;  fb_fhi <= imem_addr != imem_ipc;
+`endif
 `ifdef SMOLRV64_ORACLE_FE
          for (k = 0; k < FW; k = k + 1) fb_otgt[k] <= or_tgt[k*PCW +: PCW];
 `endif
@@ -686,7 +703,11 @@ module smolrv64_frontend
       if (e_order) $fatal(1, "smolrv64_frontend: a group dispatched in part (consume %b, valid %b)", consume, d_valid);
    reg  [1:0] fe_err_q;
    always @(posedge clk) fe_err_q <= reset ? 2'd0 : {e_order, e_bundle};
+`ifdef SMOLRV64_TS
+   assign fe_err = {3'd0, fe_err_q, 11'd0};
+`else
    assign fe_err = {3'd0, fe_err_q, f_err, bp_err, ring_err};
+`endif
    wire [IW-1:0] take_c = take;                   // the whole vector, for the loop below
    reg  [IW-1:0] take_l;                          // lane k's instruction is taken: j = (k - lc) % IW
    integer       tk;
