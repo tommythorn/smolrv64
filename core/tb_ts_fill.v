@@ -2,7 +2,8 @@
 //
 // The program mixes addi, c.addi, beq, jal and a return (jalr x0, 0(x1)) across a page boundary, so
 // instructions straddle chunks and traces end at the page. Branches and jumps target instruction
-// starts; the bimodal direction is a hash of the branch's last halfword. Translations are refused at
+// starts; the bimodal direction is a hash of the branch's last halfword, and so is whether a not-taken
+// one may sit inside the trace. Translations are refused at
 // random; in some starts the second page faults, at random cycles, as walks complete. Chunks come
 // back in order after a random delay, one at a time, and after a kill as garbage. Each start builds
 // one row, checked against the oracle's trace: the count, each uop's instruction, kind, RVC bit, page
@@ -26,11 +27,11 @@ module tb;
    wire [VW-4:0]    c_a;
    wire [VW-1:0]    br_a, x_a, fault_a;
    wire [575:0]     fw_data;
-   reg              br_taken;
+   reg              br_taken, br_in;
    ts_fill #(.VW(VW), .UW(UW), .NU(NU)) dut (
       .clk(clk), .reset(reset), .fs_off(1'b0), .vs_off(1'b0), .start(start), .start_a(start_a), .kill(kill),
       .x_a(x_a), .x_ok(x_ok), .x_fault(x_fault), .c_req(c_req), .c_a(c_a), .c_ack(c_ack), .c_v(c_v),
-      .c_data(c_data), .br_a(br_a), .br_taken(br_taken),
+      .c_data(c_data), .br_a(br_a), .br_taken(br_taken), .br_in(br_in),
       .fw_en(fw_en), .fw_data(fw_data), .fault(fault), .fault_hi(fault_hi), .fault_a(fault_a));
 
    // ---- the program ----
@@ -49,7 +50,10 @@ module tb;
    function automatic integer dirf(input integer a);
       reg [31:0] z; z = 32'(a) * 32'h9E3779B1; dirf = int'(z[23]);
    endfunction
-   always @* br_taken = dirf(int'(br_a)) != 0;
+   function automatic integer inf(input integer a);   // a not-taken branch may sit inside the trace
+      reg [31:0] z; z = 32'(a) * 32'h85EBCA6B; inf = int'(z[19] | z[27]);
+   endfunction
+   always @* begin br_taken = dirf(int'(br_a)) != 0; br_in = inf(int'(br_a)) != 0; end
    integer i, a, r, off;
    initial begin
       for (i = 0; i < 65536; i = i + 1) mem[i] = 16'h0001;    // c.nop
@@ -124,7 +128,7 @@ module tb;
             fall = at[x] + len[x];
             tk = kind[x] == 3 || kind[x] == 4 || (kind[x] == 2 && dirf(at[x] + len[x] - 1) != 0) ? 1 : 0;
             o_end = kind[x] == 4 ? 1 : 0;
-            last = tk != 0 || o_n == NU - 1 || (fall >> 11) != (at[x] >> 11) ? 1 : 0;
+            last = tk != 0 || (kind[x] == 2 && inf(at[x] + len[x] - 1) == 0) || o_n == NU - 1 || (fall >> 11) != (at[x] >> 11) ? 1 : 0;
             o_st = (kind[x] == 2 || kind[x] == 3) ? at[tgi[x]] : fall;
             o_nx = tk != 0 && kind[x] != 4 ? at[tgi[x]] : fall;
             o_n = o_n + 1;

@@ -20,8 +20,15 @@
 // stand before the instruction, which a redirect by it restores (smolrv64_core: rsp_step,
 // phist_step); hit = 1 marks the row's predicted branch. A branch inside a trace (the frontend gives
 // it hit = 0, ctr = 0 and its row in yctr/yidx/way) has the direction the fill gave it, not taken:
-// when it resolves taken and its bimodal counter then says taken, inv_v names its row, for the store
-// to drop the trace and build it again.
+// when it resolves taken and its bimodal counter then no longer lets it inside, inv_v names its row,
+// for the store to drop the trace and build it again.
+//
+// THE BIMODAL COUNTERS are {direction, confidence}: WEAK, STRONG, STRONGER, STRONGEST. A correct
+// prediction steps WEAK to STRONG, and STRONG to STRONGER and STRONGER to STRONGEST each with
+// probability 2^-PB (an LFSR); a wrong one drops any confidence to WEAK, and WEAK to the other
+// direction. The fill (f_tk, f_in) builds a branch inside a trace only when its counter says not taken
+// with confidence INC or more; any other branch ends the trace. To the core a counter is the 2-bit
+// one it knows: WEAK is weak, the rest strong.
 //
 // Everything here is a hint: the core checks every CTI's predicted next PC.
 module ts_pred #(
@@ -34,7 +41,9 @@ module ts_pred #(
    parameter integer BB   = 12,     // bimodal entries: 4 K
    parameter integer YB   = 11,     // corrector entries: 2 K
    parameter integer YTW  = 8,
-   parameter integer IB   = 9       // indirect targets: 512
+   parameter integer IB   = 9,      // indirect targets: 512
+   parameter integer PB   = 4,      // a step past STRONG: probability 2^-PB
+   parameter integer INC  = 3       // the confidence a not-taken branch needs to sit inside a trace
 ) (
    input  wire               clk,
    input  wire               reset,
@@ -48,6 +57,7 @@ module ts_pred #(
    output wire [VW-1:0]      a_tgt,         // a jalr: its target
    output wire [PDW-1:0]     a_pdet,
    output wire [RASB+GHL-1:0] a_pre,        // {rsp, ghr} before the row
+   output wire [RASB-1:0]    rsp_nx,        // the return stack's pointer next cycle (ts_store's row stack follows it)
    input  wire               undo,          // the row that arrived last cycle did not stand
    // redirect
    input  wire               rollback,
@@ -56,6 +66,7 @@ module ts_pred #(
    // the fill's branches
    input  wire [VW-1:0]      f_a,
    output wire               f_tk,
+   output wire               f_in,
    // training
    input  wire               res_v,
    input  wire               res_cbr,
@@ -75,13 +86,13 @@ module ts_pred #(
    localparam integer YEW = YTW + 2;
 
    // ---- the tables ----
-   (* ram_style = "distributed" *) reg [1:0] bim [0:(1 << BB) - 1];
+   (* ram_style = "distributed" *) reg [2:0] bim [0:(1 << BB) - 1];   // {direction, confidence}
    (* ram_style = "block" *)       reg [YEW-1:0] yc [0:(1 << YB) - 1];
    (* ram_style = "block" *)       reg [VW-1:0] it [0:(1 << IB) - 1];
    reg  [VW-1:0]   ras [0:(1 << RASB) - 1];
    integer z;
    initial begin
-      for (z = 0; z < (1 << BB); z = z + 1) bim[z] = 2'b01;
+      for (z = 0; z < (1 << BB); z = z + 1) bim[z] = 3'b000;
       for (z = 0; z < (1 << YB); z = z + 1) yc[z] = {YEW{1'b0}};
       for (z = 0; z < (1 << IB); z = z + 1) it[z] = {VW{1'b0}};
       for (z = 0; z < (1 << RASB); z = z + 1) ras[z] = {VW{1'b0}};
@@ -96,7 +107,8 @@ module ts_pred #(
 
    // ---- A: the answer ----
    reg  [VW-1:0]   a_last;
-   reg  [1:0]      a_bim;
+   reg  [2:0]      a_b3;
+   wire [1:0]      a_bim = {a_b3[2], a_b3[2] ? a_b3[1:0] != 2'd0 : a_b3[1:0] == 2'd0};   // the core's 2-bit counter
    reg  [YEW-1:0]  a_ye;
    reg  [YB-1:0]   a_yi;
    reg  [VW-1:0]   a_it;
@@ -113,12 +125,13 @@ module ts_pred #(
                          : a_v && taken ? {ghr[GHL-2:0], 1'b0} ^ a_last[GHL-1:0] : ghr;
    wire [RASB-1:0] rsp_n = rollback ? rb_rsp : undo ? s_rsp
                          : a_v && call ? rsp + 1'b1 : a_v && a_kind == K_RET ? rsp - 1'b1 : rsp;
+   assign rsp_nx = rsp_n;
 
    // ---- P: the reads, with the history as A leaves it ----
    wire [YB-1:0]   p_yi  = p_last[YB-1:0] ^ {{(YB-GHL){1'b0}}, ghr_n};
    always @(posedge clk) begin
       a_last <= p_last;
-      a_bim  <= bim[p_last[BB-1:0]];
+      a_b3   <= bim[p_last[BB-1:0]];
       a_ye   <= yc[p_yi];
       a_yi   <= p_yi;
       a_it   <= it[p_last[IB-1:0]];
@@ -129,12 +142,19 @@ module ts_pred #(
    end
 
    // ---- the fill ----
-   assign f_tk = bim[f_a[BB-1:0]][1];
+   wire [2:0]      f_b = bim[f_a[BB-1:0]];
+   assign f_tk = f_b[2];
+   assign f_in = !f_b[2] && f_b[1:0] >= 2'(INC);
 
    // ---- training ----
    wire [VW-1:0]   r_h   = res_last[VW:1];
-   wire [1:0]      r_b   = bim[r_h[BB-1:0]];
-   wire [1:0]      r_bn  = res_taken ? (r_b == 2'b11 ? 2'b11 : r_b + 2'b01) : (r_b == 2'b00 ? 2'b00 : r_b - 2'b01);
+   reg  [15:0]     lfsr;                                  // x^16 + x^14 + x^13 + x^11 + 1
+   always @(posedge clk) lfsr <= reset ? 16'hACE1 : {lfsr[14:0], lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10]};
+   wire            luck  = lfsr[PB-1:0] == {PB{1'b0}};
+   wire [2:0]      r_b   = bim[r_h[BB-1:0]];
+   wire [1:0]      r_c   = r_b[1:0];
+   wire [2:0]      r_bn  = r_b[2] != res_taken ? (r_c == 2'd0 ? {res_taken, 2'd0} : {r_b[2], 2'd0})
+                         : {r_b[2], r_c == 2'd0 ? 2'd1 : r_c == 2'd3 || !luck ? r_c : r_c + 2'd1};
    wire            r_hit = res_pdet[2];
    wire            r_in  = !r_hit && res_pdet[1:0] == 2'b00;                 // a branch inside a trace
    wire            r_yh  = res_pdet[PDW-RASB-GHL-1];
@@ -148,7 +168,7 @@ module ts_pred #(
          else if (res_pdet[1] != res_taken) yc[r_yi] <= {ytag(r_h), res_taken ? 2'b10 : 2'b01};
       end
       if (res_v && !res_cbr && !res_ret) it[r_h[IB-1:0]] <= res_tgt[VW:1];
-      inv_v   <= !reset && res_v && res_cbr && r_in && res_taken && r_bn[1];
+      inv_v   <= !reset && res_v && res_cbr && r_in && res_taken && !(!r_bn[2] && r_bn[1:0] >= 2'(INC));
       inv_row <= res_pdet[3 +: RB];
    end
 endmodule

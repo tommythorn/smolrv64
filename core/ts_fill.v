@@ -4,7 +4,7 @@
 // From the store's missing address it builds one row: one instruction a cycle out of a two-chunk
 // buffer (16 bytes each: the chunk holding pc and the next, so a 32-bit instruction may straddle
 // them), decoded by one decode slot, its uop written into the row's next slot. A trace ends at its
-// eighth instruction, any jump, a conditional branch the bimodal counters call taken, a page's end,
+// eighth instruction, any jump, a conditional branch the bimodal counters do not let inside, a page's end,
 // or a serialising, CSR, fence.i or illegal instruction. The row goes to ts_store (fw_en), which
 // looks the address up again and delivers it.
 //
@@ -51,6 +51,7 @@ module ts_fill #(
    // the bimodal counters, for the conditional branch at br_a
    output wire [VW-1:0]      br_a,
    input  wire               br_taken,
+   input  wire               br_in,         // ...and that it may sit inside the trace (not taken)
    // the row
    output reg                fw_en,
    output wire [575:0]       fw_data,
@@ -113,7 +114,7 @@ module ts_fill #(
                       : d_is_jump  ? (lrd ? K_CALLD : K_JAL) : K_NONE;
    wire          brk  = d_is_serialize || d_is_fencei || d_is_csr || d_illegal;
    wire          tk   = d_is_jump || d_is_jalr || (d_is_branch && br_taken);
-   wire          last = brk || tk || n == NL || fall[VW-1:11] != pc[VW-1:11];
+   wire          last = brk || tk || (d_is_branch && !br_in) || n == NL || fall[VW-1:11] != pc[VW-1:11];
    assign br_a = pc + {{(VW-1){1'b0}}, !rvc};             // keyed by its last halfword, as the core trains
    wire [29:0]   raw  = rvc ? {14'd0, inst[15:0]} : inst[31:2];
    wire [UW-1:0] uop  = {d_gc, kind, last, pc[10:0], rvc, raw};

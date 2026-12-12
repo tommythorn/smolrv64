@@ -38,7 +38,7 @@ module tb;
       .clk(clk), .reset(reset), .ctx(12'h5a3), .scrub(scrub),
       .redir(redir), .redir_a(redir_a), .redir_link(1'b0),
       .p_last(p_last), .ar_v(ar_v), .a_kind(a_kind), .a_fall(a_fall), .a_tk(a_tk), .a_tgt(a_tgt), .a_pdet(a_pdet),
-      .undo(undo), .inv_v(inv_v), .inv_row(inv_row), .miss(miss), .miss_a(miss_a),
+      .undo(undo), .ras_sp(3'd0), .inv_v(inv_v), .inv_row(inv_row), .miss(miss), .miss_a(miss_a),
       .fw_en(fw_en), .fw_data(fw_data),
       .u_v(u_v), .u_uops(u_uops), .u_n1(u_n1), .u_first(u_first), .u_last(u_last), .u_a(u_a), .u_row(u_row),
       .u_tk(u_tk), .u_tgt(u_tgt), .u_pdet(u_pdet), .u_take(u_take));

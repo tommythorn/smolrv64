@@ -11,9 +11,12 @@
 // branch's or a JAL's target), and the row's own A (VW). A uop is {gc, kind, last, page offset, RVC,
 // the instruction}; the not-taken successor is the last instruction's fall-through.
 //
-//   issue    cur, the next row, goes to the URAM; pred[cur], a block RAM whose address register IS
-//            cur's D input, names the row after it, one cycle later. That is the next-row loop, and it
-//            predicts the way too.
+//   issue    cur, the next row, goes to the URAM; block RAMs whose address register IS cur's D input
+//            name the row after it, one cycle later. That is the next-row loop, and it predicts the
+//            way too: pred[row] is the row's last successor, but a return row's is the row stack's
+//            top. A row's end (rk: a call, a return or other, written by the fill) says which; a
+//            call row pushes the row after its return (rret[call row]) on the row stack, whose
+//            pointer is ts_pred's return stack's whenever the stream restarts.
 //   P        a row's data RL cycles after its issue. Its last instruction's address goes to the row
 //            predictor (ts_pred), which reads its tables.
 //   arrive   a cycle later the predictor's answer picks the row's successor (the taken target, the
@@ -36,7 +39,8 @@ module ts_store #(
    parameter integer UW  = 62,     // uop bits
    parameter integer NU  = 8,      // uops per row
    parameter integer FD  = 8,      // delivery FIFO rows
-   parameter integer PDW = 32      // the row predictor's details
+   parameter integer PDW = 32,     // the row predictor's details
+   parameter integer RASB = 3      // the row stack: as deep as ts_pred's return stack
 ) (
    input  wire               clk,
    input  wire               reset,
@@ -55,6 +59,7 @@ module ts_store #(
    input  wire [VW-1:0]      a_tgt,
    input  wire [PDW-1:0]     a_pdet,
    output wire               undo,          // the row that arrived last cycle did not stand
+   input  wire [RASB-1:0]    ras_sp,        // ts_pred's return stack pointer, next cycle
    input  wire               inv_v,         // drop the trace in this row
    input  wire [SB:0]        inv_row,
    // a miss: the store waits for the fill or a redirect
@@ -83,7 +88,11 @@ module ts_store #(
    localparam integer DW = RB + VW + 1 + VW + PDW + 3 + UB;   // a FIFO entry: {row, A, tk, tgt, pdet, n-1, uops}
    localparam integer FB = $clog2(FD);
    localparam integer RS = RL + 1;                        // issue to arrival
-   localparam [2:0]   K_NONE = 3'd0, K_BR = 3'd1, K_JAL = 3'd2, K_CALLD = 3'd3;
+   localparam [2:0]   K_NONE = 3'd0, K_BR = 3'd1, K_JAL = 3'd2, K_CALLD = 3'd3, K_CALLI = 3'd5, K_RET = 3'd6;
+   localparam [1:0]   C_OTH = 2'd0, C_CALL = 2'd2, C_RET = 2'd3;   // a row's end, for the loop
+   function [1:0] cls(input [2:0] kd);
+      cls = kd == K_CALLD || kd == K_CALLI ? C_CALL : kd == K_RET ? C_RET : C_OTH;
+   endfunction
    initial if (UB + 4 + 2 * VW != 576) $fatal(1, "ts_store: a row is %0d bits, not 576", UB + 4 + 2 * VW);
 
    /* verilator lint_off UNUSEDSIGNAL */   // the set is the low 2*SB bits folded; the tag holds all of them
@@ -113,6 +122,7 @@ module ts_store #(
    reg  [RS-1:0] sv;                                      // a row in flight
    reg  [RS-1:0] sh;                                      // it is the first row after a restart
    reg  [RB-1:0] sp [0:RS-1];                             // its row
+   reg  [RB:0]   sc [0:RS-1];                             // a return row: the call row it popped
    wire          squash;                                  // a confirm failed: every younger row dies
    reg           scr;                                     // scrubbing
    assign ar_v   = sv[RS-1] && !squash && !redir && !scr;
@@ -127,6 +137,8 @@ module ts_store #(
    reg           l1_v, l1_train;
    reg  [VW-1:0] l1_a;
    reg  [RB-1:0] l1_prev;
+   reg  [1:0]    l1_pk;                                   // the predecessor's end
+   reg  [RB:0]   l1_call;                                 // a return row's call row (from the row stack)
    reg  [RB-1:0] last_fill;
    (* ram_style = "block" *) reg [EW-1:0] tag0 [0:(1 << SB) - 1];
    (* ram_style = "block" *) reg [EW-1:0] tag1 [0:(1 << SB) - 1];
@@ -149,6 +161,8 @@ module ts_store #(
    reg           ex_v, ex_hit, ex_train, ex_vic;
    reg  [VW-1:0] ex_a;
    reg  [RB-1:0] ex_row, ex_prev;
+   reg  [1:0]    ex_pk;
+   reg  [RB:0]   ex_call;
 
    // ---- confirm: the arrived row, a cycle later ----
    reg           qd_v, qd_head;
@@ -171,11 +185,28 @@ module ts_store #(
    reg  [EW-1:0] mp_key;
    reg           mp_way, mp_train;
    reg  [RB-1:0] mp_prev;
+   reg  [1:0]    mp_pk;
+   reg  [RB:0]   mp_call;
    wire [RB-1:0] fw_row = {mp_set, mp_way};
 
+   wire [2:0]    fw_n1 = fw_data[UB+2:UB];                // the filled row's last uop
+   wire [UW-1:0] fw_lu = fw_data[fw_n1 * UW +: UW];
+
    // ---- issue ----
-   (* ram_style = "block" *) reg [RB:0] pred [0:(1 << RB) - 1];
-   initial for (z = 0; z < (1 << RB); z = z + 1) pred[z] = {(RB+1){1'b0}};
+   (* ram_style = "block" *) reg [RB:0] pred  [0:(1 << RB) - 1];   // {valid, row}: the last successor
+   (* ram_style = "block" *) reg [RB:0] rret  [0:(1 << RB) - 1];   // a call row: the row after its return
+   (* ram_style = "block" *) reg [1:0]  rk    [0:(1 << RB) - 1];   // a row's end (C_*)
+   initial for (z = 0; z < (1 << RB); z = z + 1) begin
+      pred[z] = {(RB+1){1'b0}}; rret[z] = {(RB+1){1'b0}}; rk[z] = C_OTH;
+   end
+   localparam integer NR = 1 << RASB;
+   reg  [RB:0]   rs_ret  [0:NR-1];                        // the row stack: the row after the return...
+   reg  [RB-1:0] rs_call [0:NR-1];                        // ...and the call row that pushed it
+   reg  [RASB-1:0] rsp;
+   reg  [RB:0]   rrq;
+   reg  [1:0]    ck;
+   wire          rs_hit = ck == C_RET && rs_ret[rsp][RB];
+   wire [RB:0]   nsel   = rs_hit ? rs_ret[rsp] : nx;
    reg  [FB:0]   f_cnt;
    integer       k, inflight;
    always @* begin
@@ -184,10 +215,16 @@ module ts_store #(
    end
    wire          credit = {{(31-FB){1'b0}}, f_cnt} + inflight + {31'd0, qd_v} < FD;
    wire          iss    = cv && credit && !squash && !redir;
-   wire [RB-1:0] cur_d  = frs ? fw_row : restart ? ex_row : iss ? nx[RB-1:0] : cur;
-   wire          cv_d   = frs || restart || (cv && !squash && !redir && !(iss && !nx[RB]));
+   wire [RB-1:0] cur_d  = frs ? fw_row : restart ? ex_row : iss ? nsel[RB-1:0] : cur;
+   wire          cv_d   = frs || restart || (cv && !squash && !redir && !(iss && !nsel[RB]));
    always @(posedge clk) begin
       nx       <= pred[cur_d];
+      rrq      <= rret[cur_d];
+      ck       <= frs ? cls(fw_lu[45:43]) : rk[cur_d];    // the filled row's end, as it is written
+      if (frs || restart) rsp <= ras_sp;
+      else if (iss && ck == C_CALL) begin
+         rs_ret[rsp + 1'b1] <= rrq;  rs_call[rsp + 1'b1] <= cur;  rsp <= rsp + 1'b1;
+      end else if (iss && ck == C_RET) rsp <= rsp - 1'b1;
       cur      <= cur_d;
       cv       <= !reset && !scr && cv_d;
       cur_head <= frs || restart || (cur_head && !iss);
@@ -201,7 +238,8 @@ module ts_store #(
       sv    <= reset || squash || redir || scr ? {RS{1'b0}} : {sv[RS-2:0], iss};
       sh    <= {sh[RS-2:0], cur_head};
       sp[0] <= cur;
-      for (i = 1; i < RS; i = i + 1) sp[i] <= sp[i-1];
+      sc[0] <= {ck == C_RET, rs_call[rsp]};
+      for (i = 1; i < RS; i = i + 1) begin sp[i] <= sp[i-1]; sc[i] <= sc[i-1]; end
       q      <= qp_d;
       a_kind <= p_lu[45:43];
       a_fall <= p_last + 1'b1;
@@ -287,6 +325,8 @@ module ts_store #(
       l1_a     <= scr ? (redir ? redir_a : pend_a) : l0_a;
       l1_train <= scr ? 1'b0 : redir ? redir_link : 1'b1;
       l1_prev  <= redir ? last_fill : sp[RS-1];
+      l1_pk    <= cls(a_kind);
+      l1_call  <= sc[RS-1];
       if (reset || redir || squash || use_ex || scr) ex_v <= 1'b0;
       if (l1_v && !redir && !squash && !scr) begin
          ex_v     <= 1'b1;
@@ -296,6 +336,8 @@ module ts_store #(
          ex_a     <= l1_a;
          ex_train <= l1_train;
          ex_prev  <= l1_prev;
+         ex_pk    <= l1_pk;
+         ex_call  <= l1_call;
       end
       qd_v    <= !reset && ar_v;
       qd_head <= sh[RS-1];
@@ -309,6 +351,8 @@ module ts_store #(
          mp_way <= ex_vic;
          mp_train <= ex_train;
          mp_prev  <= ex_prev;
+         mp_pk    <= ex_pk;
+         mp_call  <= ex_call;
       end
       mp <= !reset && !redir && !scr && (lk_miss || (mp && !fw_en));
       if (fw_en) last_fill <= fw_row;
@@ -325,10 +369,19 @@ module ts_store #(
    wire [SB-1:0] lru_ix = fw_en ? mp_set : set_of(l1_a);
    wire          lru_d  = fw_en ? !mp_way : !h1;
    always @(posedge clk) if (lru_we) lru[lru_ix] <= lru_d;
+   // training: the predecessor's successor row, at a restart or a fill; a return row's also teaches its
+   // call row whenever its successor is known (the row stack learns even while pred serves)
    wire          pw_en  = fw_en ? mp_train : restart && ex_train;
    wire [RB-1:0] pw_ix  = fw_en ? mp_prev : ex_prev;
    wire [RB:0]   pw_d   = {1'b1, fw_en ? fw_row : ex_row};
-   always @(posedge clk) if (pw_en) pred[pw_ix] <= pw_d;
+   wire [RB:0]   rw_c   = fw_en ? mp_call : ex_call;
+   wire          rw_en  = (fw_en ? mp_train : use_ex && ex_hit && ex_train) && (fw_en ? mp_pk : ex_pk) == C_RET && rw_c[RB];
+   always @(posedge clk) begin
+      if (pw_en) pred[pw_ix] <= pw_d;
+      if (rw_en) rret[rw_c[RB-1:0]] <= {1'b1, fw_en ? fw_row : ex_row};
+   end
+   // a row's end, as the fill wrote it
+   always @(posedge clk) if (fw_en) rk[fw_row] <= cls(fw_lu[45:43]);
 
    // ---- delivery ----
    (* ram_style = "distributed" *) reg [DW-1:0] fifo [0:FD-1];

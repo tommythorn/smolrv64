@@ -41,10 +41,11 @@
    end
    wire [TCW-1:0] ts_ctx = {ts_ep, priv, fs_off, vs_off};
 
-   wire              s_ar, s_undo, s_miss, s_uv, s_ul, s_utk, s_inv, s_take, p_tk, f_tk;
+   wire              s_ar, s_undo, s_miss, s_uv, s_ul, s_utk, s_inv, s_take, p_tk, f_tk, f_in;
    wire [2:0]        s_kind;
    wire [TVW-1:0]    s_plast, s_fall, s_ma, s_ua, s_utgt, p_tgt, f_ba, f_xa, f_fa;
    wire [PDW-1:0]    p_pdet, s_upd;
+   wire [RASB-1:0]   p_rsp;
    wire [4*TUW-1:0]  s_uops;
    wire [1:0]        s_un1;
    wire [TSB:0]      s_urow, s_invr;
@@ -53,24 +54,27 @@
    wire              ts_fhi   = f_fhi & ~ts_nc;
    wire [575:0]      f_fd;
    wire [TVW-4:0]    f_ca;
-   ts_store #(.RL(3), .SB(TSB), .VW(TVW), .CW(TCW), .UW(TUW), .PDW(PDW)) u_ts
+   ts_store #(.RL(3), .SB(TSB), .VW(TVW), .CW(TCW), .UW(TUW), .PDW(PDW), .RASB(RASB)) u_ts
      (.clk(clk), .reset(reset), .ctx(ts_ctx), .scrub(ts_bump & (ts_ep == 8'hFF)),
       .redir(ts_kill | ts_rst_q), .redir_a(ts_ra), .redir_link(1'b0),
       .p_last(s_plast), .ar_v(s_ar), .a_kind(s_kind), .a_fall(s_fall), .a_tk(p_tk), .a_tgt(p_tgt),
-      .a_pdet(p_pdet), .undo(s_undo), .inv_v(s_inv), .inv_row(s_invr),
+      .a_pdet(p_pdet), .undo(s_undo), .ras_sp(p_rsp), .inv_v(s_inv), .inv_row(s_invr),
       .miss(s_miss), .miss_a(s_ma), .fw_en(f_fw), .fw_data(f_fd),
       .u_v(s_uv), .u_uops(s_uops), .u_n1(s_un1), .u_first(), .u_last(s_ul), .u_a(s_ua), .u_row(s_urow),
       .u_tk(s_utk), .u_tgt(s_utgt), .u_pdet(s_upd), .u_take(s_take));
-   ts_pred #(.VW(TVW), .PCW(PCW), .GHL(GHL), .RASB(RASB), .PDW(PDW), .RB(TSB + 1)) u_tp
+`ifndef SMOLRV64_TS_INC
+ `define SMOLRV64_TS_INC 3        // only STRONGEST not-taken branches sit inside a trace
+`endif
+   ts_pred #(.VW(TVW), .PCW(PCW), .GHL(GHL), .RASB(RASB), .PDW(PDW), .RB(TSB + 1), .INC(`SMOLRV64_TS_INC)) u_tp
      (.clk(clk), .reset(reset), .p_last(s_plast), .a_v(s_ar), .a_kind(s_kind), .a_fall(s_fall),
-      .a_tk(p_tk), .a_tgt(p_tgt), .a_pdet(p_pdet), .a_pre(), .undo(s_undo),
-      .rollback(redirect), .rb_rsp(redirect_rsp), .rb_ghr(redirect_ghr), .f_a(f_ba), .f_tk(f_tk),
+      .a_tk(p_tk), .a_tgt(p_tgt), .a_pdet(p_pdet), .a_pre(), .rsp_nx(p_rsp), .undo(s_undo),
+      .rollback(redirect), .rb_rsp(redirect_rsp), .rb_ghr(redirect_ghr), .f_a(f_ba), .f_tk(f_tk), .f_in(f_in),
       .res_v(res_v), .res_cbr(res_cbr), .res_ret(res_ret), .res_taken(res_taken), .res_pdet(res_pdet),
       .res_tgt(res_tgt), .res_last(res_last), .inv_v(s_inv), .inv_row(s_invr));
    ts_fill #(.VW(TVW), .UW(TUW), .PCW(PCW), .SEQW(SEQW), .PDW(PDW)) u_tf
      (.clk(clk), .reset(reset), .fs_off(fs_off), .vs_off(vs_off), .start(s_miss & ~ts_kill), .start_a(s_ma),
       .kill(ts_kill), .x_a(f_xa), .x_ok(imem_xlate_ok), .x_fault(imem_fault), .c_req(f_creq), .c_a(f_ca),
-      .c_ack(ic_ack), .c_v(ic_valid), .c_data(ic_data), .br_a(f_ba), .br_taken(f_tk),
+      .c_ack(ic_ack), .c_v(ic_valid), .c_data(ic_data), .br_a(f_ba), .br_taken(f_tk), .br_in(f_in),
       .fw_en(f_fw), .fw_data(f_fd), .fault(f_fault), .fault_hi(f_fhi), .fault_a(f_fa));
 
    // ---- the fill's translation and chunks: the iMMU translates x_a, the I$ reads the chunk in its page ----
