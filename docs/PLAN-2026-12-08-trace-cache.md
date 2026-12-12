@@ -480,3 +480,72 @@ control, which today's `fe` holds (M1's uncounted 2,536 LUTs).
 
 The block RAM moves rather than grows: the store's 27.5 RAMB36 against the I$'s 34, if the fill fetches
 from the L2.
+
+## Integration (2026-12-12)
+
+Tommy, 12-12: integrate, to measure what the store does to performance. Three stages, each one
+measured on its own:
+
+1. **The store feeds the fetch register.** `ts_store`, `ts_fill` and a row predictor take the
+   place of `u_fetch`, `u_ring` and `u_bp`; everything from the fetch register (`fb`) on stays: the
+   cracker, the queue, the slot decoders, dispatch. The fill still reads through the iMMU and the I$,
+   so translation, permissions and fetch faults stay as they are. Built under `SMOLRV64_TS`, so one
+   tree measures both. This stage answers the performance question.
+2. **Rows to the IR.** Option A's area: the uop carries the expanded instruction and `gc`, and
+   `u_ds` and `u_q` go.
+3. **The fill reads the L2.** The I$ goes; `sfence.vma` stops emptying the store (the recorded PA
+   is checked against the iTLB); `fence.i` empties it only if code was written.
+
+### What the core requires of the frontend
+
+- **The predict details** are `{rsp, ghr, yhit, yctr, yidx, way, hit, ctr}` (32 bits). `rsp` and
+  `ghr` are the state before the instruction. On a mispredict the core restores
+  `rsp + rsp_step(call/return)` and, if the instruction was taken, `phist_step(ghr, last halfword)`.
+  On a head redirect (a trap, an xret, `fence.i`, a CSR write that redirects) it restores the retired
+  RAS pointer and a history of 0. `weak_cond` reads `hit` and the counters, to hold page walks and I$
+  fills behind a weakly predicted branch. Training gets the details back without `rsp` and `ghr`.
+- **The exec check** compares each CTI's actual next PC with its predicted one (`pk`: 0 fall-through,
+  1 the bundle's target, 2 this PC). Nothing checks other instructions, so the stream between two
+  CTIs must be sequential. A JAL whose predicted next PC is not its target is a decode redirect; a
+  trace ends at every JAL with its target as the successor, so that never happens.
+- **The core redirects after** every trap, xret, `fence.i`, `sfence.vma`, `satp` write, a write that
+  changes FS, VS, MPRV, MPP, SUM or MXR, and a few context CSRs (`csr_file.v` `redir_valid`). Other
+  CSR writes do not redirect. **So no trace needs to stop:** a trace ends at a serialising or CSR
+  instruction and continues at its fall-through, and the core's redirect corrects it when it must.
+- **`imem_freeze`** covers `fence.i` (the I$'s invalidation), `sfence.vma`, a `satp` write and a
+  change of the translating regime. A privilege change alone does not freeze.
+- **The interrupt pseudo-op** is slot 0 alone, `0x7F00_0073`, at the next instruction's PC, `pk` = 2;
+  `irq_taken` is its push. **The fetch-fault op** is slot 0 with no valid slots, at the faulting
+  instruction's PC (`fault_hi` when the fault is its second halfword's).
+
+### Stage 1's design
+
+- **The key** is {A, privilege, FS off, VS off, an 8-bit epoch}. A freeze bumps the epoch and kills
+  the fill; when the epoch wraps, a walker clears the tags (8 K cycles, once per 256 freezes).
+- **A row names its own start.** The not-taken successor is the last instruction's fall-through,
+  which the row gives, so its 38 bits hold the row's own A instead: a row's branch address is known
+  from the row alone. The stop bit goes: the row's last instruction says what it is.
+- **The row predictor** (`ts_pred`) predicts each row's last instruction, keyed by its last
+  halfword's address as the core trains it:
+  - a conditional branch: the bimodal counters (4 K × 2) and the YAGS corrector (2 K, 8-bit tags,
+    indexed by the address and the history);
+  - a return: the RAS (8 deep); a call pushes its fall-through;
+  - any other `jalr`: an indirect-target table (512, trained by resolves);
+  - a JAL: its target.
+  
+  The history steps by `phist_step` at each row predicted to end in a taken transfer. The tables are
+  read the cycle before the row arrives: the row's last halfword comes from the URAM a cycle earlier
+  than the store uses it (one more pipeline stage), and the history in the read address is the
+  previous row's outcome, computed that same cycle. A row squashed at the confirm restores the state
+  from before it.
+- **Branches inside a trace** keep the direction the fill gave them (not taken). The predict details
+  of such a branch carry its row instead of corrector fields (`hit` = 0, so it is never weak). When one
+  resolves taken and the bimodal counter, trained, now says taken, the row's tag is cleared and the
+  next visit rebuilds the trace, ending at that branch.
+- **A miss** starts the fill at the missing A. The fill builds one row, the store writes it and looks
+  the address up again, and the row is delivered from the store. The fill reads 16-byte chunks
+  through the iMMU and the I$, one request at a time, and uses the bimodal counters for the branches
+  it puts inside a trace. A fault ends the row before the faulting instruction; a fault at a row's
+  first instruction is delivered as the fault op, and the store waits for the trap's redirect.
+- **The uop** stores the raw instruction (30 bits, or 16 for RVC), its RVC bit and its page offset:
+  stage 1 keeps the slot decoders, which expand and decode it.
