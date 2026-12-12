@@ -84,6 +84,7 @@ module ts_pred #(
       $fatal(1, "ts_pred: the details are {rsp, ghr, yhit, yctr, yidx, way, hit, ctr}, %0d bits, and an inside branch's row fills yctr, yidx and way",
              RASB + GHL + 1 + 2 + YB + 1 + 1 + 2);
    localparam integer YEW = YTW + 2;
+   localparam [1:0]   INC2 = INC[1:0];
 
    // ---- the tables ----
    (* ram_style = "distributed" *) reg [2:0] bim [0:(1 << BB) - 1];   // {direction, confidence}
@@ -144,7 +145,7 @@ module ts_pred #(
    // ---- the fill ----
    wire [2:0]      f_b = bim[f_a[BB-1:0]];
    assign f_tk = f_b[2];
-   assign f_in = !f_b[2] && f_b[1:0] >= 2'(INC);
+   assign f_in = !f_b[2] && f_b[1:0] >= INC2;
 
    // ---- training ----
    wire [VW-1:0]   r_h   = res_last[VW:1];
@@ -168,7 +169,7 @@ module ts_pred #(
          else if (res_pdet[1] != res_taken) yc[r_yi] <= {ytag(r_h), res_taken ? 2'b10 : 2'b01};
       end
       if (res_v && !res_cbr && !res_ret) it[r_h[IB-1:0]] <= res_tgt[VW:1];
-      inv_v   <= !reset && res_v && res_cbr && r_in && res_taken && !(!r_bn[2] && r_bn[1:0] >= 2'(INC));
+      inv_v   <= !reset && res_v && res_cbr && r_in && res_taken && !(!r_bn[2] && r_bn[1:0] >= INC2);
       inv_row <= res_pdet[3 +: RB];
    end
 endmodule
