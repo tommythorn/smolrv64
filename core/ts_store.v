@@ -52,6 +52,8 @@ module ts_store #(
    input  wire               redir_link,    // redir_a is the successor of the row just filled
    // the row predictor (ts_pred)
    output wire [VW-1:0]      p_last,        // P: the next row's last instruction's last halfword
+   output reg  [10:0]        p_fh,          // ...its followed transfers' page offsets, folded as the history folds them
+   output reg  [2:0]         p_fk,          // ...and their count
    output wire               ar_v,          // a row arrives and stands
    output reg  [2:0]         a_kind,        // ...its last instruction's kind
    output reg  [VW-1:0]      a_fall,        // ...and fall-through
@@ -109,6 +111,16 @@ module ts_store #(
    wire          p_rvc = p_lu[30];
    wire [VW-1:0] p_ins = {p_a[VW-1:11], p_off};           // the last instruction's first halfword
    assign p_last = p_ins + {{(VW-1){1'b0}}, !p_rvc};
+   // the row's followed transfers (an end bit before its last), in order: each shifts the path history
+   // and XORs its offset in, as a row's own last transfer does in ts_pred
+   integer fi;
+   always @* begin
+      p_fh = 11'd0;  p_fk = 3'd0;
+      for (fi = 0; fi < NU - 1; fi = fi + 1)
+         if (fi[2:0] < p_n1 && qp_d[fi*UW + 42]) begin
+            p_fh = {p_fh[9:0], 1'b0} ^ qp_d[fi*UW + 31 +: 11];  p_fk = p_fk + 3'd1;
+         end
+   end
    reg  [575:0]  q;
    wire [2:0]    q_n1  = q[UB+2:UB];
    wire [VW-1:0] q_at  = q[UB+4 +: VW];

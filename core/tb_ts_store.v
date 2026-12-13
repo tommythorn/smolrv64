@@ -31,6 +31,8 @@ module tb;
    wire             ar_v, undo, miss, u_v, u_first, u_last, u_tk;
    wire [2:0]       a_kind;
    wire [VW-1:0]    miss_a, u_a, a_fall, p_last, u_tgt;
+   wire [10:0]      p_fh;                                 // the row's followed transfers (ts_pred's history)
+   wire [2:0]       p_fk;
    wire [4*UW-1:0]  u_uops;
    wire [1:0]       u_n1;
    wire [SB:0]      u_row;
@@ -38,7 +40,7 @@ module tb;
    ts_store #(.SB(SB), .VW(VW), .CW(CW), .UW(UW), .NU(NU), .PDW(PDW)) dut (
       .clk(clk), .reset(reset), .ctx(12'h5a3), .scrub(scrub),
       .redir(redir), .redir_a(redir_a), .redir_link(1'b0),
-      .p_last(p_last), .ar_v(ar_v), .a_kind(a_kind), .a_fall(a_fall), .a_tk(a_tk), .a_tgt(a_tgt), .a_pdet(a_pdet),
+      .p_last(p_last), .p_fh(p_fh), .p_fk(p_fk), .ar_v(ar_v), .a_kind(a_kind), .a_fall(a_fall), .a_tk(a_tk), .a_tgt(a_tgt), .a_pdet(a_pdet),
       .undo(undo), .ras_sp(3'd0), .inv_v(inv_v), .inv_row(inv_row), .miss(miss), .miss_a(miss_a),
       .fw_en(fw_en), .fw_data(fw_data),
       .u_v(u_v), .u_uops(u_uops), .u_n1(u_n1), .u_first(u_first), .u_last(u_last), .u_a(u_a), .u_row(u_row),

@@ -41,6 +41,8 @@
    end
    wire [TCW-1:0] ts_ctx = {ts_ep, priv, fs_off, vs_off};
 
+   wire [10:0]       s_pfh;                              // a row's followed transfers, for the history
+   wire [2:0]        s_pfk;
    wire              s_ar, s_undo, s_miss, s_uv, s_ul, s_utk, s_inv, s_take, p_tk, f_tk, f_in, f_fo;
    wire [2:0]        s_kind;
    wire [TVW-1:0]    s_plast, s_fall, s_ma, s_ua, s_utgt, p_tgt, f_ba, f_xa, f_fa;
@@ -57,7 +59,7 @@
    ts_store #(.RL(3), .SB(TSB), .VW(TVW), .CW(TCW), .UW(TUW), .PDW(PDW), .RASB(RASB)) u_ts
      (.clk(clk), .reset(reset), .ctx(ts_ctx), .scrub(ts_bump & (ts_ep == 8'hFF)),
       .redir(ts_kill | ts_rst_q), .redir_a(ts_ra), .redir_link(1'b0),
-      .p_last(s_plast), .ar_v(s_ar), .a_kind(s_kind), .a_fall(s_fall), .a_tk(p_tk), .a_tgt(p_tgt),
+      .p_last(s_plast), .p_fh(s_pfh), .p_fk(s_pfk), .ar_v(s_ar), .a_kind(s_kind), .a_fall(s_fall), .a_tk(p_tk), .a_tgt(p_tgt),
       .a_pdet(p_pdet), .undo(s_undo), .ras_sp(p_rsp), .inv_v(s_inv), .inv_row(s_invr),
       .miss(s_miss), .miss_a(s_ma), .fw_en(f_fw), .fw_data(f_fd),
       .u_v(s_uv), .u_uops(s_uops), .u_n1(s_un1), .u_first(), .u_last(s_ul), .u_a(s_ua), .u_row(s_urow),
@@ -84,7 +86,7 @@
 `endif
    ts_pred #(.VW(TVW), .PCW(PCW), .GHL(GHL), .RASB(RASB), .PDW(PDW), .RB(TSB + 1), .INC(`SMOLRV64_TS_INC),
              .FB(`SMOLRV64_TS_FB), .KA(`SMOLRV64_TS_KA), .KI(`SMOLRV64_TS_KI), .KS(`SMOLRV64_TS_KS)) u_tp
-     (.clk(clk), .reset(reset), .p_last(s_plast), .a_v(s_ar), .a_kind(s_kind), .a_fall(s_fall),
+     (.clk(clk), .reset(reset), .p_last(s_plast), .p_fh(s_pfh), .p_fk(s_pfk), .a_v(s_ar), .a_kind(s_kind), .a_fall(s_fall),
       .a_tk(p_tk), .a_tgt(p_tgt), .a_pdet(p_pdet), .a_pre(), .rsp_nx(p_rsp), .undo(s_undo),
       .rollback(redirect), .rb_rsp(redirect_rsp), .rb_ghr(redirect_ghr), .f_a(f_ba), .f_tk(f_tk), .f_in(f_in), .f_fo(f_fo),
       .res_v(res_v), .res_cbr(res_cbr), .res_ret(res_ret), .res_taken(res_taken), .res_pdet(res_pdet),

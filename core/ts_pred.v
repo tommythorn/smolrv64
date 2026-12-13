@@ -57,6 +57,8 @@ module ts_pred #(
    input  wire               reset,
    // P: the row arriving next cycle
    input  wire [VW-1:0]      p_last,        // its last instruction's last halfword
+   input  wire [10:0]        p_fh,          // its followed transfers, folded (ts_store)
+   input  wire [2:0]         p_fk,          // ...and their count
    // A: the row arriving now
    input  wire               a_v,           // it stands: its prediction is used
    input  wire [2:0]         a_kind,        // its last instruction's kind (ts_fill's K_*)
@@ -95,6 +97,7 @@ module ts_pred #(
    localparam integer YEW = YTW + 2;
    localparam [1:0]   INC2 = INC[1:0];
    localparam [2:0]   FB3  = FB[2:0];
+   initial if (GHL > 11) $fatal(1, "ts_pred: the history folds page offsets (11 bits); GHL=%0d", GHL);
 
    // ---- the tables ----
    (* ram_style = "distributed" *) reg [2:0] bim [0:(1 << BB) - 1];   // {direction, confidence}
@@ -118,6 +121,8 @@ module ts_pred #(
 
    // ---- A: the answer ----
    reg  [VW-1:0]   a_last;
+   reg  [GHL-1:0]  a_fh;
+   reg  [2:0]      a_fk;
    reg  [2:0]      a_b3;
    wire [1:0]      a_bim = {a_b3[2], a_b3[2] ? a_b3[1:0] != 2'd0 : a_b3[1:0] == 2'd0};   // the core's 2-bit counter
    reg  [YEW-1:0]  a_ye;
@@ -132,8 +137,10 @@ module ts_pred #(
                                   : {rsp, ghr, 1'b0, 2'b01, {YB{1'b0}}, 1'b0, 1'b0, 2'b01};
    wire            call  = a_kind == K_CALLD || a_kind == K_CALLI;
    wire            taken = a_kind == K_BR ? a_tk : a_kind != K_NONE;
+   // the path history: the row's followed transfers, then its last if it leaves the sequence
+   wire [GHL-1:0]  ghr_f = (ghr << a_fk) ^ a_fh;
    wire [GHL-1:0]  ghr_n = rollback ? rb_ghr : undo ? s_ghr
-                         : a_v && taken ? {ghr[GHL-2:0], 1'b0} ^ a_last[GHL-1:0] : ghr;
+                         : !a_v ? ghr : taken ? {ghr_f[GHL-2:0], 1'b0} ^ a_last[GHL-1:0] : ghr_f;
    wire [RASB-1:0] rsp_n = rollback ? rb_rsp : undo ? s_rsp
                          : a_v && call ? rsp + 1'b1 : a_v && a_kind == K_RET ? rsp - 1'b1 : rsp;
    assign rsp_nx = rsp_n;
@@ -142,6 +149,8 @@ module ts_pred #(
    wire [YB-1:0]   p_yi  = p_last[YB-1:0] ^ {{(YB-GHL){1'b0}}, ghr_n};
    always @(posedge clk) begin
       a_last <= p_last;
+      a_fh   <= p_fh[GHL-1:0];
+      a_fk   <= p_fk;
       a_b3   <= bim[p_last[BB-1:0]];
       a_ye   <= yc[p_yi];
       a_yi   <= p_yi;
