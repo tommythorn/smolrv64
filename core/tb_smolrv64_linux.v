@@ -1757,13 +1757,19 @@ module tb;
          ts_fon <= ts_fon + 1;  ts_fom <= ts_fom + 64'(!dut.core.fe.u_tp.res_taken);
       end
       if (dut.core.fe.s_take) ts_fob <= ts_fob + 64'($countones(dut.core.fe.ts_fo & dut.core.fe.ts_sv));
+      if (dut.core.fe.s_take) begin
+         ts_bn <= ts_bn + 1;  ts_bu <= ts_bu + 64'(dut.core.fe.s_un1) + 1;
+         if (dut.core.fe.s_ul && dut.core.fe.s_un1 < 2'd3 && dut.core.fe.u_ts.f_cnt >= 2) begin
+            ts_bs <= ts_bs + 1;  ts_bl <= ts_bl + 64'(2'd3 - dut.core.fe.s_un1);
+         end
+      end
    end
    // a squash is the row predicted after P disagreeing with the lookup of P's successor: P's kind
    // follows that lookup (l1, then ex)
    reg [2:0]  ts_k1, ts_kx;
    reg [63:0] ts_ark [0:7], ts_sqk [0:7];
    reg [63:0] ts_inn = 0, ts_inm = 0;                     // branches inside traces resolved; taken (mispredicted)
-   reg [63:0] ts_fon = 0, ts_fom = 0, ts_fob = 0;
+   reg [63:0] ts_fon = 0, ts_fom = 0, ts_fob = 0, ts_bn = 0, ts_bu = 0, ts_bs = 0, ts_bl = 0;
    // Next-row choosers: at every arriving row that ends in a conditional branch, how often each
    // candidate, indexed by what the issue loop knows (the row, the choices and rows before it),
    // agrees with ts_pred's choice -- a disagreement is a confirm squash. The tables are unbounded
@@ -2063,6 +2069,8 @@ module tb;
 `ifdef SMOLRV64_TS
       $display("TS-SIM no bundle: scrub=%0d fill: translating=%0d chunk=%0d building=%0d relookup=%0d | lookup=%0d other=%0d | misses=%0d squashes=%0d restarts=%0d drops=%0d scrubs=%0d rows=%0d redirects=%0d",
                ts_scr, ts_fx, ts_fc, ts_fb, ts_fw, ts_lk, ts_oth, ts_miss, ts_sq, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red);
+      $display("TS-SIM bundles taken=%0d uops=%0d | a row's last, short, with another row behind it=%0d, the slots it left=%0d",
+               ts_bn, ts_bu, ts_bs, ts_bl);
       $display("TS-SIM epochs: bumps=%0d | sfence.vma of one address: kept the store=%0d, in a filled region=%0d | TLB flushes: sfence.vma x0=%0d, of one address=%0d, satp=%0d | I$ busy=%0d",
                ts_bumps, ts_pgk, ts_pgb, ts_fx0, ts_fxa, ts_fsatp, ts_fic);
       $display("TS-SIM rows arrived / squashes after them, by the row's end: none=%0d/%0d br=%0d/%0d jal=%0d/%0d call=%0d/%0d jalr=%0d/%0d calli=%0d/%0d ret=%0d/%0d",
