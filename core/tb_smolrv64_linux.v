@@ -2006,7 +2006,6 @@ module tb;
                ts_ark[4], ts_sqk[4], ts_ark[5], ts_sqk[5], ts_ark[6], ts_sqk[6]);
       $display("TS-SIM branches inside traces: resolved=%0d mispredicted=%0d | followed: transfers delivered=%0d, branches resolved=%0d mispredicted=%0d (rows dropped %0d)",
                ts_inn, ts_inm, ts_fob, ts_fon, ts_fom, ts_inv);
-      $display("TS-SIM confidence: a step past STRONG at p = 1 / %0.1f at the end", 4294967296.0 / real'(dut.core.fe.u_tp.k));
       ts_redundancy();
 `endif
       $display("XLATE-SIM M's translate passes: dtlb-hits=%0d address-faults=%0d to-the-walker=%0d | walker answers=%0d (faults %0d) | queue-entry traps=%0d",

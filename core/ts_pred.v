@@ -23,17 +23,11 @@
 // when it resolves taken and its bimodal counter then no longer lets it inside, inv_v names its row,
 // for the store to drop the trace and build it again.
 //
-// THE BIMODAL COUNTERS are {direction, confidence}: WEAK, STRONG, STRONGER, STRONGEST. A correct
-// prediction steps WEAK to STRONG, and STRONG to STRONGER and STRONGER to STRONGEST each with
-// probability p (an LFSR below k: p = k / 2^32); a wrong one drops any confidence to WEAK, and WEAK
-// to the other direction. p adapts (Tommy): a STRONGEST counter found wrong halves k, and every 2^KI
-// conditional branches resolved k climbs by k / 2^KS (and one), so a halving and about 2^KS ln 2
-// climbs cancel at any p and the step is as rare as the confident counters' mispredictions demand.
-// The LFSR leaps 8 steps a cycle, so draws a cycle or two apart share few bits. The fill (f_tk, f_in) builds a branch inside a trace only when its counter says not taken
-// with confidence INC or more, and follows one to its target only when it says taken with
-// confidence FB or more (f_fo; FB 4: never); any other branch ends the trace. A followed branch that resolves not taken drops its row
-// like an inside one that resolves taken. To the core a counter is the 2-bit one it knows: WEAK is
-// weak, the rest strong.
+// THE BIMODAL COUNTERS are 2-bit saturating counters. The fill (f_tk, f_in, f_fo) builds a branch
+// they predict not taken inside the trace, and follows one they predict strongly taken to its target
+// when FB is set; any other branch ends the trace. An inside branch that resolves taken and is then
+// predicted taken, or a followed one that resolves not taken and is then no longer strongly taken,
+// drops its row.
 //
 // Everything here is a hint: the core checks every CTI's predicted next PC.
 module ts_pred #(
@@ -47,11 +41,7 @@ module ts_pred #(
    parameter integer YB   = 11,     // corrector entries: 2 K
    parameter integer YTW  = 8,
    parameter integer IB   = 9,      // indirect targets: 512
-   parameter integer KA   = 1,      // p adapts (0: p stays 1/16)
-   parameter integer KI   = 8,      // k's climb: one step every 2^KI conditional branches...
-   parameter integer KS   = 4,      // ...of k / 2^KS
-   parameter integer INC  = 3,      // the confidence a not-taken branch needs to sit inside a trace
-   parameter integer FB   = 3       // ...and a taken one to be followed (4: never)
+   parameter integer FB   = 1       // a strongly-taken branch is followed to its target (0: never)
 ) (
    input  wire               clk,
    input  wire               reset,
@@ -95,18 +85,16 @@ module ts_pred #(
       $fatal(1, "ts_pred: the details are {rsp, ghr, yhit, yctr, yidx, way, hit, ctr}, %0d bits, and an inside branch's row fills yctr, yidx and way",
              RASB + GHL + 1 + 2 + YB + 1 + 1 + 2);
    localparam integer YEW = YTW + 2;
-   localparam [1:0]   INC2 = INC[1:0];
-   localparam [2:0]   FB3  = FB[2:0];
    initial if (GHL > 11) $fatal(1, "ts_pred: the history folds page offsets (11 bits); GHL=%0d", GHL);
 
    // ---- the tables ----
-   (* ram_style = "distributed" *) reg [2:0] bim [0:(1 << BB) - 1];   // {direction, confidence}
+   (* ram_style = "distributed" *) reg [1:0] bim [0:(1 << BB) - 1];
    (* ram_style = "block" *)       reg [YEW-1:0] yc [0:(1 << YB) - 1];
    (* ram_style = "block" *)       reg [VW-1:0] it [0:(1 << IB) - 1];
    reg  [VW-1:0]   ras [0:(1 << RASB) - 1];
    integer z;
    initial begin
-      for (z = 0; z < (1 << BB); z = z + 1) bim[z] = 3'b000;
+      for (z = 0; z < (1 << BB); z = z + 1) bim[z] = 2'b01;
       for (z = 0; z < (1 << YB); z = z + 1) yc[z] = {YEW{1'b0}};
       for (z = 0; z < (1 << IB); z = z + 1) it[z] = {VW{1'b0}};
       for (z = 0; z < (1 << RASB); z = z + 1) ras[z] = {VW{1'b0}};
@@ -123,8 +111,7 @@ module ts_pred #(
    reg  [VW-1:0]   a_last;
    reg  [GHL-1:0]  a_fh;
    reg  [2:0]      a_fk;
-   reg  [2:0]      a_b3;
-   wire [1:0]      a_bim = {a_b3[2], a_b3[2] ? a_b3[1:0] != 2'd0 : a_b3[1:0] == 2'd0};   // the core's 2-bit counter
+   reg  [1:0]      a_bim;
    reg  [YEW-1:0]  a_ye;
    reg  [YB-1:0]   a_yi;
    reg  [VW-1:0]   a_it;
@@ -151,7 +138,7 @@ module ts_pred #(
       a_last <= p_last;
       a_fh   <= p_fh[GHL-1:0];
       a_fk   <= p_fk;
-      a_b3   <= bim[p_last[BB-1:0]];
+      a_bim  <= bim[p_last[BB-1:0]];
       a_ye   <= yc[p_yi];
       a_yi   <= p_yi;
       a_it   <= it[p_last[IB-1:0]];
@@ -162,30 +149,15 @@ module ts_pred #(
    end
 
    // ---- the fill ----
-   wire [2:0]      f_b = bim[f_a[BB-1:0]];
-   assign f_tk = f_b[2];
-   assign f_in = !f_b[2] && f_b[1:0] >= INC2;
-   assign f_fo = f_b[2] && {1'b0, f_b[1:0]} >= FB3;
+   wire [1:0]      f_b = bim[f_a[BB-1:0]];
+   assign f_tk = f_b[1];
+   assign f_in = !f_b[1];
+   assign f_fo = FB != 0 && f_b == 2'b11;
 
    // ---- training ----
    wire [VW-1:0]   r_h   = res_last[VW:1];
-   reg  [31:0]     lfsr;                                  // x^32 + x^22 + x^2 + x + 1, 8 steps a cycle
-   reg  [31:0]     lf_n;
-   integer         ls;
-   always @* begin
-      lf_n = lfsr;
-      for (ls = 0; ls < 8; ls = ls + 1) lf_n = {lf_n[30:0], lf_n[31] ^ lf_n[21] ^ lf_n[1] ^ lf_n[0]};
-   end
-   always @(posedge clk) lfsr <= reset ? 32'hACE1_2468 : lf_n;
-   reg  [31:0]     k;                                     // a step past STRONG: probability k / 2^32
-   reg  [KI-1:0]   k_t;
-   wire [32:0]     k_up = {1'b0, k} + {1'b0, k >> KS} + 33'd1;
-   reg             luck;                                  // this resolution may step (a random draw: a cycle old)
-   always @(posedge clk) luck <= lfsr < k;
-   wire [2:0]      r_b   = bim[r_h[BB-1:0]];
-   wire [1:0]      r_c   = r_b[1:0];
-   wire [2:0]      r_bn  = r_b[2] != res_taken ? (r_c == 2'd0 ? {res_taken, 2'd0} : {r_b[2], 2'd0})
-                         : {r_b[2], r_c == 2'd0 ? 2'd1 : r_c == 2'd3 || !luck ? r_c : r_c + 2'd1};
+   wire [1:0]      r_b   = bim[r_h[BB-1:0]];
+   wire [1:0]      r_bn  = res_taken ? (r_b == 2'b11 ? 2'b11 : r_b + 2'b01) : (r_b == 2'b00 ? 2'b00 : r_b - 2'b01);
    wire            r_hit = res_pdet[2];
    wire            r_in  = !r_hit && res_pdet[1:0] == 2'b00;                 // a branch inside a trace
    wire            r_fo  = !r_hit && res_pdet[1:0] == 2'b11;                 // ...followed to its target
@@ -195,21 +167,12 @@ module ts_pred #(
    wire [1:0]      r_ycn = res_taken ? (r_yc == 2'b11 ? 2'b11 : r_yc + 2'b01) : (r_yc == 2'b00 ? 2'b00 : r_yc - 2'b01);
    always @(posedge clk) begin
       if (res_v && res_cbr) bim[r_h[BB-1:0]] <= r_bn;
-      if (reset) begin
-         k <= 32'h1000_0000;  k_t <= {KI{1'b0}};
-      end else if (KA == 0) k <= k;
-      else if (res_v && res_cbr && r_c == 2'd3 && r_b[2] != res_taken) k <= {1'b0, k[31:1]} | 32'd1;
-      else if (res_v && res_cbr) begin
-         k_t <= k_t + 1'b1;
-         if (&k_t) k <= k_up[32] ? 32'hFFFF_FFFF : k_up[31:0];
-      end
       if (res_v && res_cbr && r_hit) begin
          if (r_yh) yc[r_yi] <= {ytag(r_h), r_ycn};
          else if (res_pdet[1] != res_taken) yc[r_yi] <= {ytag(r_h), res_taken ? 2'b10 : 2'b01};
       end
       if (res_v && !res_cbr && !res_ret) it[r_h[IB-1:0]] <= res_tgt[VW:1];
-      inv_v   <= !reset && res_v && res_cbr && ((r_in && res_taken && !(!r_bn[2] && r_bn[1:0] >= INC2))
-                                             || (r_fo && !(r_bn[2] && {1'b0, r_bn[1:0]} >= FB3)));
+      inv_v   <= !reset && res_v && res_cbr && ((r_in && res_taken && r_bn[1]) || (r_fo && r_bn != 2'b11));
       inv_row <= res_pdet[3 +: RB];
    end
 endmodule
