@@ -19,7 +19,7 @@
 //            the fill) says which; a
 //            call row pushes the row after its return (rret[call row]) on the row stack, whose
 //            pointer is ts_pred's return stack's whenever the stream restarts.
-//   P        a row's data RL cycles after its issue. Its last instruction's address goes to the row
+//   P        a row's data RL-1 cycles after its issue. Its last instruction's address goes to the row
 //            predictor (ts_pred), which reads its tables.
 //   arrive   a cycle later the predictor's answer picks the row's successor (the taken target, the
 //            fall-through, or a predicted jalr target), and a tag lookup of it starts.
@@ -94,7 +94,7 @@ module ts_store #(
    localparam integer UB = NU * UW;                       // 496
    localparam integer DW = RB + VW + 1 + VW + PDW + 3 + UB;   // a FIFO entry: {row, A, tk, tgt, pdet, n-1, uops}
    localparam integer FB = $clog2(FD);
-   localparam integer RS = RL + 1;                        // issue to arrival
+   localparam integer RS = RL;                            // issue to arrival
    localparam [2:0]   K_NONE = 3'd0, K_BR = 3'd1, K_JAL = 3'd2, K_CALLD = 3'd3, K_CALLI = 3'd5, K_RET = 3'd6;
    localparam [1:0]   C_OTH = 2'd0, C_CALL = 2'd2, C_RET = 2'd3;   // a row's end, for the loop
    function [1:0] cls(input [2:0] kd);
@@ -266,11 +266,12 @@ module ts_store #(
       cur_head <= frs || restart || (cur_head && !iss);
    end
 
-   // ---- the rows: RL cycles from the issue to P, one more to arrival ----
+   // ---- the rows: the URAMs' address register loads with cur; RL-1 cycles from the issue to P,
+   // one more to arrival ----
    reg  [RB-1:0] raddr;
    integer i;
    always @(posedge clk) begin
-      raddr <= cur;
+      raddr <= cur_d;                                     // cur's copy, for the URAMs
       sv    <= reset || squash || redir || scr ? {RS{1'b0}} : {sv[RS-2:0], iss};
       sh    <= {sh[RS-2:0], cur_head};
       sp[0] <= cur;
