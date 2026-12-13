@@ -10,8 +10,9 @@
 //   a JAL, or no CTI      nothing to predict: the row gives the successor.
 //
 // TWO STAGES. The store shows the next row's last instruction a cycle before the row arrives (P);
-// the tables read then, with the history as the row arriving in that same cycle (A) leaves it, so
-// each row's corrector read has every older row's outcome. In A the answer is out, and if the row
+// the tables read then, with the history as the row arriving in that same cycle (A) leaves it and
+// the next row's own followed transfers after it, so each corrector read has every older taken
+// transfer, as the core's does. In A the answer is out, and if the row
 // stands (a_v) the state steps: the history by phist_step at a predicted-taken transfer, the RAS
 // pointer at a call or a return. A row the store squashes a cycle after it arrived (undo) put the
 // state back to before it.
@@ -90,17 +91,22 @@ module ts_pred #(
    // ---- the tables ----
    (* ram_style = "distributed" *) reg [1:0] bim [0:(1 << BB) - 1];
    (* ram_style = "block" *)       reg [YEW-1:0] yc [0:(1 << YB) - 1];
+   (* ram_style = "distributed" *) reg [YEW-1:0] ycr [0:(1 << YB) - 1];   // yc's copy, for training's read
    (* ram_style = "block" *)       reg [VW-1:0] it [0:(1 << IB) - 1];
    reg  [VW-1:0]   ras [0:(1 << RASB) - 1];
    integer z;
    initial begin
       for (z = 0; z < (1 << BB); z = z + 1) bim[z] = 2'b01;
-      for (z = 0; z < (1 << YB); z = z + 1) yc[z] = {YEW{1'b0}};
+      for (z = 0; z < (1 << YB); z = z + 1) begin yc[z] = {YEW{1'b0}}; ycr[z] = {YEW{1'b0}}; end
       for (z = 0; z < (1 << IB); z = z + 1) it[z] = {VW{1'b0}};
       for (z = 0; z < (1 << RASB); z = z + 1) ras[z] = {VW{1'b0}};
    end
+   // The index consumes the halfword's low YB bits, so the tag folds them in beside the bits above
+   // (rule B9): branches of one small loop differ only there.
    /* verilator lint_off UNUSEDSIGNAL */
-   function [YTW-1:0] ytag(input [VW-1:0] a); ytag = a[YB+YTW-1:YB]; endfunction
+   function [YTW-1:0] ytag(input [VW-1:0] a);
+      ytag = a[YTW-1:0] ^ {{(2*YTW-YB){1'b0}}, a[YB-1:YTW]} ^ a[YB+YTW-1:YB];
+   endfunction
    /* verilator lint_on UNUSEDSIGNAL */
 
    // ---- the speculative state ----
@@ -109,8 +115,7 @@ module ts_pred #(
 
    // ---- A: the answer ----
    reg  [VW-1:0]   a_last;
-   reg  [GHL-1:0]  a_fh;
-   reg  [2:0]      a_fk;
+   reg  [GHL-1:0]  ghr_f;                                 // the history before the last instruction
    reg  [1:0]      a_bim;
    reg  [YEW-1:0]  a_ye;
    reg  [YB-1:0]   a_yi;
@@ -122,8 +127,6 @@ module ts_pred #(
    assign a_pre  = {rsp, ghr};
    wire            call  = a_kind == K_CALLD || a_kind == K_CALLI;
    wire            taken = a_kind == K_BR ? a_tk : a_kind != K_NONE;
-   // the path history: the row's followed transfers, then its last if it leaves the sequence
-   wire [GHL-1:0]  ghr_f = (ghr << a_fk) ^ a_fh;
    // the last instruction's details: the history before it has the row's followed transfers
    assign a_pdet = a_kind == K_BR ? {rsp, ghr_f, yhit, yctr, a_yi, 1'b0, 1'b1, a_bim}
                                   : {rsp, ghr_f, 1'b0, 2'b01, {YB{1'b0}}, 1'b0, 1'b0, 2'b01};
@@ -133,12 +136,12 @@ module ts_pred #(
                          : a_v && call ? rsp + 1'b1 : a_v && a_kind == K_RET ? rsp - 1'b1 : rsp;
    assign rsp_nx = rsp_n;
 
-   // ---- P: the reads, with the history as A leaves it ----
-   wire [YB-1:0]   p_yi  = p_last[YB-1:0] ^ {{(YB-GHL){1'b0}}, ghr_n};
+   // ---- P: the reads, with the history as A leaves it and the row's followed transfers after it ----
+   wire [GHL-1:0]  p_gf  = (ghr_n << p_fk) ^ p_fh[GHL-1:0];
+   wire [YB-1:0]   p_yi  = p_last[YB-1:0] ^ {{(YB-GHL){1'b0}}, p_gf};
    always @(posedge clk) begin
       a_last <= p_last;
-      a_fh   <= p_fh[GHL-1:0];
-      a_fk   <= p_fk;
+      ghr_f  <= p_gf;
       a_bim  <= bim[p_last[BB-1:0]];
       a_ye   <= yc[p_yi];
       a_yi   <= p_yi;
@@ -163,15 +166,17 @@ module ts_pred #(
    wire            r_in  = !r_hit && res_pdet[1:0] == 2'b00;                 // a branch inside a trace
    wire            r_fo  = !r_hit && res_pdet[1:0] == 2'b11;                 // ...followed to its target
    wire            r_yh  = res_pdet[PDW-RASB-GHL-1];
-   wire [1:0]      r_yc  = res_pdet[PDW-RASB-GHL-2 -: 2];
    wire [YB-1:0]   r_yi  = res_pdet[4 +: YB];
-   wire [1:0]      r_ycn = res_taken ? (r_yc == 2'b11 ? 2'b11 : r_yc + 2'b01) : (r_yc == 2'b00 ? 2'b00 : r_yc - 2'b01);
+   // read-modify-write: the corrector entry as it stands now, since every instance of a loop's branch in
+   // flight carries the same predict-time snapshot; one another branch took since is allocated afresh
+   wire [YEW-1:0]  r_ye  = ycr[r_yi];
+   wire [1:0]      r_yb  = r_yh && r_ye[YEW-1:2] == ytag(r_h) ? r_ye[1:0] : res_taken ? 2'b10 : 2'b01;
+   wire [1:0]      r_ycn = res_taken ? (r_yb == 2'b11 ? 2'b11 : r_yb + 2'b01) : (r_yb == 2'b00 ? 2'b00 : r_yb - 2'b01);
+   wire            r_yw  = res_v && res_cbr && r_hit && (r_yh || res_pdet[1] != res_taken);
    always @(posedge clk) begin
       if (res_v && res_cbr) bim[r_h[BB-1:0]] <= r_bn;
-      if (res_v && res_cbr && r_hit) begin
-         if (r_yh) yc[r_yi] <= {ytag(r_h), r_ycn};
-         else if (res_pdet[1] != res_taken) yc[r_yi] <= {ytag(r_h), res_taken ? 2'b10 : 2'b01};
-      end
+      if (r_yw) yc[r_yi] <= {ytag(r_h), r_ycn};
+      if (r_yw) ycr[r_yi] <= {ytag(r_h), r_ycn};
       if (res_v && !res_cbr && !res_ret) it[r_h[IB-1:0]] <= res_tgt[VW:1];
       inv_v   <= !reset && res_v && res_cbr && ((r_in && res_taken && r_bn[1]) || (r_fo && r_bn != 2'b11));
       inv_row <= res_pdet[3 +: RB];

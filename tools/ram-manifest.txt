@@ -126,4 +126,5 @@ g_sb[*].mem x4 : the DMA port's read slots, a memory per beat position in a half
 @SMOLRV64_TS fifo  : the store's delivery FIFO, 8 rows -- read at its head
 @SMOLRV64_TS bim   : ts_pred's bimodal counters, 4 K x 2 -- read at P, by the fill and by training
 @SMOLRV64_TS yc    : ts_pred's YAGS corrector, 2 K x 10
+@SMOLRV64_TS ycr   : the corrector's copy for training's read-modify-write, 2 K x 10 -- read and written at one index
 @SMOLRV64_TS it    : ts_pred's indirect targets, 512 x 38
