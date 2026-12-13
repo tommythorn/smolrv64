@@ -23,6 +23,8 @@
 //            predictor (ts_pred), which reads its tables.
 //   arrive   a cycle later the predictor's answer picks the row's successor (the taken target, the
 //            fall-through, or a predicted jalr target), and a tag lookup of it starts.
+//            A branch row the predictor sends against its counter's choice restarts the stream at
+//            its other successor the next cycle; that row is confirmed like any other.
 //   confirm  a cycle after it arrives, the row is checked against the lookup its predecessor started:
 //            the same row, or a restart at the lookup's row (training the predecessor's successor
 //            in its direction) or a miss. A row that fails undoes its prediction (undo). The first
@@ -64,6 +66,7 @@ module ts_store #(
    input  wire               a_tk,
    input  wire [VW-1:0]      a_tgt,
    input  wire [PDW-1:0]     a_pdet,
+   input  wire [10:0]        a_ghr,         // the path history before the arriving row
    output wire               undo,          // the row that arrived last cycle did not stand
    input  wire [RASB-1:0]    ras_sp,        // ts_pred's return stack pointer, next cycle
    input  wire               inv_v,         // drop the trace in this row
@@ -86,13 +89,14 @@ module ts_store #(
    output wire               u_tk,          // the bundle's last instruction is predicted to leave the sequence...
    output wire [VW-1:0]      u_tgt,         // ...to here
    output wire [PDW-1:0]     u_pdet,        // the trace's last instruction's details
+   output wire [4*11-1:0]    u_ghr,         // each uop's path history before it
    input  wire               u_take
 );
    localparam integer TG = VW - SB;                       // tag bits
    localparam integer RB = SB + 1;                        // row bits: {set, way}
    localparam integer EW = 1 + CW + TG;                   // a tag entry: {valid, ctx, tag}
    localparam integer UB = NU * UW;                       // 496
-   localparam integer DW = RB + VW + 1 + VW + PDW + 3 + UB;   // a FIFO entry: {row, A, tk, tgt, pdet, n-1, uops}
+   localparam integer DW = RB + NU * 11 + VW + 1 + VW + PDW + 3 + UB;   // a FIFO entry: {row, histories, A, tk, tgt, pdet, n-1, uops}
    localparam integer FB = $clog2(FD);
    localparam integer RS = RL;                            // issue to arrival
    localparam [2:0]   K_NONE = 3'd0, K_BR = 3'd1, K_JAL = 3'd2, K_CALLD = 3'd3, K_CALLI = 3'd5, K_RET = 3'd6;
@@ -116,15 +120,26 @@ module ts_store #(
    wire [VW-1:0] p_ins = {p_a[VW-1:11], p_off};           // the last instruction's first halfword
    assign p_last = p_ins + {{(VW-1){1'b0}}, !p_rvc};
    // the row's followed transfers (an end bit before its last), in order: each shifts the path history
-   // and XORs its offset in, as a row's own last transfer does in ts_pred
+   // and XORs its offset in, as a row's own last transfer does in ts_pred; p_ph/p_pk are the same
+   // up to each uop, the part of the row its own history has
    integer fi;
+   reg  [NU*11-1:0] p_ph;
+   reg  [NU*3-1:0]  p_pk;
    always @* begin
       p_fh = 11'd0;  p_fk = 3'd0;
-      for (fi = 0; fi < NU - 1; fi = fi + 1)
+      for (fi = 0; fi < NU; fi = fi + 1) begin
+         p_ph[fi*11 +: 11] = p_fh;  p_pk[fi*3 +: 3] = p_fk;
          if (fi[2:0] < p_n1 && qp_d[fi*UW + 42]) begin
             p_fh = {p_fh[9:0], 1'b0} ^ qp_d[fi*UW + 31 +: 11];  p_fk = p_fk + 3'd1;
          end
+      end
    end
+   // at arrival, each uop's history: the row's, then the row's followed transfers before the uop
+   reg  [NU*11-1:0] a_ph;
+   reg  [NU*3-1:0]  a_pk;
+   reg  [NU*11-1:0] a_uh;
+   integer fj;
+   always @* for (fj = 0; fj < NU; fj = fj + 1) a_uh[fj*11 +: 11] = (a_ghr << a_pk[fj*3 +: 3]) ^ a_ph[fj*11 +: 11];
    reg  [575:0]  q;
    wire [2:0]    q_n1  = q[UB+2:UB];
    wire [VW-1:0] q_at  = q[UB+4 +: VW];
@@ -142,9 +157,11 @@ module ts_store #(
    reg  [RB-1:0] sp [0:RS-1];                             // its row
    reg  [RB:0]   sc [0:RS-1];                             // a return row: the call row it popped
    reg  [1:0]    sd [0:RS-1];                             // its counter, as it was read
+   reg  [RB:0]   sa [0:RS-1];                             // the successor its counter did not pick
    wire          squash;                                  // a confirm failed: every younger row dies
    reg           scr;                                     // scrubbing
-   assign ar_v   = sv[RS-1] && !squash && !redir && !scr;
+   reg           er_q;                                    // the row before disagreed with its counter
+   assign ar_v   = sv[RS-1] && !squash && !redir && !scr && !er_q;
 
    // ---- the arriving row's successor and prediction ----
    wire [VW-1:0] succ = a_kind == K_BR ? (a_tk ? q_at : a_fall)
@@ -152,11 +169,21 @@ module ts_store #(
                       : a_kind == K_NONE ? a_fall : a_tgt;
 
    wire          a_dir = succ != a_fall;
-   wire [DW-RB-1:0] a_e = {q_a, a_dir, succ, a_pdet, q_n1, q[UB-1:0]};   // its FIFO entry but the row
+   wire [DW-RB-1:0] a_e = {a_uh, q_a, a_dir, succ, a_pdet, q_n1, q[UB-1:0]};   // its FIFO entry but the row
    // the arriving row's counter learns the predictor's choice
    wire [1:0]    a_c   = sd[RS-1];
    wire [1:0]    a_cn  = a_dir ? (a_c == 2'b11 ? a_c : a_c + 2'b01) : (a_c == 2'b00 ? a_c : a_c - 2'b01);
    always @(posedge clk) if (ar_v) dc[sp[RS-1]] <= a_cn;
+   // A branch row the predictor sends the other way than its counter did: every row issued after it
+   // is wrong, and the next cycle the stream restarts at the other successor, which the lookup the
+   // row starts now still confirms.
+   wire          er    = ar_v && a_kind == K_BR && a_tk != sd[RS-1][1] && sa[RS-1][RB];
+   reg  [RB-1:0] er_row;
+   wire          ers   = er_q && !squash && !redir && !scr;
+   always @(posedge clk) begin
+      er_q   <= !reset && er;
+      er_row <= sa[RS-1][RB-1:0];
+   end
 
    // ---- the tag lookup: L0 request, L1 tag RAMs read, then ex ----
    wire [VW-1:0] l0_a   = redir ? redir_a : succ;
@@ -248,16 +275,16 @@ module ts_store #(
       for (k = 0; k < RS; k = k + 1) inflight = inflight + {31'd0, sv[k]};
    end
    wire          credit = {{(31-FB){1'b0}}, f_cnt} + inflight + {31'd0, qd_v} < FD;
-   wire          iss    = cv && credit && !squash && !redir;
-   wire [RB-1:0] cur_d  = frs ? fw_row : restart ? rs_row : iss ? nsel[RB-1:0] : cur;
-   wire          cv_d   = frs || restart || (cv && !squash && !redir && !(iss && !nsel[RB]));
+   wire          iss    = cv && credit && !squash && !redir && !er_q;
+   wire [RB-1:0] cur_d  = frs ? fw_row : restart ? rs_row : ers ? er_row : iss ? nsel[RB-1:0] : cur;
+   wire          cv_d   = frs || restart || ers || (cv && !squash && !redir && !er_q && !(iss && !nsel[RB]));
    always @(posedge clk) begin
       nxt      <= pt[cur_d];
       nxn      <= pn[cur_d];
       nc       <= dc[cur_d];
       rrq      <= rret[cur_d];
       ck       <= frs ? cls(fw_lu[45:43]) : rk[cur_d];    // the filled row's end, as it is written
-      if (frs || restart) rsp <= ras_sp;
+      if (frs || restart || ers) rsp <= ras_sp;
       else if (iss && ck == C_CALL) begin
          rs_ret[rsp + 1'b1] <= rrq;  rs_call[rsp + 1'b1] <= cur;  rsp <= rsp + 1'b1;
       end else if (iss && ck == C_RET) rsp <= rsp - 1'b1;
@@ -272,13 +299,16 @@ module ts_store #(
    integer i;
    always @(posedge clk) begin
       raddr <= cur_d;                                     // cur's copy, for the URAMs
-      sv    <= reset || squash || redir || scr ? {RS{1'b0}} : {sv[RS-2:0], iss};
+      sv    <= reset || squash || redir || scr || er_q ? {RS{1'b0}} : {sv[RS-2:0], iss};
       sh    <= {sh[RS-2:0], cur_head};
       sp[0] <= cur;
       sc[0] <= {ck == C_RET, rs_call[rsp]};
       sd[0] <= nc;
-      for (i = 1; i < RS; i = i + 1) begin sp[i] <= sp[i-1]; sc[i] <= sc[i-1]; sd[i] <= sd[i-1]; end
+      sa[0] <= nc[1] ? nxn : nxt;
+      for (i = 1; i < RS; i = i + 1) begin sp[i] <= sp[i-1]; sc[i] <= sc[i-1]; sd[i] <= sd[i-1]; sa[i] <= sa[i-1]; end
       q      <= qp_d;
+      a_ph   <= p_ph;
+      a_pk   <= p_pk;
       a_kind <= p_lu[45:43];
       a_fall <= p_last + 1'b1;
    end
@@ -437,7 +467,9 @@ module ts_store #(
    wire [UW-1:0] u3  = fh[3*UW +: UW];
    wire [UW-1:0] u4  = fh[4*UW +: UW];
    always @(posedge clk) if (push) fifo[f_wp] <= pa ? {sp[RS-1], a_e} : {qd_row, qd_e};
-   assign {u_row, u_a, r_tk, r_tgt, u_pdet} = fh[DW-1:UB+3];
+   wire [NU*11-1:0] f_uh;
+   assign {u_row, f_uh, u_a, r_tk, r_tgt, u_pdet} = fh[DW-1:UB+3];
+   assign u_ghr   = ph ? f_uh[NU*11-1:NU*11/2] : f_uh[NU*11/2-1:0];
    assign u_v     = f_cnt != 0;
    assign u_uops  = ph ? fh[UB-1:UB/2] : fh[UB/2-1:0];
    assign u_n1    = ph || !fn1[2] ? fn1[1:0] : 2'd3;

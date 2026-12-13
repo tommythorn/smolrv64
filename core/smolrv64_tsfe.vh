@@ -64,6 +64,8 @@
    wire [TVW-1:0]    s_plast, s_fall, s_ma, s_ua, s_utgt, p_tgt, f_ba, f_xa, f_fa;
    wire [PDW-1:0]    p_pdet, s_upd;
    wire [RASB-1:0]   p_rsp;
+   wire [RASB+GHL-1:0] p_pre;
+   wire [4*11-1:0]   s_ughr;                             // each delivered uop's history before it
    wire [4*TUW-1:0]  s_uops;
    wire [1:0]        s_un1;
    wire [TSB:0]      s_urow, s_invr;
@@ -76,10 +78,10 @@
      (.clk(clk), .reset(reset), .ctx(ts_ctx), .scrub(ts_bump & (ts_ep == 8'hFF)),
       .redir(ts_kill | ts_rst_q), .redir_a(ts_ra), .redir_link(1'b0),
       .p_last(s_plast), .p_fh(s_pfh), .p_fk(s_pfk), .ar_v(s_ar), .a_kind(s_kind), .a_fall(s_fall), .a_tk(p_tk), .a_tgt(p_tgt),
-      .a_pdet(p_pdet), .undo(s_undo), .ras_sp(p_rsp), .inv_v(s_inv), .inv_row(s_invr),
+      .a_pdet(p_pdet), .a_ghr(p_pre[GHL-1:0]), .undo(s_undo), .ras_sp(p_rsp), .inv_v(s_inv), .inv_row(s_invr),
       .miss(s_miss), .miss_a(s_ma), .fw_en(f_fw), .fw_data(f_fd),
       .u_v(s_uv), .u_uops(s_uops), .u_n1(s_un1), .u_first(), .u_last(s_ul), .u_a(s_ua), .u_row(s_urow),
-      .u_tk(s_utk), .u_tgt(s_utgt), .u_pdet(s_upd), .u_take(s_take));
+      .u_tk(s_utk), .u_tgt(s_utgt), .u_pdet(s_upd), .u_ghr(s_ughr), .u_take(s_take));
 // The trace's shape, tunable: whether a branch the counters predict strongly taken is followed (FB)
 // and whether a jump that is not a call is (FJ)
 `ifndef SMOLRV64_TS_FB
@@ -90,7 +92,7 @@
 `endif
    ts_pred #(.VW(TVW), .PCW(PCW), .GHL(GHL), .RASB(RASB), .PDW(PDW), .RB(TSB + 1), .FB(`SMOLRV64_TS_FB)) u_tp
      (.clk(clk), .reset(reset), .p_last(s_plast), .p_fh(s_pfh), .p_fk(s_pfk), .a_v(s_ar), .a_kind(s_kind), .a_fall(s_fall),
-      .a_tk(p_tk), .a_tgt(p_tgt), .a_pdet(p_pdet), .a_pre(), .rsp_nx(p_rsp), .undo(s_undo),
+      .a_tk(p_tk), .a_tgt(p_tgt), .a_pdet(p_pdet), .a_pre(p_pre), .rsp_nx(p_rsp), .undo(s_undo),
       .rollback(redirect), .rb_rsp(redirect_rsp), .rb_ghr(redirect_ghr), .f_a(f_ba), .f_tk(f_tk), .f_in(f_in), .f_fo(f_fo),
       .res_v(res_v), .res_cbr(res_cbr), .res_ret(res_ret), .res_taken(res_taken), .res_pdet(res_pdet),
       .res_tgt(res_tgt), .res_last(res_last), .inv_v(s_inv), .inv_row(s_invr));
@@ -127,7 +129,8 @@
    // A slot's PC is the trace's page and the uop's offset. Its details: the row's prediction for the
    // row's last instruction; a branch inside the trace carries its row (ts_pred), with ctr 0 (not
    // taken, inside) or 3 (taken, followed); any other, the details of an unpredicted instruction. All
-   // have the row's {rsp, ghr} before them. A followed transfer (its uop ends a bundle, and it is not
+   // have the row's rsp before them, and their own path history: the row's, with the row's followed
+   // transfers before them folded in. A followed transfer (its uop ends a bundle, and it is not
    // the row's last) is predicted taken to the next uop: the next slot's PC, or, in slot 3, uop 4's
    // as the bundle's target (u_tk, u_tgt).
    wire [4*PCW-1:0] ts_pcs;
@@ -142,7 +145,7 @@
       wire [2:0]     kd = u[45:43];
       wire           rl = s_ul && (tg == s_un1);
       wire           fo = u[42] && !rl;
-      wire [RASB+GHL-1:0] pre = s_upd[PDW-1 -: RASB+GHL];
+      wire [RASB+GHL-1:0] pre = {s_upd[PDW-1 -: RASB], s_ughr[tg*11 +: GHL]};
       assign ts_sv[tg] = tg <= s_un1;
       assign ts_fo[tg] = fo;
       assign ts_otg[tg*PCW +: PCW] = tg == 3 || tg == s_un1 ? bp_tgt : ts_pcs[(tg == 3 ? tg : tg + 1)*PCW +: PCW];

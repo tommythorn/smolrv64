@@ -120,12 +120,13 @@ module ts_pred #(
    assign a_tk   = yhit ? yctr[1] : a_bim[1];
    assign a_tgt  = a_kind == K_RET ? ras[rsp] : a_it;
    assign a_pre  = {rsp, ghr};
-   assign a_pdet = a_kind == K_BR ? {rsp, ghr, yhit, yctr, a_yi, 1'b0, 1'b1, a_bim}
-                                  : {rsp, ghr, 1'b0, 2'b01, {YB{1'b0}}, 1'b0, 1'b0, 2'b01};
    wire            call  = a_kind == K_CALLD || a_kind == K_CALLI;
    wire            taken = a_kind == K_BR ? a_tk : a_kind != K_NONE;
    // the path history: the row's followed transfers, then its last if it leaves the sequence
    wire [GHL-1:0]  ghr_f = (ghr << a_fk) ^ a_fh;
+   // the last instruction's details: the history before it has the row's followed transfers
+   assign a_pdet = a_kind == K_BR ? {rsp, ghr_f, yhit, yctr, a_yi, 1'b0, 1'b1, a_bim}
+                                  : {rsp, ghr_f, 1'b0, 2'b01, {YB{1'b0}}, 1'b0, 1'b0, 2'b01};
    wire [GHL-1:0]  ghr_n = rollback ? rb_ghr : undo ? s_ghr
                          : !a_v ? ghr : taken ? {ghr_f[GHL-2:0], 1'b0} ^ a_last[GHL-1:0] : ghr_f;
    wire [RASB-1:0] rsp_n = rollback ? rb_rsp : undo ? s_rsp
