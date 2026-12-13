@@ -97,7 +97,7 @@ module decode_operands
                  endcase
               end
         SYSTEM: case (funct3)
-                  3'b000: ;
+                  3'b000: if (insn[31:25] == 7'b0001001) has_rs1=1'b1;   // SFENCE.VMA: rs1 is the address
                   3'b001,3'b010,3'b011: begin has_rd=1'b1; has_rs1=1'b1; end
                   3'b101,3'b110,3'b111: begin has_rd=1'b1; imm_sel=C; end
                   // Zimop mop.r.N / mop.rr.N: write 0 to rd, read nothing
