@@ -1717,7 +1717,7 @@ module tb;
    // -- and the store's events
 `ifdef SMOLRV64_TS
    reg [63:0] ts_scr, ts_fx, ts_fc, ts_fb, ts_fw, ts_lk, ts_oth;
-   reg [63:0] ts_miss, ts_sq, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red;
+   reg [63:0] ts_miss, ts_sq, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red, ts_bumps = 0, ts_pgk = 0, ts_pgb = 0;
    initial begin ts_scr = 0; ts_fx = 0; ts_fc = 0; ts_fb = 0; ts_fw = 0; ts_lk = 0; ts_oth = 0;
                  ts_miss = 0; ts_sq = 0; ts_rs = 0; ts_inv = 0; ts_scrubs = 0; ts_rows = 0; ts_red = 0; end
    always @(posedge clk) if (!reset && meas) begin
@@ -1732,6 +1732,9 @@ module tb;
          else                                                        ts_oth <= ts_oth + 1;
       end
       ts_miss   <= ts_miss + 64'(dut.core.fe.s_miss);
+      ts_bumps  <= ts_bumps + 64'(dut.core.fe.ts_bump);
+      ts_pgk    <= ts_pgk + 64'(dut.core.fe.ts_flush && dut.core.fe.ts_fpg && !dut.core.fe.ts_cfh);
+      ts_pgb    <= ts_pgb + 64'(dut.core.fe.ts_flush && dut.core.fe.ts_fpg && dut.core.fe.ts_cfh);
       ts_sq     <= ts_sq + 64'(dut.core.fe.u_ts.squash);
       ts_rs     <= ts_rs + 64'(dut.core.fe.u_ts.restart);
       ts_inv    <= ts_inv + 64'(dut.core.fe.s_inv);
@@ -2053,6 +2056,8 @@ module tb;
 `ifdef SMOLRV64_TS
       $display("TS-SIM no bundle: scrub=%0d fill: translating=%0d chunk=%0d building=%0d relookup=%0d | lookup=%0d other=%0d | misses=%0d squashes=%0d restarts=%0d drops=%0d scrubs=%0d rows=%0d redirects=%0d",
                ts_scr, ts_fx, ts_fc, ts_fb, ts_fw, ts_lk, ts_oth, ts_miss, ts_sq, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red);
+      $display("TS-SIM epochs: bumps=%0d | sfence.vma of one address: kept the store=%0d, in a filled region=%0d",
+               ts_bumps, ts_pgk, ts_pgb);
       $display("TS-SIM rows arrived / squashes after them, by the row's end: none=%0d/%0d br=%0d/%0d jal=%0d/%0d call=%0d/%0d jalr=%0d/%0d calli=%0d/%0d ret=%0d/%0d",
                ts_ark[0], ts_sqk[0], ts_ark[1], ts_sqk[1], ts_ark[2], ts_sqk[2], ts_ark[3], ts_sqk[3],
                ts_ark[4], ts_sqk[4], ts_ark[5], ts_sqk[5], ts_ark[6], ts_sqk[6]);

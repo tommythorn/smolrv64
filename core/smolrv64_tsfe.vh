@@ -31,12 +31,28 @@
    // THE EPOCH. fence.i and a TLB flush (sfence.vma, a satp write) empty the store by changing the key;
    // a regime change alone does not (privilege is in the key). When the epoch wraps, the store clears
    // its tags.
+   // An sfence.vma of one address changes only the mapping that covers it, so it moves the epoch
+   // only if the fill translated in that mapping since the epoch last moved. THE CODE FILTER has a
+   // bit per hashed region the fill translated in, at its leaf's size (64 KiB at level 0, which a
+   // NAPOT page is, 2 MiB, 1 GiB), set as a chunk request goes out and cleared as the epoch moves; the
+   // sfence's address is looked up at all three sizes.
    reg  [7:0]     ts_ep;
    reg            ts_fl_q;
-   wire           ts_bump = ts_flush & ~ts_fl_q;
+   reg  [255:0]   ts_cf;
+   function [7:0] cf_h(input [1:0] lv, input [38:12] va);
+      reg [26:0] r;
+      begin
+         r    = lv == 2'd0 ? {4'd0, va[38:16]} : lv == 2'd1 ? {9'd0, va[38:21]} : {18'd0, va[38:30]};
+         cf_h = r[7:0] ^ r[15:8] ^ r[23:16] ^ {5'd0, r[26:24]} ^ {lv, 6'd0};
+      end
+   endfunction
+   wire [7:0]     cf_s0 = cf_h(2'd0, ts_fva), cf_s1 = cf_h(2'd1, ts_fva), cf_s2 = cf_h(2'd2, ts_fva);
+   wire           ts_cfh  = ts_cf[cf_s0] | ts_cf[cf_s1] | ts_cf[cf_s2];
+   wire           ts_fle  = ts_flush & ~(ts_fpg & ~ts_cfh);
+   wire           ts_bump = ts_fle & ~ts_fl_q;
    always @(posedge clk) begin
       ts_rst_q <= reset;
-      ts_fl_q  <= ts_flush & ~reset;
+      ts_fl_q  <= ts_fle & ~reset;
       if (reset) ts_ep <= 8'd0; else if (ts_bump) ts_ep <= ts_ep + 8'd1;
    end
    wire [TCW-1:0] ts_ctx = {ts_ep, priv, fs_off, vs_off};
@@ -86,6 +102,10 @@
 
    // ---- the fill's translation and chunks: the iMMU translates x_a, the I$ reads the chunk in its page ----
    wire [38:0]    f_cva = {f_ca, 4'd0};
+   wire [7:0]     cf_f = cf_h(imem_xlvl, f_xa[TVW-1:11]);
+   always @(posedge clk)
+      if (reset || ts_bump) ts_cf <= 256'd0;
+      else if (f_creq) ts_cf[cf_f] <= 1'b1;               // the code filter
    assign imem_addr  = ts_nc ? ts_ncpc : ts_pc(f_xa);
    assign imem_ipc   = ts_nc ? ts_ncpc : ts_pc(f_fa);
    assign imem_flush = reset | redirect | imem_freeze;

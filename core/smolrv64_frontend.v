@@ -79,6 +79,8 @@ module smolrv64_frontend
     input  wire                    imem_xlate_ok,     // the iMMU holds a good translation of imem_addr
     input  wire                    imem_freeze,       // fence.i, an I$ invalidation, a mapping change
     input  wire                    ts_flush,          // fence.i or a TLB flush (the trace store's epoch)
+    input  wire                    ts_fpg,            // ...the flush is an sfence.vma of one address...
+    input  wire [38:12]            ts_fva,            // ...this one
     input  wire [1:0]              priv,              // the fetch privilege (the trace store's key)
     output wire                    imem_flush,        // the stream restarts: every I$ request in flight is stale
     output wire [$clog2(HW+2)-1:0] fe_avail,          // the fetch ring's window: halfwords held (counters)

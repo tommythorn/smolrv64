@@ -333,7 +333,7 @@ module smolrv64_core
       .irq_inject(irq_inject), .irq_taken(irq_taken), .fe_dq_valid(fe_dq_valid),
       .imem_addr(imem_va), .imem_ipc(), .imem_pa(imem_addr), .imem_xlvl(immu_lvl),
       .imem_xlate_ok(immu_ready & ~immu_fault), .imem_freeze(ic_busy | imem_ctx_chg), .imem_flush(imem_cancel),
-      .ts_flush(ic_busy | mmu_flush_q), .priv(mmu_priv),
+      .ts_flush(ic_busy | mmu_flush_q), .ts_fpg(mmu_flush_q & mmu_fpg_q & ~ic_busy), .ts_fva(mmu_fva_q), .priv(mmu_priv),
       .fe_avail(imem_avail), .fe_ok(imem_ok),
       .ic_req(ic_req), .ic_va(ic_va), .ic_pa(ic_pa), .ic_tag(ic_tag),
       .ic_ack(ic_ack), .ic_valid(ic_valid), .ic_data(ic_data), .ic_rtag(ic_rtag),
@@ -403,6 +403,8 @@ module smolrv64_core
    // (fe_red_q), and the freeze it raises then withholds that cycle's fetch, so no fetch uses a
    // stale translation; every younger op dies at the redirect.
    reg         mmu_flush_q;
+   reg         mmu_fpg_q;                // ...an sfence.vma of one address (rs1's value is not 0)...
+   reg  [38:12] mmu_fva_q;               // ...this one
    initial     mmu_flush_q = 1'b0;
    always @(posedge clk) mmu_flush_q <= ~reset & mmu_flush;
    wire [63:0] satp_fetch = (mmu_priv  == 2'd3) ? 64'd0 : mmu_satp;
@@ -2947,6 +2949,10 @@ module smolrv64_core
    reg                sy_sop;    // a system or CSR instruction: the one kind csr_file executes (a trap from dispatch,
                                  // a fence, a vsetvl and a queue entry's record each leave it alone)
    reg [63:0]         sy_src2;   // ...from rs2 (its vtype) and rs1 (sy_src)
+   always @(posedge clk) begin
+      mmu_fpg_q <= !sy_is_csr && sy_addr[11:5] == 7'h09 && sy_src != 64'd0;
+      mmu_fva_q <= sy_src[38:12];
+   end
    initial begin sy_vs = 1'b0; sy_v = 1'b0; sy_head_q = 1'b0; sy_xt = 1'b0; sy_fn = 1'b0; sy_fi = 1'b0; sy_rp = 1'b0; sy_qf = 1'b0; sy_sop = 1'b0; sy_instret = 1'b0; end
    // A QUEUE ENTRY WHOSE TRANSLATION FAULTED TRAPS FROM HERE. It never completes (a load is never
    // sent, a store never commits), so its op reaches the ROB head and stays; its record then loads
