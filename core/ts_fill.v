@@ -142,30 +142,35 @@ module ts_fill #(
    wire          xf    = ask && x_fault && (need0 || strad);
 
    // ---- building: a uop is registered with its slot (w_v, w_n, w_u) and written into the row a
-   // cycle later, so decode ends at one register and not at the row's enables; the row goes out two
-   // cycles after its last uop (or, at a fault past the first instruction, without it), a cycle the
-   // fill takes no instruction ----
+   // cycle later, so decode ends at one register and not at the row's enables; the row goes out the
+   // cycle after its last uop (or, at a fault past the first instruction, without it), with that
+   // uop merged from the register, a cycle the fill takes no instruction ----
    wire          step = busy && have && !flt && !kill && !start && !fw_en;
    wire          cut  = xf && n != 3'd0 && !fw_en;         // a fault after the first: the row ends before it
    reg  [VW-1:0] s_t;                                     // the last instruction's taken successor
    reg  [2:0]    s_n1;
    reg           s_tk, s_ch;                              // it leaves the sequence; the row after is known
-   assign fw_data = {ra, s_t, 1'b0, s_n1, row};
+   reg           w_v;
+   reg  [2:0]    w_n;
+   reg  [UW-1:0] w_u;
+   reg  [UB-1:0] row_m;                                   // the row with the registered uop in its slot
+   integer       m;
+   always @* begin
+      row_m = row;
+      for (m = 0; m < NU; m = m + 1) if (w_v && w_n == m[2:0]) row_m[m*UW +: UW] = w_u;
+   end
+   assign fw_data = {ra, s_t, 1'b0, s_n1, row_m};
    assign fault   = flt && !spec;
    assign fault_a = pc;
    wire          adopt = start && spec && start_a == ra;
    wire          fin   = (step && last) || cut;          // the row is complete
    wire          chain = fw_en && s_ch && !kill && !start;
 
-   reg           w_v, fin_q;
-   reg  [2:0]    w_n;
-   reg  [UW-1:0] w_u;
    integer k;
    always @(posedge clk) begin
       w_v <= step;  w_n <= n;  w_u <= uop;
       for (k = 0; k < NU; k = k + 1) if (w_v && w_n == k[2:0]) row[k*UW +: UW] <= w_u;
-      fin_q <= !reset && !kill && fin && !spec;
-      fw_en <= !reset && !kill && (fin_q || (adopt && rdy));
+      fw_en <= !reset && !kill && ((fin && !spec) || (adopt && rdy));
       if (reset || kill) begin busy <= 1'b0; flt <= 1'b0; spec <= 1'b0; rdy <= 1'b0; end
       else if (adopt) begin spec <= 1'b0; rdy <= 1'b0; end
       else if (start || chain) begin
