@@ -102,10 +102,16 @@
 
    // ---- the fill's translation and chunks: the iMMU translates x_a, the I$ reads the chunk in its page ----
    wire [38:0]    f_cva = {f_ca, 4'd0};
-   wire [7:0]     cf_f = cf_h(imem_xlvl, f_xa[TVW-1:11]);
-   always @(posedge clk)
+   // the code filter's mark goes in a cycle after its request (a register between the iMMU's
+   // answer and the filter): an sfence.vma that follows kills the fill before it writes the row
+   reg            cf_v;
+   reg  [7:0]     cf_f;
+   always @(posedge clk) begin
+      cf_v <= f_creq && !reset;
+      cf_f <= cf_h(imem_xlvl, f_xa[TVW-1:11]);
       if (reset || ts_bump) ts_cf <= 256'd0;
-      else if (f_creq) ts_cf[cf_f] <= 1'b1;               // the code filter
+      else if (cf_v) ts_cf[cf_f] <= 1'b1;
+   end
    assign imem_addr  = ts_nc ? ts_ncpc : ts_pc(f_xa);
    assign imem_ipc   = ts_nc ? ts_ncpc : ts_pc(f_fa);
    assign imem_flush = reset | redirect | imem_freeze;
