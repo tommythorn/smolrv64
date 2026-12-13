@@ -21,14 +21,14 @@
 // stand before the instruction, which a redirect by it restores (smolrv64_core: rsp_step,
 // phist_step); hit = 1 marks the row's predicted branch. A branch inside a trace (the frontend gives
 // it hit = 0, ctr = 0 and its row in yctr/yidx/way) has the direction the fill gave it, not taken:
-// when it resolves taken and its bimodal counter then no longer lets it inside, inv_v names its row,
-// for the store to drop the trace and build it again.
+// when it resolves taken, inv_v names its row, for the store to drop the trace and build it again.
 //
-// THE BIMODAL COUNTERS are 2-bit saturating counters. The fill (f_tk, f_in, f_fo) builds a branch
-// they predict not taken inside the trace, and follows one they predict strongly taken to its target
-// when FB is set; any other branch ends the trace. An inside branch that resolves taken and is then
-// predicted taken, or a followed one that resolves not taken and is then no longer strongly taken,
-// drops its row.
+// THE BIMODAL COUNTERS are 2-bit saturating counters, starting at strongly not taken. The fill
+// (f_tk, f_in, f_fo) builds a branch they hold strongly not taken inside the trace, and follows one
+// they hold strongly taken to its target when FB is set; any other branch ends the trace, and the
+// corrector can then predict it. An inside branch that resolves taken, or a followed one that
+// resolves not taken, has just left its counter's saturation: it drops its row, which the fill
+// builds again ending at it.
 //
 // Everything here is a hint: the core checks every CTI's predicted next PC.
 module ts_pred #(
@@ -96,7 +96,7 @@ module ts_pred #(
    reg  [VW-1:0]   ras [0:(1 << RASB) - 1];
    integer z;
    initial begin
-      for (z = 0; z < (1 << BB); z = z + 1) bim[z] = 2'b01;
+      for (z = 0; z < (1 << BB); z = z + 1) bim[z] = 2'b00;
       for (z = 0; z < (1 << YB); z = z + 1) begin yc[z] = {YEW{1'b0}}; ycr[z] = {YEW{1'b0}}; end
       for (z = 0; z < (1 << IB); z = z + 1) it[z] = {VW{1'b0}};
       for (z = 0; z < (1 << RASB); z = z + 1) ras[z] = {VW{1'b0}};
@@ -155,7 +155,7 @@ module ts_pred #(
    // ---- the fill ----
    wire [1:0]      f_b = bim[f_a[BB-1:0]];
    assign f_tk = f_b[1];
-   assign f_in = !f_b[1];
+   assign f_in = f_b == 2'b00;
    assign f_fo = FB != 0 && f_b == 2'b11;
 
    // ---- training ----
@@ -178,7 +178,7 @@ module ts_pred #(
       if (r_yw) yc[r_yi] <= {ytag(r_h), r_ycn};
       if (r_yw) ycr[r_yi] <= {ytag(r_h), r_ycn};
       if (res_v && !res_cbr && !res_ret) it[r_h[IB-1:0]] <= res_tgt[VW:1];
-      inv_v   <= !reset && res_v && res_cbr && ((r_in && res_taken && r_bn[1]) || (r_fo && r_bn != 2'b11));
+      inv_v   <= !reset && res_v && res_cbr && (r_in ? res_taken : r_fo && !res_taken);
       inv_row <= res_pdet[3 +: RB];
    end
 endmodule
