@@ -118,10 +118,12 @@ g_sb[*].mem x4 : the DMA port's read slots, a memory per beat position in a half
 @SMOLRV64_TS tag0  : the store's tags, way 0, 8 K x 52 -- read at the lookup's address, written by the fill, scrub or drop
 @SMOLRV64_TS tag1  : the store's tags, way 1
 @SMOLRV64_TS lru   : the store's replacement bit, 8 K x 1
-@SMOLRV64_TS pred  : the next-row loop's successor, 16 K x 15 -- read at cur's D input, the loop
-@SMOLRV64_TS rret  : a call row's row after its return, 16 K x 15 -- read beside pred
-@SMOLRV64_TS rk    : a row's end, 16 K x 2 -- read beside pred
+@SMOLRV64_TS pt    : the next-row loop's taken successor, 16 K x 15 -- read at cur's D input, the loop
+@SMOLRV64_TS pn    : the next-row loop's not-taken successor, 16 K x 15 -- read beside pt
+@SMOLRV64_TS dc    : the next-row loop's direction counter, 16 K x 2 -- read beside pt, written at arrival
+@SMOLRV64_TS rret  : a call row's row after its return, 16 K x 15 -- read beside pt
+@SMOLRV64_TS rk    : a row's end, 16 K x 2 -- read beside pt
 @SMOLRV64_TS fifo  : the store's delivery FIFO, 8 rows -- read at its head
-@SMOLRV64_TS bim   : ts_pred's bimodal counters, 4 K x 3 -- read at P, by the fill and by training
+@SMOLRV64_TS bim   : ts_pred's bimodal counters, 4 K x 2 -- read at P, by the fill and by training
 @SMOLRV64_TS yc    : ts_pred's YAGS corrector, 2 K x 10
 @SMOLRV64_TS it    : ts_pred's indirect targets, 512 x 38
