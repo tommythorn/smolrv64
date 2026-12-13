@@ -31,7 +31,8 @@
 //   deliver  confirmed rows wait in an FD-deep FIFO with their prediction; dispatch takes uops 0-3,
 //            then 4-7 of a row.
 //
-// A redirect squashes everything and looks its address up. A miss stops the store and reports the
+// A redirect squashes everything and looks its address up; with nothing in flight, a hit restarts
+// the store from the tag compare, a cycle before any other lookup's answer. A miss stops the store and reports the
 // address; the fill builds the row and writes it (fw_en), and the store restarts at that row.
 // scrub clears every tag (the epoch wrapped); a redirect meanwhile waits for it.
 module ts_store #(
@@ -160,6 +161,7 @@ module ts_store #(
    // ---- the tag lookup: L0 request, L1 tag RAMs read, then ex ----
    wire [VW-1:0] l0_a   = redir ? redir_a : succ;
    reg           l1_v, l1_train;
+   reg           l1_rd;                                   // a redirect's lookup: nothing is in flight
    reg  [VW-1:0] l1_a;
    reg  [RB-1:0] l1_prev;
    reg  [1:0]    l1_pk;                                   // the predecessor's end
@@ -203,7 +205,9 @@ module ts_store #(
    wire          idle   = sv == 0 && !qd_v && !cv;        // nothing issued or waiting to be
    wire          ex_act = ex_v && (squash || idle) && !redir;           // no row matched: act on ex
    wire          use_ex = ex_v && (squash || idle || pq);
-   wire          restart = ex_act && ex_hit;
+   wire          dr      = l1_v && l1_rd && (h0 || h1) && !redir && !scr;   // a redirect's hit: restart at once
+   wire          restart = (ex_act && ex_hit) || dr;
+   wire [RB-1:0] rs_row  = dr ? {set_of(l1_a), h1} : ex_row;
    wire          frs     = fw_en && !redir;               // the filled row: restart at it, trained
    wire          lk_miss = ex_act && !ex_hit;
 
@@ -245,7 +249,7 @@ module ts_store #(
    end
    wire          credit = {{(31-FB){1'b0}}, f_cnt} + inflight + {31'd0, qd_v} < FD;
    wire          iss    = cv && credit && !squash && !redir;
-   wire [RB-1:0] cur_d  = frs ? fw_row : restart ? ex_row : iss ? nsel[RB-1:0] : cur;
+   wire [RB-1:0] cur_d  = frs ? fw_row : restart ? rs_row : iss ? nsel[RB-1:0] : cur;
    wire          cv_d   = frs || restart || (cv && !squash && !redir && !(iss && !nsel[RB]));
    always @(posedge clk) begin
       nxt      <= pt[cur_d];
@@ -357,12 +361,13 @@ module ts_store #(
       l1_v     <= !reset && (scr ? scr_end && (pend || redir) : redir || (lk_int && !squash));
       l1_a     <= scr ? (redir ? redir_a : pend_a) : l0_a;
       l1_train <= scr ? 1'b0 : redir ? redir_link : 1'b1;
+      l1_rd    <= redir && !scr;
       l1_prev  <= redir ? last_fill : sp[RS-1];
       l1_pk    <= cls(a_kind);
       l1_d     <= a_dir;
       l1_call  <= sc[RS-1];
       if (reset || redir || squash || use_ex || scr) ex_v <= 1'b0;
-      if (l1_v && !redir && !squash && !scr) begin
+      if (l1_v && !redir && !squash && !scr && !dr) begin
          ex_v     <= 1'b1;
          ex_hit   <= h0 || h1;
          ex_row   <= {set_of(l1_a), h1};
@@ -406,7 +411,7 @@ module ts_store #(
    always @(posedge clk) if (lru_we) lru[lru_ix] <= lru_d;
    // training: the predecessor's successor row in its direction, at a restart or a fill; a return row's also teaches its
    // call row whenever its successor is known (the row stack learns even while the successors serve)
-   wire          pw_en  = fw_en ? mp_train : restart && ex_train;
+   wire          pw_en  = fw_en ? mp_train : ex_act && ex_hit && ex_train;
    wire [RB-1:0] pw_ix  = fw_en ? mp_prev : ex_prev;
    wire [RB:0]   pw_d   = {1'b1, fw_en ? fw_row : ex_row};
    wire          pw_t   = fw_en ? mp_d : ex_d;
@@ -453,6 +458,8 @@ module ts_store #(
       if (!reset && u_take && !u_v) $fatal(1, "ts_store: a take with nothing to deliver");
       if (!reset && push && !pop && {{(31-FB){1'b0}}, f_cnt} == FD) $fatal(1, "ts_store: the FIFO overflowed");
       if (!reset && pa && qd_v) $fatal(1, "ts_store: a restart's first row arrived behind a row in flight");
+      if (!reset && dr && (cv || sv != 0 || qd_v || ex_v || fw_en))
+         $fatal(1, "ts_store: a redirect's lookup hit with a row in flight");
       if (!reset && ex_v && l1_v && !redir && !squash && !use_ex)
          $fatal(1, "ts_store: a lookup's answer overwrote one not yet used");
    end
