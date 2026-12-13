@@ -47,6 +47,7 @@ module ts_pred #(
    parameter integer YB   = 11,     // corrector entries: 2 K
    parameter integer YTW  = 8,
    parameter integer IB   = 9,      // indirect targets: 512
+   parameter integer KA   = 1,      // p adapts (0: p stays 1/16)
    parameter integer KI   = 8,      // k's climb: one step every 2^KI conditional branches...
    parameter integer KS   = 4,      // ...of k / 2^KS
    parameter integer INC  = 3,      // the confidence a not-taken branch needs to sit inside a trace
@@ -187,7 +188,8 @@ module ts_pred #(
       if (res_v && res_cbr) bim[r_h[BB-1:0]] <= r_bn;
       if (reset) begin
          k <= 32'h1000_0000;  k_t <= {KI{1'b0}};
-      end else if (res_v && res_cbr && r_c == 2'd3 && r_b[2] != res_taken) k <= {1'b0, k[31:1]} | 32'd1;
+      end else if (KA == 0) k <= k;
+      else if (res_v && res_cbr && r_c == 2'd3 && r_b[2] != res_taken) k <= {1'b0, k[31:1]} | 32'd1;
       else if (res_v && res_cbr) begin
          k_t <= k_t + 1'b1;
          if (&k_t) k <= k_up[32] ? 32'hFFFF_FFFF : k_up[31:0];
