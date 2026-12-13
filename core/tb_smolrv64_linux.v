@@ -1754,6 +1754,58 @@ module tb;
    reg [63:0] ts_ark [0:7], ts_sqk [0:7];
    reg [63:0] ts_inn = 0, ts_inm = 0;                     // branches inside traces resolved; taken (mispredicted)
    reg [63:0] ts_fon = 0, ts_fom = 0, ts_fob = 0;
+   // Next-row choosers: at every arriving row that ends in a conditional branch, how often each
+   // candidate, indexed by what the issue loop knows (the row, the choices and rows before it),
+   // agrees with ts_pred's choice -- a disagreement is a confirm squash. The tables are unbounded
+   // (keys concatenate, nothing aliases). last: the row's last choice (pred today); 2-bit: a counter
+   // per row; gN: a counter per row and the last N directions; pN: per row and the N rows before it;
+   // yg12/yp2: the 2-bit base, overridden by a gN/pN counter allocated where the base was wrong.
+   // Each learns ts_pred's choice.
+   bit        nr_last [int];
+   bit [1:0]  nr_c2 [int], nr_cg6 [longint], nr_cg12 [longint], nr_cp1 [longint], nr_cp2 [longint],
+              nr_yg [longint], nr_yp [longint];
+   reg [11:0] nr_h = 0;
+   reg [13:0] nr_r1 = 0, nr_r2 = 0;
+   reg [63:0] nr_n = 0, nr_y = 0, nr_l = 0, nr_2 = 0, nr_g6 = 0, nr_g12 = 0, nr_p1 = 0, nr_p2 = 0, nr_yg12 = 0, nr_yp2 = 0;
+   function automatic [1:0] nr_up(input [1:0] c, input bit t);
+      nr_up = t ? (c == 2'b11 ? c : c + 1) : (c == 2'b00 ? c : c - 1);
+   endfunction
+   always @(posedge clk) if (!reset && dut.core.fe.s_ar) begin
+      int r;
+      longint kg6, kg12, kp1, kp2;
+      bit t, b;
+      bit [1:0] c;
+      r    = int'(dut.core.fe.u_ts.sp[dut.core.fe.u_ts.RS-1]);
+      kg6  = {32'(nr_h[5:0]), 32'(r)};
+      kg12 = {32'(nr_h), 32'(r)};
+      kp1  = {32'(nr_r1), 32'(r)};
+      kp2  = {18'd0, nr_r2, nr_r1, 18'(r)};
+      if (dut.core.fe.s_kind == 3'd1) begin
+         t = dut.core.fe.p_tk;
+         nr_n <= nr_n + 1;
+         nr_y <= nr_y + 64'(dut.core.fe.u_tp.yhit && dut.core.fe.u_tp.yctr[1] != dut.core.fe.u_tp.a_bim[1]);
+         if (nr_last.exists(r) && nr_last[r] == t) nr_l <= nr_l + 1;
+         nr_last[r] = t;
+         c = nr_c2.exists(r) ? nr_c2[r] : 2'b01;  b = c[1];  if (c[1] == t) nr_2 <= nr_2 + 1;  nr_c2[r] = nr_up(c, t);
+         c = nr_cg6.exists(kg6) ? nr_cg6[kg6] : 2'b01;  if (c[1] == t) nr_g6 <= nr_g6 + 1;  nr_cg6[kg6] = nr_up(c, t);
+         c = nr_cg12.exists(kg12) ? nr_cg12[kg12] : 2'b01;  if (c[1] == t) nr_g12 <= nr_g12 + 1;  nr_cg12[kg12] = nr_up(c, t);
+         c = nr_cp1.exists(kp1) ? nr_cp1[kp1] : 2'b01;  if (c[1] == t) nr_p1 <= nr_p1 + 1;  nr_cp1[kp1] = nr_up(c, t);
+         c = nr_cp2.exists(kp2) ? nr_cp2[kp2] : 2'b01;  if (c[1] == t) nr_p2 <= nr_p2 + 1;  nr_cp2[kp2] = nr_up(c, t);
+         if (nr_yg.exists(kg12)) begin
+            c = nr_yg[kg12];  if (c[1] == t) nr_yg12 <= nr_yg12 + 1;  nr_yg[kg12] = nr_up(c, t);
+         end else begin
+            if (b == t) nr_yg12 <= nr_yg12 + 1;  else nr_yg[kg12] = t ? 2'b10 : 2'b01;
+         end
+         if (nr_yp.exists(kp2)) begin
+            c = nr_yp[kp2];  if (c[1] == t) nr_yp2 <= nr_yp2 + 1;  nr_yp[kp2] = nr_up(c, t);
+         end else begin
+            if (b == t) nr_yp2 <= nr_yp2 + 1;  else nr_yp[kp2] = t ? 2'b10 : 2'b01;
+         end
+         nr_h <= {nr_h[10:0], t};
+      end
+      nr_r1 <= 14'(r);  nr_r2 <= nr_r1;
+   end
+
    // Trace explosion: the store's resident instructions against the distinct ones among them (an
    // instruction is its context and address), and the rows holding them.
    task automatic ts_redundancy;
@@ -2007,6 +2059,8 @@ module tb;
       $display("TS-SIM branches inside traces: resolved=%0d mispredicted=%0d | followed: transfers delivered=%0d, branches resolved=%0d mispredicted=%0d (rows dropped %0d)",
                ts_inn, ts_inm, ts_fob, ts_fon, ts_fom, ts_inv);
       ts_redundancy();
+      $display("TS-SIM next-row choosers at branch rows, agreeing with ts_pred: rows=%0d (YAGS overrides %0d) | last=%0d 2-bit=%0d g6=%0d g12=%0d p1=%0d p2=%0d yg12=%0d yp2=%0d",
+               nr_n, nr_y, nr_l, nr_2, nr_g6, nr_g12, nr_p1, nr_p2, nr_yg12, nr_yp2);
 `endif
       $display("XLATE-SIM M's translate passes: dtlb-hits=%0d address-faults=%0d to-the-walker=%0d | walker answers=%0d (faults %0d) | queue-entry traps=%0d",
                xs_hit, xs_aflt, xs_nopa, xs_wk, xs_wkf, xs_trap);
