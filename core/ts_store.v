@@ -25,9 +25,9 @@
 //            fall-through, or a predicted jalr target), and a tag lookup of it starts.
 //   confirm  a cycle after it arrives, the row is checked against the lookup its predecessor started:
 //            the same row, or a restart at the lookup's row (training the predecessor's successor
-//            in its direction) or a miss.
-//            The first row after a restart came from a lookup and needs no check. A row that fails
-//            undoes its prediction (undo).
+//            in its direction) or a miss. A row that fails undoes its prediction (undo). The first
+//            row after a restart came from a lookup and needs no check: it goes to the FIFO as it
+//            arrives.
 //   deliver  confirmed rows wait in an FD-deep FIFO with their prediction; dispatch takes uops 0-3,
 //            then 4-7 of a row.
 //
@@ -151,6 +151,7 @@ module ts_store #(
                       : a_kind == K_NONE ? a_fall : a_tgt;
 
    wire          a_dir = succ != a_fall;
+   wire [DW-RB-1:0] a_e = {q_a, a_dir, succ, a_pdet, q_n1, q[UB-1:0]};   // its FIFO entry but the row
    // the arriving row's counter learns the predictor's choice
    wire [1:0]    a_c   = sd[RS-1];
    wire [1:0]    a_cn  = a_dir ? (a_c == 2'b11 ? a_c : a_c + 2'b01) : (a_c == 2'b00 ? a_c : a_c - 2'b01);
@@ -190,16 +191,18 @@ module ts_store #(
    reg  [RB:0]   ex_call;
 
    // ---- confirm: the arrived row, a cycle later ----
-   reg           qd_v, qd_head;
+   reg           qd_v;
    reg  [RB-1:0] qd_row;
    reg  [DW-RB-1:0] qd_e;                                 // its FIFO entry but the row
-   wire          qd_ok  = qd_head || (ex_v && ex_hit && ex_row == qd_row);
+   wire          qd_ok  = ex_v && ex_hit && ex_row == qd_row;
    assign squash        = qd_v && !qd_ok;
    assign undo          = squash;
-   wire          push   = qd_v && qd_ok;
+   wire          pa     = ar_v && sh[RS-1];               // the first row after a restart, as it arrives
+   wire          pq     = qd_v && qd_ok;                  // a confirmed row
+   wire          push   = pa || pq;
    wire          idle   = sv == 0 && !qd_v && !cv;        // nothing issued or waiting to be
    wire          ex_act = ex_v && (squash || idle) && !redir;           // no row matched: act on ex
-   wire          use_ex = ex_v && (squash || idle || (push && !qd_head));
+   wire          use_ex = ex_v && (squash || idle || pq);
    wire          restart = ex_act && ex_hit;
    wire          frs     = fw_en && !redir;               // the filled row: restart at it, trained
    wire          lk_miss = ex_act && !ex_hit;
@@ -371,10 +374,9 @@ module ts_store #(
          ex_d     <= l1_d;
          ex_call  <= l1_call;
       end
-      qd_v    <= !reset && ar_v;
-      qd_head <= sh[RS-1];
+      qd_v    <= !reset && ar_v && !sh[RS-1];
       qd_row  <= sp[RS-1];
-      qd_e    <= {q_a, a_dir, succ, a_pdet, q_n1, q[UB-1:0]};
+      qd_e    <= a_e;
       miss    <= lk_miss;
       if (lk_miss) begin
          miss_a <= ex_a;
@@ -428,7 +430,7 @@ module ts_store #(
    wire [VW-1:0] r_tgt;
    wire [UW-1:0] u3  = fh[3*UW +: UW];
    wire [UW-1:0] u4  = fh[4*UW +: UW];
-   always @(posedge clk) if (push) fifo[f_wp] <= {qd_row, qd_e};
+   always @(posedge clk) if (push) fifo[f_wp] <= pa ? {sp[RS-1], a_e} : {qd_row, qd_e};
    assign {u_row, u_a, r_tk, r_tgt, u_pdet} = fh[DW-1:UB+3];
    assign u_v     = f_cnt != 0;
    assign u_uops  = ph ? fh[UB-1:UB/2] : fh[UB/2-1:0];
@@ -450,6 +452,7 @@ module ts_store #(
       end
       if (!reset && u_take && !u_v) $fatal(1, "ts_store: a take with nothing to deliver");
       if (!reset && push && !pop && {{(31-FB){1'b0}}, f_cnt} == FD) $fatal(1, "ts_store: the FIFO overflowed");
+      if (!reset && pa && qd_v) $fatal(1, "ts_store: a restart's first row arrived behind a row in flight");
       if (!reset && ex_v && l1_v && !redir && !squash && !use_ex)
          $fatal(1, "ts_store: a lookup's answer overwrote one not yet used");
    end
