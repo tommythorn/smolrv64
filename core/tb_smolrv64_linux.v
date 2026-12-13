@@ -809,6 +809,26 @@ module tb;
    integer    nrk;
    wire       trace_on = (c >= trace_from) && (c < trace_to);   // the tb-side trace window
 
+   // Mispredicts by PC (+mis_pcs): every control-flow redirect in the measure window, by its CTI's
+   // PC at the ROB head and whether it is a branch; the 40 most frequent at the end.
+   bit           mp_on = 1'b0;
+   int unsigned  mp_cnt [longint];
+   initial mp_on = $test$plusargs("mis_pcs");
+   always @(posedge clk) if (mp_on && !reset && meas && dut.core.cf_red_fire)
+      mp_cnt[{24'd0, dut.core.fr_br, dut.core.hps_c[dut.core.rob_head_idx[dut.core.ROB_CB-1:0]][38:0]}]++;
+   task automatic mp_report;
+      longint q [$];
+      longint t;
+      if (!mp_on) return;
+      foreach (mp_cnt[k]) q.push_back({longint'(mp_cnt[k]) << 40} | k);
+      q.rsort();
+      for (int i = 0; i < 40 && i < q.size(); i++) begin
+         t = q[i];
+         $display("MISPC %0d br=%0d pc=%010h", t >>> 40, t[39], t[38:0]);
+      end
+      $display("MISPC distinct=%0d", q.size());
+   endtask
+
    // ---- per-cycle accounting: every cycle is exactly one of BADSPEC / FRONTEND / BACKEND /
    // DISPATCHING (Top-Down Variant A, docs/SmolRV64-Spec.md §11.2), with a depth cause -- smolrv64_core's
    // td_k, the classifier its TD_* and TDK_* counters count, so these totals and the board's agree.
@@ -1717,11 +1737,11 @@ module tb;
    // -- and the store's events
 `ifdef SMOLRV64_TS
    reg [63:0] ts_scr, ts_fx, ts_fc, ts_fb, ts_fw, ts_lk, ts_oth;
-   reg [63:0] ts_miss, ts_sq, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red, ts_bumps = 0, ts_pgk = 0, ts_pgb = 0,
+   reg [63:0] ts_miss, ts_sq, ts_er, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red, ts_bumps = 0, ts_pgk = 0, ts_pgb = 0,
               ts_fx0 = 0, ts_fxa = 0, ts_fsatp = 0, ts_fic = 0;
    reg        ts_icq = 0;
    initial begin ts_scr = 0; ts_fx = 0; ts_fc = 0; ts_fb = 0; ts_fw = 0; ts_lk = 0; ts_oth = 0;
-                 ts_miss = 0; ts_sq = 0; ts_rs = 0; ts_inv = 0; ts_scrubs = 0; ts_rows = 0; ts_red = 0; end
+                 ts_miss = 0; ts_sq = 0; ts_er = 0; ts_rs = 0; ts_inv = 0; ts_scrubs = 0; ts_rows = 0; ts_red = 0; end
    always @(posedge clk) if (!reset && meas) begin
       if (dut.core.fe.pb_ready && !dut.core.fe.dq_valid && !dut.core.fe.redirect) begin
          if (dut.core.fe.u_ts.scr)                                   ts_scr <= ts_scr + 1;
@@ -1743,6 +1763,7 @@ module tb;
       ts_pgk    <= ts_pgk + 64'(dut.core.fe.ts_flush && dut.core.fe.ts_fpg && !dut.core.fe.ts_cfh);
       ts_pgb    <= ts_pgb + 64'(dut.core.fe.ts_flush && dut.core.fe.ts_fpg && dut.core.fe.ts_cfh);
       ts_sq     <= ts_sq + 64'(dut.core.fe.u_ts.squash);
+      ts_er     <= ts_er + 64'(dut.core.fe.u_ts.ers);
       ts_rs     <= ts_rs + 64'(dut.core.fe.u_ts.restart);
       ts_inv    <= ts_inv + 64'(dut.core.fe.s_inv);
       ts_scrubs <= ts_scrubs + 64'(dut.core.fe.u_ts.scrub);
@@ -2067,8 +2088,8 @@ module tb;
       $display("FRING-EMPTY cycles: immu=%0d page=%0d icache-door=%0d in-flight=%0d other=%0d",
                fe_mmu, fe_page, fe_door, fe_infl, fe_oth);
 `ifdef SMOLRV64_TS
-      $display("TS-SIM no bundle: scrub=%0d fill: translating=%0d chunk=%0d building=%0d relookup=%0d | lookup=%0d other=%0d | misses=%0d squashes=%0d restarts=%0d drops=%0d scrubs=%0d rows=%0d redirects=%0d",
-               ts_scr, ts_fx, ts_fc, ts_fb, ts_fw, ts_lk, ts_oth, ts_miss, ts_sq, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red);
+      $display("TS-SIM no bundle: scrub=%0d fill: translating=%0d chunk=%0d building=%0d relookup=%0d | lookup=%0d other=%0d | misses=%0d squashes=%0d early=%0d restarts=%0d drops=%0d scrubs=%0d rows=%0d redirects=%0d",
+               ts_scr, ts_fx, ts_fc, ts_fb, ts_fw, ts_lk, ts_oth, ts_miss, ts_sq, ts_er, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red);
       $display("TS-SIM bundles taken=%0d uops=%0d | a row's last, short, with another row behind it=%0d, the slots it left=%0d",
                ts_bn, ts_bu, ts_bs, ts_bl);
       $display("TS-SIM epochs: bumps=%0d | sfence.vma of one address: kept the store=%0d, in a filled region=%0d | TLB flushes: sfence.vma x0=%0d, of one address=%0d, satp=%0d | I$ busy=%0d",
@@ -2193,6 +2214,7 @@ module tb;
          $fatal(1, "TOPDOWN-SIM NOT CLOSED: %0d cycles counted in a cause, %0d run", td_sum, mc);
       if (td_disp != td_dn)
          $fatal(1, "TOPDOWN-SIM: the ok:N cycles dispatch %0d instructions, the IR took %0d outside redirect cycles", td_disp, td_dn);
+      mp_report();
       $finish;
    end
 endmodule
