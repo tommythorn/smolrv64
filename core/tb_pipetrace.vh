@@ -134,7 +134,7 @@
       input dummy;
       begin
          if (dut.core.fe.redirect)                                 fetch_k = 4'd0;
-`ifdef SMOLRV64_TS
+`ifndef SMOLRV64_FRING
          else                                                      fetch_k = 4'd11;   // the trace store: unclassified
 `else
          else if (!dut.core.fe.u_fetch.imem_ok) begin
@@ -159,7 +159,12 @@
         4'd0: fetch_name = "redirect";    4'd1: fetch_name = "freeze";      4'd2: fetch_name = "itlb";
         4'd3: fetch_name = "page";        4'd4: fetch_name = "pq-full";     4'd5: fetch_name = "in-flight";
         4'd6: fetch_name = "icache-busy"; 4'd7: fetch_name = "icache-wait"; 4'd8: fetch_name = "straddle";
-        4'd9: fetch_name = "reject";      4'd10: fetch_name = "bytes-late"; default: fetch_name = "align";
+        4'd9: fetch_name = "reject";      4'd10: fetch_name = "bytes-late";
+`ifndef SMOLRV64_FRING
+        default: fetch_name = "store";      // the trace store's, unclassified
+`else
+        default: fetch_name = "align";
+`endif
       endcase
    endfunction
    // FETCH-SIM: every cycle the bundle register takes a bundle, is held (the queue full), or could

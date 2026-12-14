@@ -18,7 +18,7 @@
 `include "smolrv64_areg.vh"
 `include "smolrv64_width.vh"
 // the fetch PC the progress lines print: the trace store's next instruction, or fetch's PC
-`ifdef SMOLRV64_TS
+`ifndef SMOLRV64_FRING
  `define TB_FPC dut.core.fe.ts_npc
 `else
  `define TB_FPC dut.core.fe.u_fetch.pc_q
@@ -685,7 +685,7 @@ module tb;
    // tag is btag() at RB=7, TAGW=12; an entry's sits above {type, target[38:1]}.
    reg [63:0] bt_n, bt_car, bt_dup, bt_stale;
    initial begin bt_n = 0; bt_car = 0; bt_dup = 0; bt_stale = 0; end
-`ifndef SMOLRV64_TS
+`ifdef SMOLRV64_FRING
    wire [63:0] bt_a   = 64'($signed(dut.core.fe.u_bp.t_last));   // a PC's sign extension
    wire [11:0] bt_tag = bt_a[22:11] ^ bt_a[34:23] ^ {11'd0, bt_a[63]};
    wire [1:0]  bt_now;
@@ -1663,7 +1663,7 @@ module tb;
          iw_wp = iw_wp + 1; iw_n = iw_n + 1;
       end
    end
-`ifndef SMOLRV64_TS
+`ifdef SMOLRV64_FRING
    always @(posedge clk) if (!reset && meas && dut.core.fe.u_ring.rg_cnt == 0 && !dut.core.fe.u_ring.freeze) begin
       if (!dut.core.fe.u_ring.xlate_ok)                               fe_mmu  <= fe_mmu + 1;
       else if (!dut.core.fe.u_ring.inpg)                              fe_page <= fe_page + 1;
@@ -1683,7 +1683,7 @@ module tb;
       if (dut.core.res_v) tr_n <= tr_n + 1;
       tr_drops <= tr_drops + 64'(dut.core.tr_drop);
    end
-`ifndef SMOLRV64_TS
+`ifdef SMOLRV64_FRING
    wire fr_open = ~dut.core.fe.u_ring.freeze & dut.core.fe.u_ring.xlate_ok & dut.core.fe.u_ring.inpg;
    wire fr_rej  = dut.core.fe.f_rej;
    always @(posedge clk) if (!reset && meas) begin
@@ -1722,7 +1722,7 @@ module tb;
    // bundle register, the queue, the IR and dispatch.
    reg fe_tr_on;
    initial fe_tr_on = $test$plusargs("fe_trace");
-`ifndef SMOLRV64_TS
+`ifdef SMOLRV64_FRING
    always @(posedge clk) if (!reset && fe_tr_on && trace_on)
       $display("FE c=%0d pc=%h avail=%0d ok=%b mk=%b adv=%0d taken=%b rej=%b pq=%0d fire=%b pb=%b q=%0d room=%b ir=%b disp=%b red=%b",
                c, dut.core.fe.u_fetch.pc_q, dut.core.fe.imem_avail, dut.core.fe.imem_ok,
@@ -1735,7 +1735,7 @@ module tb;
    // the epoch's scrub; a miss waiting for its fill (the fill translating, its chunk in flight,
    // building, or done and the row being looked up again); the lookup pipeline after a restart; other
    // -- and the store's events
-`ifdef SMOLRV64_TS
+`ifndef SMOLRV64_FRING
    reg [63:0] ts_scr, ts_fx, ts_fc, ts_fb, ts_fw, ts_lk, ts_oth;
    reg [63:0] ts_miss, ts_sq, ts_er, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red, ts_bumps = 0, ts_pgk = 0, ts_pgb = 0,
               ts_fx0 = 0, ts_fxa = 0, ts_fsatp = 0, ts_fic = 0;
@@ -1878,7 +1878,7 @@ module tb;
 `endif
    // +ts_trace: the trace store each cycle inside +trace_from/+trace_to -- the restart, the store's
    // lookup pipeline, its FIFO and the bundle taken, the fill and its chunk requests
-`ifdef SMOLRV64_TS
+`ifndef SMOLRV64_FRING
    reg ts_tr_on;
    initial ts_tr_on = $test$plusargs("ts_trace");
    always @(posedge clk) if (!reset && ts_tr_on && trace_on)
@@ -2010,7 +2010,7 @@ module tb;
                      $display("tb: restart fr_v=%b fr_rob=%0d walk run=%b end=%b kill=%b age=%0d fpu_dead=%b rob v[head]=%b done[head]=%b",
                               dut.core.fr_v, dut.core.fr_rob, dut.core.u_rob.wl_run, dut.core.u_rob.wl_end, dut.core.rob_kd_v,
                               dut.core.kd_age, dut.core.fpu_dead, dut.core.u_rob.v[dut.core.u_rob.hsx], dut.core.u_rob.done[dut.core.u_rob.hsx]);
-`ifndef SMOLRV64_TS
+`ifdef SMOLRV64_FRING
                      $display("tb: fetch: I$ st=%0d door=%b s1=%b sk=%b f_l2=%b pf=%b%b%b inv=%b%b hold=%b | ring cnt=%0d resv=%0d infl=%0d drop=%0d ic_req=%b xlate_ok=%b inpg=%b pq_room=%b | walk_hold=%b wk_e=%0d immu_ready=%b irq_inject=%b strad=%b rob_empty=%b",
                               dut.u_icache.st, dut.u_icache.door, dut.u_icache.s1_v, dut.u_icache.sk_v, dut.u_icache.f_l2,
                               dut.u_icache.pf_val, dut.u_icache.pf_want, dut.u_icache.pf_infl, dut.u_icache.inv_pend, dut.u_icache.inv_busy,
@@ -2087,7 +2087,7 @@ module tb;
                fr_req, fr_hw, fr_tk, fr_nt, fr_drop, fr_rft, fr_rmid, fr_pqfull, fr_rgfull);
       $display("FRING-EMPTY cycles: immu=%0d page=%0d icache-door=%0d in-flight=%0d other=%0d",
                fe_mmu, fe_page, fe_door, fe_infl, fe_oth);
-`ifdef SMOLRV64_TS
+`ifndef SMOLRV64_FRING
       $display("TS-SIM no bundle: scrub=%0d fill: translating=%0d chunk=%0d building=%0d relookup=%0d | lookup=%0d other=%0d | misses=%0d squashes=%0d early=%0d restarts=%0d drops=%0d scrubs=%0d rows=%0d redirects=%0d",
                ts_scr, ts_fx, ts_fc, ts_fb, ts_fw, ts_lk, ts_oth, ts_miss, ts_sq, ts_er, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red);
       $display("TS-SIM bundles taken=%0d uops=%0d | a row's last, short, with another row behind it=%0d, the slots it left=%0d",

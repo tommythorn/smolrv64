@@ -1070,7 +1070,7 @@ module rv_soc_top #(
    wire           l2_q_ready;
    assign m_q_ready = m_is_local ? ~l_busy : l2_q_ready;
    // with the trace store the L2 is 1 MiB: the store's rows take the other half of the URAM column
-`ifdef SMOLRV64_TS
+`ifndef SMOLRV64_FRING
    localparam integer L2SB = 11;
 `else
    localparam integer L2SB = 12;

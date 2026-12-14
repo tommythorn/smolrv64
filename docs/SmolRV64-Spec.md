@@ -21,7 +21,7 @@ the 2026-09 release; their history is in git, and the dated records in `docs/his
 | Translation | Sv39 (`satp.MODE`=8) or Bare; Ssvnapot level-0 NAPOT leaves |
 | Also implemented | Zicsr, Zifencei, Zicntr, Zihpm (29 counters: 12 general, 17 top-down), Sscofpmf, Sstc, Smstateen, Ssvnapot; Zcb and Zcmop (`src/rvc_expand.v`: each expands to its 32-bit equivalent, a c.mop.N to a nop), Zimop (mop.r.N / mop.rr.N write 0 and issue as ALU ops, not system ops: `src/smolrv64_sysop.vh`), Zawrs (wrs.nto / wrs.sto retire at once, as the extension allows), Zihintntl and Zihintpause (hints in encodings that already execute as no-ops), Zfa and Zfhmin (§7.1), Ssnpm and Supm (`senvcfg.PMM` = PMLEN 7, §8.1) |
 | Decoded but not in `misa` | Zba, Zbb, Zbs, Zicond (`src/decode_exec.v`) |
-| Fetch / dispatch / retire | **four-wide** (`SMOLRV64_IW=4`, set once in `core/smolrv64_width.vh` for the RTL, the build and the benches; `SMOLRV64_IW=3` and `2` build the three- and two-wide machines); fetch is one 16-byte pair per cycle into the fetch ring (§4) |
+| Fetch / dispatch / retire | **four-wide** (`SMOLRV64_IW=4`, set once in `core/smolrv64_width.vh` for the RTL, the build and the benches; `SMOLRV64_IW=3` and `2` build the three- and two-wide machines); the trace store delivers half a predecoded row (four instructions) a cycle (§4) |
 | Issue | **dynamic**: ALU ops, multiplies, divides, branches and jumps issue in their slot's lane (a scheduler, an ALU and a multiplier per lane, four of each; a divide's operands go to the one MD stage) and reorder freely; a system op issues in lane A and fires from the SYSQ at the ROB head; FP ops reorder on the FP port (§7); loads, stores, AMOs, LR/SC and CBOs generate their address in their slot's lane and reach M through their LQ/SQ entry or the head-op register (§8) |
 | Completion | **out of order** (non-blocking loads, tagged FP results, ALU at issue) |
 | Commit | in order, from the ROB head, up to `IW`/cycle |
@@ -37,16 +37,16 @@ Sections that describe the core as it was when they were written say so.
 Three architected stages plus a commit point. `F` is itself pipelined internally.
 
 ```
-  F  ── PC → I$ (VHPR: virtual hit) → fetch ring → aligner → RVC expand → decode ──────┐
-       (the iMMU runs alongside: its PA is the I$ miss-path physical tag, not on the hit) │  decoupling queue (16)
+  F  ── next-row loop → trace store row (URAM) → half a row → RVC expand → decode ─────────┐
+       (a miss: the fill builds the row through the iMMU and I$, an instruction a cycle)   │  decoupling queue (16)
   X  ── rename → PRF read / M→X bypass → ALU, branch resolve ──────────────────────────────┘
-  M  ── LSU / mul / div / FPU / CSR ── trap, redirect, BTB train
+  M  ── LSU / mul / div / FPU / CSR ── trap, redirect, predictor training
   C  ── ROB head: architectural commit, minstret (delayed one cycle; a CSR op waits a second cycle at head), free-list release
 ```
 
 | stage | holds | can stall | can stall others | can restart the pipe |
 |---|---|---|---|---|
-| F | the stream and its predictor, fetch ring window, aligner | yes | no | no |
+| F | the trace store, its row predictor and the fill | yes | no | no |
 | decoupling queue | up to 16 decoded instructions or uops of a cracked one (`SMOLRV64_QD`, §7.v), each with its dispatch class (`smolrv64_gclass`, evaluated once at decode: scheduler, plain, decode-redirect; FS Off is sampled there, exact since a write to FS refetches) | — | back-pressures F when full | no |
 | X | one decoded+renamed instruction | yes (`d_hold`) | holds F via `accept` | no |
 | M | one instruction | yes (`m_done` low) | holds X via `m_advance` | **yes** (`redirect`) |
@@ -281,17 +281,87 @@ the irrevocable pointer (§6) are architecturally done and drain after the flush
 
 ## 4. Frontend
 
-### 4.1 Fetch
+**The trace store is the frontend** (`ts_store`, `ts_fill`, `ts_pred`, glued into
+`smolrv64_frontend` by `smolrv64_tsfe.vh`; docs/PLAN-2026-12-08-trace-cache.md). It holds
+predecoded traces and delivers them four instructions at a time into the fetch register; from there
+on (the cracker, the decoupling queue, the slot decoders, dispatch) the path is the fetch ring's. A
+`-DSMOLRV64_FRING` build has the fetch ring and the stream predictor of §4.4 instead, which the
+ideal-frontend study (`make ideal`) uses.
 
-- Window: `SMOLRV64_HW` halfwords. The shipping build is `SMOLRV64_HW=8` → **16-byte window** (since
-  2026-09-05; 4 before), so the I$ read width is `HW*16` = 128 bits, read as the 64-bit
-  chunk pair (§9.1). On sha256sum the frontend bubble went from 43.4% of cycles (I, HW=4) to
-  10.1% (M, HW=8 with the senior store queue), IPC 0.435 → 0.714. With the full two-wide
-  stack (two-wide fetch, dispatch and retire, the ALU's own port and a second ALU, the
-  run-ahead buffer with its page-crossing fix, the T1 cuts; board build 9b3050f9, 2026-09-07)
-  `perf stat -e cycles,instructions sha256sum` on a 30 MB tmpfs file reads IPC 1.32 / 1.38 /
-  1.39 on the board (three back-to-back runs after boot), against 0.90 with two-wide fetch
-  alone (T1F3).
+### 4.1 The trace store
+
+- **A trace** is a single-entry, multiple-exit run of up to eight instructions, keyed by its start
+  address A (VA[38:1]) and a context (an 8-bit epoch, privilege, FS and VS off). It ends at its eighth
+  instruction, at a call, a return or any other `jalr`, at a conditional branch the bimodal counters
+  neither let inside nor follow (§4.2), at a serialising, CSR, `fence.i` or illegal instruction, or at
+  its page's end. A JAL that is not a call (`SMOLRV64_TS_FJ`) and a branch held strongly taken
+  (`SMOLRV64_TS_FB`) are **followed**: the trace goes on at the target, in the same page.
+- **Geometry.** 8 K sets x 2 ways = 16 K rows of 576 bits in 32 URAM288 (half the URAM column; the L2
+  has the other half and is **1 MiB**, §9.2). A row is eight 62-bit uops (the dispatch class, the
+  kind, an end bit, the page offset, RVC, the raw 30 bits), n - 1, the taken successor's A and the
+  row's own A. The set is A's low 26 bits folded in half and the tag the rest, so a hit is exact.
+- **The next-row loop.** Each cycle the store issues one row to the URAM (3 cycles, the address
+  register included). Block RAMs whose address register is the loop's own D input give the row's
+  two successors (taken `pt`, not taken `pn`), a 2-bit direction counter `dc` that learns every
+  choice the row predictor makes, and the row's end (call, return, other); a call row pushes the
+  row after its return on a row stack whose pointer is the RAS's. A row's last instruction reaches
+  `ts_pred` a cycle before the row arrives; at arrival the predictor's answer picks the successor and
+  the successor's tags are looked up. A branch row the predictor sends against `dc`'s choice
+  restarts the stream at the other successor the next cycle (an **early restart**). A cycle after a
+  row arrives it is confirmed against the lookup its predecessor started: the same row, a restart at
+  the looked-up row (training the predecessor's successor), or a miss.
+- **Delivery.** Confirmed rows wait in an 8-row FIFO with their predictions; dispatch takes uops 0-3,
+  then 4-7. Each uop carries its own details: the row's RAS pointer and its own path history (the
+  row's, with the row's followed transfers before it folded in), so a redirect by any instruction
+  restores the history it was predicted with.
+- **A redirect** squashes everything and looks its target up; a hit restarts the store from the tag
+  compare. **A miss** starts the fill.
+- **The fill** (`ts_fill`) builds one instruction a cycle with one decode slot, from 16-byte chunks it
+  reads through the iMMU and the I$ (one request at a time, §4.3 below), so translation, permissions
+  and fetch faults are as before. It writes the row, the store restarts at it, and the fill runs ahead
+  to build the row after it. A fault past a row's first instruction ends the row before it; at its
+  first instruction it is delivered as the fetch-fault op.
+- **Mapping changes and `fence.i`.** `fence.i`, `sfence.vma` and a `satp` write bump the epoch,
+  which misses every trace in one cycle; a privilege change alone does not (privilege is in the key).
+  An `sfence.vma` of one address bumps it only if the fill translated in the mapping that covers it
+  since the epoch last moved: the code filter, 256 bits, one per hashed region the fill translated in
+  at its leaf's size (64 KiB at level 0, 2 MiB, 1 GiB), the address looked up at all three. When the
+  epoch wraps, the store clears its tags, a set a cycle (8 K cycles), and a redirect waits for it.
+
+### 4.2 Prediction (`ts_pred`)
+
+The row predictor predicts each row's **last** instruction, keyed by its last halfword's address, the
+key the core trains by:
+
+| last instruction | predicted by |
+|---|---|
+| conditional branch | bimodal counters (4 K x 2, untagged, LUTRAM), unless the YAGS corrector (2 K, 8-bit tags, indexed by the address and the path history) holds the branch |
+| return | the RAS (8 deep); a call pushes its fall-through |
+| other `jalr` | the indirect-target table (512, trained by resolves) |
+| JAL, no CTI | nothing: the row gives the successor |
+
+**Branches inside a trace** are static. The fill builds a branch inside only while its bimodal counter
+is strongly not taken (00), and follows one only while it is strongly taken (11); at 01 or 10 it ends
+the trace and is predicted at the row's end. An inside branch that resolves taken, or a followed one
+that resolves not taken, has just left saturation: its row is dropped, and the next visit builds it
+again ending at that branch. The counters start at 00.
+
+**The corrector works as §4.4's does.** Its index has every older taken transfer, the row's own
+followed transfers included; its tag folds in the address bits the index consumes, since the branches
+of one small loop differ only there; and training is a read-modify-write of the entry as it stands (a
+LUTRAM copy, `ycr`, read at the training index), never of the snapshot carried from prediction, which
+every in-flight instance of a loop's branch shares. Training, the history and RAS recovery are the
+core's, as in §4.4.
+
+**Measured** (GB5 single-core SimPoints, 77 points x 50 M instructions, `tools/exp.sh SET=sp`; 632315e3
+against main 34b0e851's fetch ring): the section-weighted score is **+1.48%** (integer +2.77%, FP
+-0.76%, crypto -1.7%); the summed cycles are +0.64%, which Gaussian Blur and Structure from Motion
+dominate. Clang -14.4%, SQLite -7.1%, Text Rendering -3.7% fewer cycles; Speech Recognition +3.6%,
+N-Body +3.2%, Text Compression +2.9%. The 1 MiB L2 costs most of the FP loss: with a 2 MiB L2 (a
+simulation; the URAM column does not hold both) Speech is +0.6%, N-Body +1.0%.
+
+### 4.3 The I-cache
+
 - **VHPR I-cache: the run-ahead fetch buffer is gone; the I$ is virtually hit** (Stage 2,
   2026-09-13). The L1 I$ is virtually indexed AND virtually tagged (`rv_icache`,
   §9.1): a hit is `valid & (vtag == VA) & (epoch == cur_epoch)`, so address translation is
@@ -317,11 +387,25 @@ the irrevocable pointer (§6) are architecturally done and drain after the flush
   (`v_wd = 0` when `f_epoch != cur_epoch`). Prefetch (next-line stream) is kept and re-keyed
   VIRT-safe (probe by `r_pa`/`f_pa`, arm by `f_pa`). The single-copy invariant (≤1 valid line
   per physical line) and the epoch roll-over walk are in `docs/VHPR.md`.
+
+### 4.4 The fetch ring and the stream predictor (`-DSMOLRV64_FRING`)
+
+The frontend before the trace store, kept for the ideal-frontend study (§11). Fetch reads the I$ itself:
+
+- Window: `SMOLRV64_HW` halfwords. The shipping build is `SMOLRV64_HW=8` → **16-byte window** (since
+  2026-09-05; 4 before), so the I$ read width is `HW*16` = 128 bits, read as the 64-bit
+  chunk pair (§9.1). On sha256sum the frontend bubble went from 43.4% of cycles (I, HW=4) to
+  10.1% (M, HW=8 with the senior store queue), IPC 0.435 → 0.714. With the full two-wide
+  stack (two-wide fetch, dispatch and retire, the ALU's own port and a second ALU, the
+  run-ahead buffer with its page-crossing fix, the T1 cuts; board build 9b3050f9, 2026-09-07)
+  `perf stat -e cycles,instructions sha256sum` on a 30 MB tmpfs file reads IPC 1.32 / 1.38 /
+  1.39 on the board (three back-to-back runs after boot), against 0.90 with two-wide fetch
+  alone (T1F3).
 - **The fetch ring** (Stage 4 increment 1a, `smolrv64_fring`, in the frontend; the core's instruction
   port is the I$ request and its answer). A ring of 64 halfword slots (128 bytes) holds the
   instruction stream from the PC on, filled by an address stream that reads one 16-byte pair per
   accepted `rv_icache` request (16-byte aligned, so a pair never crosses 4 KiB; the stream address
-  is the predictor's, §4.2) and runs ahead of the PC while the ring has room for a whole pair and
+  is the predictor's, below) and runs ahead of the PC while the ring has room for a whole pair and
   the predictor's queue has room. **The ring is deep enough for a stream that is not 16-byte
   aligned:** a request waits for a whole pair's room and the I$ answers it a cycle later, so 32
   halfwords would refill at exactly 16 bytes a cycle, and a stream whose bundles straddle pairs
@@ -332,7 +416,7 @@ the irrevocable pointer (§6) are architecturally done and drain after the flush
   **Its head is the PC by construction:** the head
   advances by the halfwords fetch consumed (`adv_hw`: a bundle's `consumed`, or one halfword per
   step of a page straddle), and a predicted-taken branch does not empty it -- the predictor
-  (§4.2) already steered the stream to the target, whose halfwords follow the branch's; a restart
+  (below) already steered the stream to the target, whose halfwords follow the branch's; a restart
   (a redirect, or, a cycle later, a mark fetch rejects) empties it and restarts the stream at the
   redirect's target or the PC. That it is the PC is checked a cycle late, from registers: the head's
   VA (`rg_hva`) follows the registered advance and taken target, and the check and the advance's
@@ -392,7 +476,8 @@ the irrevocable pointer (§6) are architecturally done and drain after the flush
   of slots is the only chain in front of `pc_q`, the ring's head and the predictor's pop; the
   details each slot carries are picked by its window-only mark index the same way. `PDW` = 32:
   {RAS-pointer snapshot 3, history snapshot 11, yhit, yctr 2, yidx 11, the BTB way 1, hit, ctr 2}.
-### 4.2 Branch prediction
+
+#### The stream predictor
 
 **At the fetch stream, keyed by the last halfword** (Stage 4 increment 1b). The predictor is the
 fetch stream: it holds the stream's address (a registered 16-byte pair and the halfwords of it to
@@ -1965,10 +2050,12 @@ The MMU also range-checks the resolved PA: anything outside {RAM, CLINT, PLIC, U
 virtio} faults rather than being silently dropped.
 
 Each `mmu` also drives **`t_lvl`** (the resolved leaf level, from the walk or the hit TLB
-entry; Stage 2 increment 1). The iMMU's `t_lvl` (`imem_xlvl` out of the core) is stamped onto
-the fetch ring at each I$ request (`rg_lvl`, Stage 4 increment 1a) and served as the
+entry; Stage 2 increment 1). The iMMU's `t_lvl` (`imem_xlvl` out of the core) gives the
+trace store's fill its translation's leaf size: the code filter's region and the I$ request's PA
+take the page offset at that size (§4.1). In the fetch ring's
+build it is stamped onto the ring at each I$ request (`rg_lvl`) and served as the
 held bytes' page size (`imem_lvl` into the core → fetch), so the fetch's **enclosing-page
-cap** (§4.1) uses the actual 4K/≥2M page size without putting the iMMU on the hit cone. Storing
+cap** (§4.4) uses the actual 4K/≥2M page size without putting the iMMU on the hit cone. Storing
 it per adapter chunk (not per cache line) suffices because the window drops on `imem_ctx_chg`,
 so a slot's page size is always the current mapping's.
 
@@ -1998,7 +2085,7 @@ its revised order); the I$ is `rv_icache`, a read-only module of its own (Stage 
 
 **Not UltraRAM.** The I$'s data is two 64-bit block-RAM banks per way, the even and the odd 8-byte
 chunk of a pair, read at one row ({set, pair}): a read is one **16-byte-aligned pair** (asserted),
-and the fetch ring (§4.1) does the alignment: at 64 halfwords it fetches a stream that is not
+and the fetch ring (§4.4) does the alignment: at 64 halfwords it fetches a stream that is not
 16-byte aligned within a cycle an iteration of aligned code (ChaCha20: 26 cycles against 25).
 Reading 16 bytes at any halfword instead puts the alignment in the predictor's loop
 (`docs/PLAN-2026-10-27-fetch-window.md`).
@@ -2091,14 +2178,15 @@ through the D$ (§8), so their misses are D$ fills.
 
 The on-chip SRAM at `LBASE` answers inside `rv_soc_top`. Everything else goes to the L2.
 
-**The L2** (`rv_l2`, 2 MiB; docs/PLAN-2026-10-21-memory-system.md, "The L2") sits on the port with the
-same port below it, in the core's clock. 4096 sets of 8 ways of 64-byte lines, keyed by the line's
+**The L2** (`rv_l2`, 1 MiB; docs/PLAN-2026-10-21-memory-system.md, "The L2") sits on the port with the
+same port below it, in the core's clock. 2048 sets of 8 ways of 64-byte lines, keyed by the line's
 index in the DRAM window (`dram_axi`, so a wrong-path fetch of PA 0 finds the window's wrap as the
-port below does). The data is all 64 UltraRAMs (`smolrv64_uram_be`: 32 K x 512 at {way, set}, a
-write enable per byte; port A takes fill beats, port B hit reads, victim reads and write hits). They
-are the XCKU5P's one URAM column, the die's full height through the middle of the core, so both
+port below does). The data is half the 64 UltraRAMs (`smolrv64_uram_be`: 16 K x 512 at {way, set}, a
+write enable per byte; port A takes fill beats, port B hit reads, victim reads and write hits); the
+trace store's rows are the other half (§4.1), and the fetch ring's build (§4.4) gives the L2 all 64:
+4096 sets, 2 MiB. The UltraRAMs are the XCKU5P's one URAM column, the die's full height through the middle of the core, so both
 ports' inputs are registered first: read latency 5, the register and the cascade's 4. The tags
-(14 bits), valid, dirty and NRU bits are two block RAMs of half a set each.
+(15 bits; 14 at 4096 sets), valid, dirty and NRU bits are two block RAMs of half a set each.
 - **One lookup at a time:** the set is read (LK0), compared (LK1), acted on and written back (ACT).
   A read hit reads its line four times on port B, a beat each: its first beat leaves the L2 eight
   cycles after the request reached it, its last eleven.
@@ -2330,6 +2418,21 @@ load or FP result.
 
 | array | module | shape | width | bits | storage |
 |---|---|---|---|---|---|
+| rows | `ts_store` (`xpm_memory_sdpram`) | 16 K | 576 | 9 437 184 | UltraRAM, 32 URAM288: eight 62-bit uops, n - 1, the taken successor's A, the row's A; read latency 3, the address register included |
+| `tag0`, `tag1` | `ts_store` | 2 x 8 K | 38 | 622 592 | block RAM: {valid, context 12, tag 25}, read at the lookup's set, written by the fill, the scrub or a drop |
+| `lru` | `ts_store` | 8 K | 1 | 8 192 | block RAM, the way to replace |
+| `pt`, `pn`, `rret` | `ts_store` | 3 x 16 K | 15 | 737 280 | block RAM, {valid, row}: the taken and not-taken successors and a call row's row after its return, read at the next-row loop's D input |
+| `dc`, `rk` | `ts_store` | 2 x 16 K | 2 | 65 536 | block RAM, read beside `pt`: the direction counter (written at a row's arrival) and the row's end |
+| `fifo` | `ts_store` | 8 | 710 | 5 680 | distributed RAM, the delivery FIFO: {row, eight uops' histories, A, taken, target, the details, n - 1, the uops} |
+| `bim` | `ts_pred` | 4 K | 2 | 8 192 | distributed RAM, read at P, by the fill and by training |
+| `yc` | `ts_pred` | 2 K | 10 | 20 480 | block RAM, the corrector {tag 8, counter 2}, read at P |
+| `ycr` | `ts_pred` | 2 K | 10 | 20 480 | distributed RAM, `yc`'s copy: training's read-modify-write reads it at the index it writes |
+| `it` | `ts_pred` | 512 | 38 | 19 456 | block RAM, the indirect targets |
+
+The fetch ring's build (`-DSMOLRV64_FRING`, §4.4) has in their place:
+
+| array | module | shape | width | bits | storage |
+|---|---|---|---|---|---|
 | `bank[b].way[w].btb` | `smolrv64_predictor` | 8 x 2 x 128 | 53 | 108 544 | block RAM, 16 RAMB36 (SDP, 128 x 53 of 512 x 72): 1R the stream's (its read is the predictor's loop), 1W training's |
 | `bank[b].yc` | `smolrv64_predictor` | 8 x 256 | 10 | 20 480 | distributed RAM, read as the stream moves |
 | `ras` | `smolrv64_predictor` | 8 | 40 | 320 | flops |
@@ -2339,7 +2442,7 @@ load or FP result.
 | `u_rg` `bank[*].mem` | `smolrv64_bankq` (in `smolrv64_fring`) | 8 x 8 | 18 | 1 152 | LUTRAM (the halfword, its start bit, its mark: it ends a pair at a known CTI): one write a bank (an answer's halfword landing there), the window's eight read |
 | `rg_hvd` | `smolrv64_fring` | 1 | 1 | 1 | flop (fetch cleared the head's mark: void until the head moves); `rg_mh` counts the marks held a cycle late for the integrity log |
 
-Neither BTB nor corrector bank has a valid bit — validity is the tag match (§4.2).
+Neither BTB nor corrector bank has a valid bit — validity is the tag match (§4.4); nor has the trace store's corrector.
 
 ### 10.3 Memory system
 
@@ -2357,7 +2460,8 @@ flops, 32 RAMB36, WNS +0.050 ns at 6 ns; `make ooc MODULE=rv_dcache GENERICS=RTW
 | store queue | 3 | PA, data, mask | ~400 | LUTRAM, its flags in flops |
 | write-back lines | 2 | 512 | 1 024 | flops |
 
-The L2 (`rv_l2`, 2 MiB; out of context 1.5 k logic LUTs, 0.38 k LUTs of distributed RAM, 1.7 k flops,
+The L2 (`rv_l2`; the shapes below are the fetch ring's build's 2 MiB, which the trace store's halves to
+2048 sets: data 16 K × 512 in 32 URAM288, tags 2 × 2048 × 72; at 2 MiB out of context 1.5 k logic LUTs, 0.38 k LUTs of distributed RAM, 1.7 k flops,
 16 RAMB36, 64 URAM288, WNS +1.087 ns at 6 ns; `make ooc MODULE=rv_l2`):
 
 | array | shape | width | bits | storage |
@@ -2664,7 +2768,7 @@ one to fire. The I$'s parity array stays opt-in (`-DCACHE_PARITY`); the D$ has n
 | `[15:0]` | D$ | `rv_dcache.v`, invariants block (16 conditions: an orphan fill beat, a response nothing awaits, a write completion nothing sent, beats out of order, two valid ways holding one line in either lookup, a tag reused while outstanding, a waiter on a dead MSHR, a beat into a line being read out, a store in both lookups or a plain store that hits or joins in the main lookup, a victim an MSHR reserves or the store lookup writes, a store sent back or the head issued as the head leaves, a store taken while a clean is asked for or under way, M's fast load misused, an outside flush finishing on a blocked line or a release with none, an MSHR's read issued while the MSHR is not live or a second time) |
 | `[31:16]` | I$ | `rv_icache.v`, invariants block (9 conditions: a line hitting in both ways, an unrequested L2 answer, alignment, a full skid, VA/PA page-offset mismatch, a demand read and a prefetch both outstanding, a duplicate stamp, one physical line in both ways, a tag write in a bank read's cycle) |
 | `[47:32]` | LSU | `smolrv64_lsu.v` (8 conditions: the three B-rule tag checks, the two non-DRAM checks, `pt_ld_done` equivalence, `req_early`, an AMO or CBO off the ROB head) and, in `[46:40]`, `smolrv64_sq.v` (7: an entry freed before its handoff, the handoff pointer out of range, a commit with nothing ready or of a dead store, more committed than held, an entry live outside `[head, tail)`, more allocated than free, a killed entry not among the youngest); in `[47]`, `smolrv64_core.v` (the orphan store -- the first uncommitted store's ROB slot completed by another port, retired before its commit, or left by an empty ROB -- or a slot whose queue class is not its instruction's) |
-| `[63:48]` | frontend | `smolrv64_frontend.v` (the fetch ring's, the predictor's and fetch's invariants) |
+| `[63:48]` | frontend | `smolrv64_frontend.v` (a malformed bundle, a group dispatched in part; the fetch ring's build adds the ring's, the predictor's and fetch's invariants) |
 
 Read-only MMIO, 64-bit words, in the window the deleted fetch-buffer diagnostic owned so no
 comparator was added to the `dmem_raddr → is_dev_r` cone (a load-path critical cone): `0x1000_E000`
@@ -2757,7 +2861,8 @@ register; it is keyed by the fetch sequence number until dispatch binds a ROB in
 | `=` | complete, waiting to retire | the ROB's `done` |
 
 A FETCH row (`~~ fetch: <cause>`) covers each run of cycles in which the bundle register could
-take a bundle and fetch has none: `redirect`, `freeze` (fence.i, an I$ invalidation, a mapping
+take a bundle and fetch has none: `redirect`, else, with the trace store, `store`; the fetch ring's
+build (§4.4) names its causes: `freeze` (fence.i, an I$ invalidation, a mapping
 change, a rejected mark), `itlb` (no translation of the PC, or a fault for it), `page` (the
 stream left the PC's page), `pq-full`, `in-flight` (the ring empty, its room reserved by the pairs
 in flight),
@@ -2990,6 +3095,7 @@ failing family within 0.03 ns of the worst, so area went first, then the deepest
 | 7f8f5a94 | + rename's low-water flag counting the IR group's allocation from the IR's registers (e51bbfee's mark plus a cycle's worst-case allocation had doubled the rename stalls) | **0.000** | 0 | 150 870 |
 | a814eba8 | the frontend back to 7f8f5a94's with a 64-halfword ring, the IQ's wake-at-select a cycle after the issue, the replay hold from registers, the L2's write-back data loading whenever its port is free, and three cycle-identical cuts: the DDR port's ready replicated beside its loads, the ring's head checked a cycle late, fetch's outcomes selected by the bundle's last slot | **+0.002** | 0 | 151 230 |
 | e15ac83a | + two statistics-only cuts, cycle-identical: the DDR latency counters write a request's start a cycle after its acceptance, and the counters' top-down classifier runs a cycle behind from registered leaves (`tdr_*`, checked against the core's own every cycle); the ideal-frontend instrument (§11) beside them, outside the synthesized design | **+0.028** | 0 | 152 344 |
+| 632315e3 | the trace store (§4) in place of the fetch ring and the stream predictor, the L2 at 1 MiB; against d5e2540d's 168 619 LUTs, 197 block RAM tiles, CLB 96.40%: the frontend 24 061 -> 25 673 LUTs, 2 907 -> 6 229 flops, 16 -> 42 RAMB36 and 5 RAMB18, 32 URAM288; 217.5 tiles, CLB 96.10% | −0.059 routed, **0.000** with `make physopt` | 0 | 170 070 |
 
 The board gate passes on 325e5341 (the 2g board, 2026-10-24): login, 900 s of Geekbench, zero faults,
 and on 71796044 (2g, 2026-10-25), 7a3b6c95 (4g), 0446b9de (4g), e51bbfee and 7f8f5a94 (4g, 2026-10-27; both boards' flash since),

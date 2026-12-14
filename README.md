@@ -46,10 +46,12 @@ looks like when every structure is chosen by what a Kintex LUT, LUTRAM or block 
 ([the specification](docs/SmolRV64-Spec.md) is the normative description, and every number below
 is read off the RTL or measured with the workload named):
 
-- **Four-wide dispatch and retire behind a decoupled fetch stream.** The fetch stream
-  reads one 16-byte pair per cycle from the instruction cache into a 64-halfword fetch ring,
-  ahead of decode, whose instruction boundaries are found as the bytes arrive; up to four RVC or
-  32-bit instructions a cycle go from it into a 16-entry decoupling queue; up to four are
+- **Four-wide dispatch and retire behind a trace store.** The frontend delivers predecoded
+  traces, single-entry and multiple-exit runs of up to eight instructions that go on through
+  jumps and strongly taken branches and end at calls and returns, from 16 K rows in half the
+  part's UltraRAMs, a row a cycle, steered by a next-row loop in block RAM; a miss builds the
+  trace an instruction a cycle through the instruction cache. Up to four RVC or 32-bit
+  instructions a cycle go from it into a 16-entry decoupling queue; up to four are
   renamed and dispatched a cycle, consecutive instructions to consecutive lanes (the lanes
   rotate, so each takes every fourth with no steering), and up to four retire.
 - **A status-only reorder buffer.** 64 rows of four, of which 232 entries are live at once
@@ -96,14 +98,12 @@ is read off the RTL or measured with the workload named):
   flight, results returned by tag and out of order, and its own scheduler and execute stage, so FP
   arithmetic never enters the memory stage and cannot block it; FP operations issue out of
   order among themselves.
-- **Prediction at the fetch stream.** A 2048-entry BTB (eight halfword banks of two skewed
-  ways in block RAM, taken-only: a branch is allocated when it resolves taken), a 2048-entry
-  YAGS corrector in eight distributed-RAM banks, an 11-bit path history carried with each
-  instruction, and an 8-entry return stack predict each 16-byte pair as it is fetched, keyed by
-  a control-transfer instruction's last halfword; an 8-entry prediction queue carries each
-  prediction's state to the instruction it names, and a 32-entry training queue trains each
-  one once it can no longer be squashed. Neither table has a valid bit: validity is the tag
-  match.
+- **Prediction at the trace's end.** A 4096-entry bimodal table, a 2048-entry YAGS corrector
+  indexed by an 11-bit path history carried with each instruction, an 8-entry return stack and
+  a 512-entry indirect-target table predict each row's last instruction, keyed by its last
+  halfword; a branch inside a trace takes its bimodal counter's saturated direction, and a row
+  whose inside branch leaves saturation is dropped and rebuilt. A 32-entry training queue
+  trains each prediction once it can no longer be squashed.
 - **Caches built from what the part has.** A 128 KiB two-way instruction cache that is
   virtually indexed and hits on its virtual tag and an epoch, reconciling by physical tag
   only on a miss, so a hit needs no translation; it reads a 16-byte pair every cycle, stores
@@ -119,7 +119,8 @@ is read off the RTL or measured with the workload named):
   32 block RAMs, so a load reads one 64-bit word of each and a dirty line comes out whole in
   one cycle. Page-table walks read through the data cache, so a walk always sees dirty
   page-table entries.
-- **A 2 MiB L2 in the core's clock.** All 64 of the part's UltraRAMs, 8 ways of 4096 sets,
+- **A 1 MiB L2 in the core's clock.** Half of the part's UltraRAMs (the trace store has the
+  other half), 8 ways of 2048 sets,
   between both caches and DRAM: a load that misses the data cache and hits the L2 takes 21
   cycles where DRAM takes 34. Misses do not block it (eight in flight, their lines passed up
   beat by beat as they arrive), write-backs land in it, and a DMA master's line is cleaned or
@@ -255,8 +256,10 @@ lower: four floating-point image kernels (Object Remover 10 to 5, Structure from
 Ray Tracer 7 to 5, Photo Filter 4 to 3), and Horizon Detection and HTML5 Browser by two points each.
 
 The plans behind the design, with every item justified by a measurement on this core,
-are [docs/PLAN-2026-09-05-ipc.md](docs/PLAN-2026-09-05-ipc.md) and
-[docs/PLAN-2026-09-24-frontend-stage4.md](docs/PLAN-2026-09-24-frontend-stage4.md); the
+are [docs/PLAN-2026-09-05-ipc.md](docs/PLAN-2026-09-05-ipc.md),
+[docs/PLAN-2026-09-24-frontend-stage4.md](docs/PLAN-2026-09-24-frontend-stage4.md) (the fetch ring, the
+`-DSMOLRV64_FRING` build) and [docs/PLAN-2026-12-08-trace-cache.md](docs/PLAN-2026-12-08-trace-cache.md)
+(the trace store); the
 direction from here, four uniform execution lanes behind a front end that never stalls past
 its fetch queue, is [docs/PLAN-2026-10-01-uniform-lanes.md](docs/PLAN-2026-10-01-uniform-lanes.md).
 SPEC results will be added as they are run.

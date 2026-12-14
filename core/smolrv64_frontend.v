@@ -3,9 +3,9 @@
 `include "smolrv64_irec.vh"
 // a slot can be predicted taken to its own target, not the bundle's last alone: the oracle predicts
 // every slot, and the trace store's followed transfers are taken to the next slot
-`ifdef SMOLRV64_ORACLE_FE
+`ifndef SMOLRV64_FRING
  `define FE_SLOT_TGT
-`elsif SMOLRV64_TS
+`elsif SMOLRV64_ORACLE_FE
  `define FE_SLOT_TGT
 `endif
 
@@ -136,7 +136,7 @@ module smolrv64_frontend
    wire [FW*PCW-1:0]  bp_tgts;                 // ...to here
    wire [1:0]         dq_pk;
 
-`ifdef SMOLRV64_TS
+`ifndef SMOLRV64_FRING
 `include "smolrv64_tsfe.vh"
 `else
    // ------------------------------------------------------------- the fetch ring
@@ -262,7 +262,7 @@ module smolrv64_frontend
    // made one and the queue simply had nothing to hand over (refill latency).
    assign fe_dq_valid = dq_valid;
 
-`ifndef SMOLRV64_TS
+`ifdef SMOLRV64_FRING
    // ------------------------------------------------------- branch predictor
    wire [FW*PDW-1:0] pd_mk, pd_no;
    smolrv64_predictor #(.PCW(PCW), .PDW(PDW), .RASB(RASB), .GHL(GHL), .PQB(PQB), .IW(FW)) u_bp
@@ -301,10 +301,10 @@ module smolrv64_frontend
    // instead of ~46 per field, with one field list for pack and unpack.
    localparam integer IRW = `IR_RECW;              // the record dispatch takes (d_rec)
    localparam integer QRW = `QR_RECW;              // ...and what the queue holds of it
-`ifdef SMOLRV64_ORACLE_FE
-   wire           dq_fault = 1'b0;
-`elsif SMOLRV64_TS
+`ifndef SMOLRV64_FRING
    wire           dq_fault = ts_fault & imem_fault & ~dq_valid;   // the fill's fault op, as the iMMU reports it
+`elsif SMOLRV64_ORACLE_FE
+   wire           dq_fault = 1'b0;
 `else
    wire           dq_fault = imem_fault & ~dq_valid;    // fetch-fault pseudo-op, pushed like a bundle
 `endif
@@ -453,12 +453,12 @@ module smolrv64_frontend
    genvar gk;
    generate for (gk = 0; gk < FW; gk = gk + 1) begin: qi
       wire last = (gk == FW - 1) ? 1'b1 : ~dq_sv[(gk == FW - 1) ? gk : gk + 1];
-`ifdef SMOLRV64_ORACLE_FE
-      wire [PDW-1:0] pd_slot = {PDW{1'b0}};
-      wire [1:0]     pk_slot = or_tk[gk] ? 2'd1 : 2'd0;
-`elsif SMOLRV64_TS
+`ifndef SMOLRV64_FRING
       wire [PDW-1:0] pd_slot = ts_pd[gk*PDW +: PDW];
       wire [1:0]     pk_slot = last ? dq_pk : {1'b0, ts_fo[gk]};
+`elsif SMOLRV64_ORACLE_FE
+      wire [PDW-1:0] pd_slot = {PDW{1'b0}};
+      wire [1:0]     pk_slot = or_tk[gk] ? 2'd1 : 2'd0;
 `else
       wire [$clog2(FW+1)-1:0] mw = f_mi[gk*$clog2(FW+1) +: $clog2(FW+1)];
       wire [$clog2(FW+1)-1:0] m  = (mw < FW) ? mw : {$clog2(FW+1){1'b0}};   // past the run: any entry
@@ -467,10 +467,10 @@ module smolrv64_frontend
 `endif
       // A bundle is a path: a slot followed by another predicts that slot's PC, and the last, predicted
       // taken, the bundle's target.
-`ifdef SMOLRV64_ORACLE_FE
-      wire [PCW-1:0] tg_slot = or_tgt[gk*PCW +: PCW];
-`elsif SMOLRV64_TS
+`ifndef SMOLRV64_FRING
       wire [PCW-1:0] tg_slot = ts_otg[gk*PCW +: PCW];
+`elsif SMOLRV64_ORACLE_FE
+      wire [PCW-1:0] tg_slot = or_tgt[gk*PCW +: PCW];
 `else
       wire [PCW-1:0] tg_slot = bp_tgt;
 `endif
@@ -500,15 +500,15 @@ module smolrv64_frontend
          fb_sv <= dq_sv & {FW{dq_valid}};  fb_fault <= dq_fault;
          // a fetch fault's address is its instruction's pc, or pc+2 for a straddler's high halfword
          // (src/fetch.v: imem_addr is pc_q, which is ipc_q but while it fetches that halfword)
-`ifdef SMOLRV64_TS
+`ifndef SMOLRV64_FRING
          fb_tgt <= bp_tgt;  fb_cause <= imem_cause;  fb_fhi <= ts_fhi;
 `else
          fb_tgt <= bp_tgt;  fb_cause <= imem_cause;  fb_fhi <= imem_addr != imem_ipc;
 `endif
-`ifdef SMOLRV64_ORACLE_FE
-         for (k = 0; k < FW; k = k + 1) fb_otgt[k] <= or_tgt[k*PCW +: PCW];
-`elsif SMOLRV64_TS
+`ifndef SMOLRV64_FRING
          for (k = 0; k < FW; k = k + 1) fb_otgt[k] <= ts_otg[k*PCW +: PCW];
+`elsif SMOLRV64_ORACLE_FE
+         for (k = 0; k < FW; k = k + 1) fb_otgt[k] <= or_tgt[k*PCW +: PCW];
 `endif
       end
    end
@@ -733,7 +733,7 @@ module smolrv64_frontend
       if (e_order) $fatal(1, "smolrv64_frontend: a group dispatched in part (consume %b, valid %b)", consume, d_valid);
    reg  [1:0] fe_err_q;
    always @(posedge clk) fe_err_q <= reset ? 2'd0 : {e_order, e_bundle};
-`ifdef SMOLRV64_TS
+`ifndef SMOLRV64_FRING
    assign fe_err = {3'd0, fe_err_q, 11'd0};
 `else
    assign fe_err = {3'd0, fe_err_q, f_err, bp_err, ring_err};

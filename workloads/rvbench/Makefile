@@ -12,7 +12,8 @@
 #                                 port is coremark/core_portme.[ch], ticks = mcycle
 #   make ideal B=dhrystone        the ideal-frontend study: the run, its retired path recorded
 #                                 (<name>.trace), then replayed by the oracle frontend
-#                                 (-DSMOLRV64_ORACLE_FE, core/smolrv64_oracle_fe.v); prints both
+#                                 (-DSMOLRV64_ORACLE_FE on the fetch ring's build, -DSMOLRV64_FRING,
+#                                 core/smolrv64_oracle_fe.v); prints both
 #                                 counts (mcycle, or CoreMark's ticks) and the real one's share of
 #                                 the ideal. IDEAL_CUT=1 ends the oracle's bundles at a taken branch.
 #
@@ -88,7 +89,7 @@ run: $(B).bin
 
 ideal: $(B).bin
 	@$(MAKE) --no-print-directory run B=$(B) LOG=$(B).run.log PLUSARGS="+trace_out=$(CURDIR)/$(B).trace $(PLUSARGS)"
-	@$(MAKE) --no-print-directory run B=$(B) LOG=$(B).ideal.run.log VDEFS="-DSMOLRV64_ORACLE_FE $(VDEFS)" \
+	@$(MAKE) --no-print-directory run B=$(B) LOG=$(B).ideal.run.log VDEFS="-DSMOLRV64_FRING -DSMOLRV64_ORACLE_FE $(VDEFS)" \
 	   PLUSARGS="+oracle=$(CURDIR)/$(B).trace $(if $(IDEAL_CUT),+oracle_cut) $(PLUSARGS)"
 	@grep -a 'smolrv64_oracle_fe: [0-9]* redirects' $(B).ideal.run.log
 	@r=$$(grep -a -E '^mcycle =|^Total ticks' $(B).run.log | grep -o '[0-9]*$$' | head -1); \

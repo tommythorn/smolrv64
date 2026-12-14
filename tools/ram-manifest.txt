@@ -60,7 +60,7 @@ vtc[*].vt x{IW} : each ROB entry's vector decode state and chunk, a column per l
 # buffer's 2 (6 at IW=3), and next_pow2(IW) = 4 each for what a dispatch group's row writes: the
 # F stage's FIFO, the LQ's and SQ's dispatch records (spl_ld, spl_st), the LQ's PC (pcm), and the SQ's
 # PC and seq (two copies of the seq, one per read).
-@!SMOLRV64_TS bank[*].mem x32 : (at FW 4: some of them bank per fetch slot) the decoupling queue's records, the fetch ring's halfwords, the training queue's payload, the F FIFO, spl_ld, spl_st, the SQ's seq
+@SMOLRV64_FRING bank[*].mem x32 : (at FW 4: some of them bank per fetch slot) the decoupling queue's records, the fetch ring's halfwords, the training queue's payload, the F FIFO, spl_ld, spl_st, the SQ's seq
 g_lp[*].ml x{IW} : the landing buffers' data from the LD stream, a lane each: written at the tail, read at the head
 g_lp[*].mf x{IW} : the landing buffers' data from the FE stream, a lane each: written after the LD stream's, read at the head
 pcl[*].mem x{IW} : which stream produces a pending integer register (the LD stream's, the FE stream's), two bits a register by shard: written at dispatch, read at the schedulers' reported operands
@@ -71,19 +71,19 @@ hps[*].mem x{IW} : every op's {seq, PC} by ROB row, a column per lane: written a
 wb[*].mem x{4*IW+2} : a lane load's or store's VA, and a vector access's side, by LQ/SQ entry (written by its lane, read at M's fill); a load's PA (written by the fill and the walk)
 mdw : the memory-dependence wait table: one write a cycle (a replay, a training event, the forget's step), read at dispatch and by training
 ras     : return address stack
-@!SMOLRV64_TS bank[*].way[*].btb x16 : BTB, 8 halfword banks x 2 skewed ways, 128 x 53 -- read as the fetch stream moves and by training
-@!SMOLRV64_TS bank[*].way[*].bc x16  : bimodal counters, 8 halfword banks x 2 skewed ways, 128 x 2 -- read as the stream moves and by training
-@!SMOLRV64_TS bank[*].way[*].nu x16  : the recently-trained bit, 8 halfword banks x 2 skewed ways, 128 x 1 -- read and written by training
-@!SMOLRV64_TS bank[0].yc  : YAGS corrector, halfword bank 0 of 8, 256 x 10 -- read as the fetch stream moves
-@!SMOLRV64_TS bank[1].yc  : YAGS corrector, halfword bank 1 of 8, 256 x 10 -- read as the fetch stream moves
-@!SMOLRV64_TS bank[2].yc  : YAGS corrector, halfword bank 2 of 8, 256 x 10 -- read as the fetch stream moves
-@!SMOLRV64_TS bank[3].yc  : YAGS corrector, halfword bank 3 of 8, 256 x 10 -- read as the fetch stream moves
-@!SMOLRV64_TS bank[4].yc  : YAGS corrector, halfword bank 4 of 8, 256 x 10 -- read as the fetch stream moves
-@!SMOLRV64_TS bank[5].yc  : YAGS corrector, halfword bank 5 of 8, 256 x 10 -- read as the fetch stream moves
-@!SMOLRV64_TS bank[6].yc  : YAGS corrector, halfword bank 6 of 8, 256 x 10 -- read as the fetch stream moves
-@!SMOLRV64_TS bank[7].yc  : YAGS corrector, halfword bank 7 of 8, 256 x 10 -- read as the fetch stream moves
-@!SMOLRV64_TS pq0     : the predictor's queue of predictions, even positions (one write a cycle per bank)
-@!SMOLRV64_TS pq1     : the predictor's queue of predictions, odd positions
+@SMOLRV64_FRING bank[*].way[*].btb x16 : BTB, 8 halfword banks x 2 skewed ways, 128 x 53 -- read as the fetch stream moves and by training
+@SMOLRV64_FRING bank[*].way[*].bc x16  : bimodal counters, 8 halfword banks x 2 skewed ways, 128 x 2 -- read as the stream moves and by training
+@SMOLRV64_FRING bank[*].way[*].nu x16  : the recently-trained bit, 8 halfword banks x 2 skewed ways, 128 x 1 -- read and written by training
+@SMOLRV64_FRING bank[0].yc  : YAGS corrector, halfword bank 0 of 8, 256 x 10 -- read as the fetch stream moves
+@SMOLRV64_FRING bank[1].yc  : YAGS corrector, halfword bank 1 of 8, 256 x 10 -- read as the fetch stream moves
+@SMOLRV64_FRING bank[2].yc  : YAGS corrector, halfword bank 2 of 8, 256 x 10 -- read as the fetch stream moves
+@SMOLRV64_FRING bank[3].yc  : YAGS corrector, halfword bank 3 of 8, 256 x 10 -- read as the fetch stream moves
+@SMOLRV64_FRING bank[4].yc  : YAGS corrector, halfword bank 4 of 8, 256 x 10 -- read as the fetch stream moves
+@SMOLRV64_FRING bank[5].yc  : YAGS corrector, halfword bank 5 of 8, 256 x 10 -- read as the fetch stream moves
+@SMOLRV64_FRING bank[6].yc  : YAGS corrector, halfword bank 6 of 8, 256 x 10 -- read as the fetch stream moves
+@SMOLRV64_FRING bank[7].yc  : YAGS corrector, halfword bank 7 of 8, 256 x 10 -- read as the fetch stream moves
+@SMOLRV64_FRING pq0     : the predictor's queue of predictions, even positions (one write a cycle per bank)
+@SMOLRV64_FRING pq1     : the predictor's queue of predictions, odd positions
 tlb_tag : iTLB/dTLB
 tlb_ppn : iTLB/dTLB
 tlb_perm: iTLB/dTLB
@@ -112,19 +112,20 @@ rev : the line port's read buffers, even beats at {buffer, half}
 rod : the line port's read buffers, odd beats
 g_sb[*].mem x4 : the DMA port's read slots, a memory per beat position in a half at {slot, half}
 
-# ---- the trace store (SMOLRV64_TS: ts_store, ts_pred; its rows are an XPM URAM) ---------------
+# ---- the trace store (ts_store, ts_pred; its rows are an XPM URAM; -DSMOLRV64_FRING builds the
+# fetch ring and the stream predictor in its place, the @SMOLRV64_FRING lines) -------------------
 # In place of the fetch ring and the stream predictor: the queues' banks that remain are four.
-@SMOLRV64_TS bank[*].mem x24 : (at FW 4) the training queue's payload, the F FIFO, spl_ld, spl_st, the SQ's seq
-@SMOLRV64_TS tag0  : the store's tags, way 0, 8 K x 52 -- read at the lookup's address, written by the fill, scrub or drop
-@SMOLRV64_TS tag1  : the store's tags, way 1
-@SMOLRV64_TS lru   : the store's replacement bit, 8 K x 1
-@SMOLRV64_TS pt    : the next-row loop's taken successor, 16 K x 15 -- read at cur's D input, the loop
-@SMOLRV64_TS pn    : the next-row loop's not-taken successor, 16 K x 15 -- read beside pt
-@SMOLRV64_TS dc    : the next-row loop's direction counter, 16 K x 2 -- read beside pt, written at arrival
-@SMOLRV64_TS rret  : a call row's row after its return, 16 K x 15 -- read beside pt
-@SMOLRV64_TS rk    : a row's end, 16 K x 2 -- read beside pt
-@SMOLRV64_TS fifo  : the store's delivery FIFO, 8 rows -- read at its head
-@SMOLRV64_TS bim   : ts_pred's bimodal counters, 4 K x 2 -- read at P, by the fill and by training
-@SMOLRV64_TS yc    : ts_pred's YAGS corrector, 2 K x 10
-@SMOLRV64_TS ycr   : the corrector's copy for training's read-modify-write, 2 K x 10 -- read and written at one index
-@SMOLRV64_TS it    : ts_pred's indirect targets, 512 x 38
+@!SMOLRV64_FRING bank[*].mem x24 : (at FW 4) the training queue's payload, the F FIFO, spl_ld, spl_st, the SQ's seq
+@!SMOLRV64_FRING tag0  : the store's tags, way 0, 8 K x 38 -- read at the lookup's address, written by the fill, scrub or drop
+@!SMOLRV64_FRING tag1  : the store's tags, way 1
+@!SMOLRV64_FRING lru   : the store's replacement bit, 8 K x 1
+@!SMOLRV64_FRING pt    : the next-row loop's taken successor, 16 K x 15 -- read at cur's D input, the loop
+@!SMOLRV64_FRING pn    : the next-row loop's not-taken successor, 16 K x 15 -- read beside pt
+@!SMOLRV64_FRING dc    : the next-row loop's direction counter, 16 K x 2 -- read beside pt, written at arrival
+@!SMOLRV64_FRING rret  : a call row's row after its return, 16 K x 15 -- read beside pt
+@!SMOLRV64_FRING rk    : a row's end, 16 K x 2 -- read beside pt
+@!SMOLRV64_FRING fifo  : the store's delivery FIFO, 8 rows -- read at its head
+@!SMOLRV64_FRING bim   : ts_pred's bimodal counters, 4 K x 2 -- read at P, by the fill and by training
+@!SMOLRV64_FRING yc    : ts_pred's YAGS corrector, 2 K x 10
+@!SMOLRV64_FRING ycr   : the corrector's copy for training's read-modify-write, 2 K x 10 -- read and written at one index
+@!SMOLRV64_FRING it    : ts_pred's indirect targets, 512 x 38

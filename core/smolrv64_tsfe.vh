@@ -1,4 +1,4 @@
-   // ------------------------------------------------------------- the trace store (SMOLRV64_TS)
+   // ------------------------------------------------------------- the trace store
    // Stage 1 of docs/PLAN-2026-12-08-trace-cache.md, "Integration": ts_store, ts_fill and ts_pred take
    // the place of the fetch ring, fetch and the stream predictor. The store's rows, four instructions
    // at a time, are the bundles that enter the fetch register; everything from there on is unchanged.
@@ -7,7 +7,7 @@
    localparam [2:0]   TK_BR = 3'd1;
    localparam [31:0]  TS_IRQ = 32'h7F00_0073;              // fetch's interrupt pseudo-op (src/fetch.v)
    initial if (PCW != TVW + 2 || FW < 4 || DCR_HIT != 2)
-      $fatal(1, "smolrv64_frontend (SMOLRV64_TS): PCW=%0d FW=%0d DCR_HIT=%0d: the store needs PCW = 40, FW >= 4 and the hit bit at 2",
+      $fatal(1, "smolrv64_frontend (the trace store): PCW=%0d FW=%0d DCR_HIT=%0d: the store needs PCW = 40, FW >= 4 and the hit bit at 2",
              PCW, FW, DCR_HIT);
    function automatic [PCW-1:0] ts_pc(input [TVW-1:0] h);  // a halfword address as a PC
       ts_pc = {h[TVW-1], h, 1'b0};
