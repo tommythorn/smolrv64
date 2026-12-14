@@ -109,7 +109,13 @@ module ts_fill #(
 
    // ---- the trace's end and the taken successor ----
    wire [VW-1:0] fall = pc + (rvc ? {{(VW-1){1'b0}}, 1'b1} : {{(VW-2){1'b0}}, 2'd2});
-   wire [VW-1:0] tgt  = pc + {{(VW-31){d_imm32[31]}}, d_imm32[31:1]};
+   wire [VW-1:0] tgt  = pc + {{(VW-31){d_imm32[31]}}, d_imm32[31:1]};   // the taken successor (s_t)
+   // pc's loop sees no wide adder: the target is in pc's page exactly when the offset's halfwords
+   // above the page (imm[31:12]) cancel the carry out of the page offset's sum, and a fall-through
+   // leaves the page only from its last halfword (or a 32-bit one from its last two)
+   wire [11:0]   tlo  = {1'b0, pc[10:0]} + {1'b0, d_imm32[11:1]};
+   wire          tin  = tlo[11] ? &d_imm32[31:12] : ~|d_imm32[31:12];
+   wire          fx   = &pc[10:1] && (pc[0] || !rvc);
    wire          lrd  = d_rd[4:0] == 5'd1 || d_rd[4:0] == 5'd5;
    wire          lrs  = d_rs1[4:0] == 5'd1 || d_rs1[4:0] == 5'd5;
    wire [2:0]    kind = d_is_branch ? K_BR
@@ -119,10 +125,10 @@ module ts_fill #(
    wire          tk   = d_is_jump || d_is_jalr || (d_is_branch && br_taken);
    // a taken transfer the trace goes on through: a jump (not a call) or a branch taken at STRONGEST, to
    // its own page (a uop holds a page offset); the bundle ends at it
-   wire          fol  = !brk && n != NL && tgt[VW-1:11] == pc[VW-1:11]
+   wire          fol  = !brk && n != NL && tin
                      && ((FJ != 0 && d_is_jump && !d_is_jalr && !lrd) || (d_is_branch && br_taken && br_fo));
    wire          last = brk || (tk && !fol) || (d_is_branch && !br_taken && !br_in) || n == NL
-                     || (!fol && fall[VW-1:11] != pc[VW-1:11]);
+                     || (!fol && fx);
    assign br_a = pc + {{(VW-1){1'b0}}, !rvc};             // keyed by its last halfword, as the core trains
    wire [29:0]   raw  = rvc ? {14'd0, inst[15:0]} : inst[31:2];
    wire [UW-1:0] uop  = {d_gc, kind, last || fol, pc[10:0], rvc, raw};   // the trace leaves the sequence
@@ -184,10 +190,12 @@ module ts_fill #(
          s_n1 <= n;
          if (last) begin busy <= 1'b0; rdy <= spec; end
          n  <= n + 1'b1;
-         pc <= fol ? tgt : fall;
+         pc <= fol ? {pc[VW-1:11], tlo[10:0]} : fall;
       end else if (cut) begin busy <= 1'b0; rdy <= spec; s_ch <= 1'b0; end
       else if (xf && n == 3'd0 && !fw_en) begin flt <= 1'b1; fault_hi <= !need0; end
       if (!reset && start && busy && !spec) $fatal(1, "ts_fill: a start while a row is being built");
+      if (!reset && step && (tin != (tgt[VW-1:11] == pc[VW-1:11]) || fx != (fall[VW-1:11] != pc[VW-1:11])))
+         $fatal(1, "ts_fill: the page tests at %h disagree with the sums (tin %0d, fx %0d)", pc, tin, fx);
    end
 
    // ---- the chunk buffer ----
