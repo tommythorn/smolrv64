@@ -13,7 +13,7 @@
 // comes 0-13 cycles after a row, so the fill runs ahead; nothing of that may show before it.
 `timescale 1ns/1ps
 module tb;
-   localparam integer VW = 38, UW = 62, NU = 8, UB = NU * UW;
+   localparam integer VW = 38, UW = 46, NU = 8, UB = NU * UW;
    localparam integer NI = 1400;                     // instructions
    localparam integer BASE = 'h1800 / 2;             // halfword address of the first; the page ends at 'h2000
    localparam integer FP = 'h2000 / 4096;            // the page that may fault (a halfword's page: >> 11)
@@ -26,7 +26,7 @@ module tb;
    wire             c_req, fw_en, fault, fault_hi;
    wire [VW-4:0]    c_a;
    wire [VW-1:0]    br_a, x_a, fault_a;
-   wire [575:0]     fw_data;
+   wire [UB+4+2*VW-1:0] fw_data;
    reg              br_taken, br_in, br_fo;
    ts_fill #(.VW(VW), .UW(UW), .NU(NU)) dut (
       .clk(clk), .reset(reset), .fs_off(1'b0), .vs_off(1'b0), .start(start), .start_a(start_a), .kill(kill),

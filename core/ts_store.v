@@ -7,9 +7,9 @@
 // privilege, FS and VS off). Set = A[SB-1:0] ^ A[2SB-1:SB], tag = A[VW-1:SB]: the pair gives A back,
 // so a tag hit is exact. Its row is {set, way}.
 //
-// A row (576 bits): NU uops of UW bits, then n-1 (3), a spare bit, the taken successor's A (VW: a
-// branch's or a JAL's target), and the row's own A (VW). A uop is {gc, kind, last, page offset, RVC,
-// the instruction}; the not-taken successor is the last instruction's fall-through.
+// A row (448 bits): NU uops of UW bits, then n-1 (3), a spare bit, the taken successor's A (VW: a
+// branch's or a JAL's target), and the row's own A (VW). A uop is {kind, last, page offset, RVC, the
+// instruction}; the not-taken successor is the last instruction's fall-through.
 //
 //   issue    cur, the next row, goes to the URAM; block RAMs whose address register IS cur's D input
 //            name the row after it, one cycle later. That is the next-row loop, and it predicts the
@@ -42,7 +42,7 @@ module ts_store #(
    parameter integer SB  = 13,     // set bits: 8 K sets x 2 ways = 16 K rows
    parameter integer VW  = 38,     // a trace's start address: VA[38:1]
    parameter integer CW  = 12,     // context: the epoch, privilege, FS and VS off
-   parameter integer UW  = 62,     // uop bits
+   parameter integer UW  = 46,     // uop bits
    parameter integer NU  = 8,      // uops per row
    parameter integer FD  = 8,      // delivery FIFO rows
    parameter integer PDW = 32,     // the row predictor's details
@@ -76,7 +76,7 @@ module ts_store #(
    output reg  [VW-1:0]      miss_a,
    // fill: the row for the last miss
    input  wire               fw_en,
-   input  wire [575:0]       fw_data,
+   input  wire [NU*UW+4+2*VW-1:0] fw_data,   // a row
    // delivery, four uops at a time: uops 0-3, then 4-7 (a uop with its end bit set, not the row's
    // last, is a followed taken transfer: its target is the next uop)
    output wire               u_v,
@@ -96,7 +96,8 @@ module ts_store #(
    localparam integer TG = VW - SB;                       // tag bits
    localparam integer RB = SB + 1;                        // row bits: {set, way}
    localparam integer EW = 1 + CW + TG;                   // a tag entry: {valid, ctx, tag}
-   localparam integer UB = NU * UW;                       // 496
+   localparam integer UB = NU * UW;                       // 368
+   localparam integer RW = UB + 4 + 2 * VW;               // a row: 448
    localparam integer DW = RB + NU * 11 + VW + 1 + VW + PDW + 3 + UB;   // a FIFO entry: {row, histories, A, tk, tgt, pdet, n-1, uops}
    localparam integer FB = $clog2(FD);
    localparam integer RS = RL;                            // issue to arrival
@@ -105,14 +106,13 @@ module ts_store #(
    function [1:0] cls(input [2:0] kd);
       cls = kd == K_CALLD || kd == K_CALLI ? C_CALL : kd == K_RET ? C_RET : C_OTH;
    endfunction
-   initial if (UB + 4 + 2 * VW != 576) $fatal(1, "ts_store: a row is %0d bits, not 576", UB + 4 + 2 * VW);
 
    /* verilator lint_off UNUSEDSIGNAL */   // the set is the low 2*SB bits folded; the tag holds all of them
    function [SB-1:0] set_of(input [VW-1:0] a); set_of = a[SB-1:0] ^ a[2*SB-1:SB]; endfunction
    /* verilator lint_on UNUSEDSIGNAL */
 
    // ---- the row's fields: at P (the URAM's data) and at arrival (q) ----
-   wire [575:0]  qp_d;                                    // the URAM's data, RL cycles after the issue
+   wire [RW-1:0] qp_d;                                    // the URAM's data, RL cycles after the issue
    wire [2:0]    p_n1  = qp_d[UB+2:UB];
    wire [VW-1:0] p_a   = qp_d[UB+4+VW +: VW];
    wire [UW-1:0] p_lu  = qp_d[p_n1 * UW +: UW];           // the last uop
@@ -141,7 +141,7 @@ module ts_store #(
    reg  [NU*11-1:0] a_uh;
    integer fj;
    always @* for (fj = 0; fj < NU; fj = fj + 1) a_uh[fj*11 +: 11] = (a_ghr << a_pk[fj*3 +: 3]) ^ a_ph[fj*11 +: 11];
-   reg  [575:0]  q;
+   reg  [RW-1:0] q;
    wire [2:0]    q_n1  = q[UB+2:UB];
    wire [VW-1:0] q_at  = q[UB+4 +: VW];
    wire [VW-1:0] q_a   = q[UB+4+VW +: VW];
@@ -335,7 +335,7 @@ module ts_store #(
       .ADDR_WIDTH_A        ( RB ),
       .ADDR_WIDTH_B        ( RB ),
       .AUTO_SLEEP_TIME     ( 0 ),
-      .BYTE_WRITE_WIDTH_A  ( 576 ),
+      .BYTE_WRITE_WIDTH_A  ( RW ),
       .CASCADE_HEIGHT      ( 4 ),
       .CLOCKING_MODE       ( "common_clock" ),
       .ECC_MODE            ( "no_ecc" ),
@@ -343,9 +343,9 @@ module ts_store #(
       .MEMORY_INIT_PARAM   ( "" ),
       .MEMORY_OPTIMIZATION ( "true" ),
       .MEMORY_PRIMITIVE    ( "ultra" ),
-      .MEMORY_SIZE         ( 576 * (1 << RB) ),
+      .MEMORY_SIZE         ( RW * (1 << RB) ),
       .MESSAGE_CONTROL     ( 0 ),
-      .READ_DATA_WIDTH_B   ( 576 ),
+      .READ_DATA_WIDTH_B   ( RW ),
       .READ_LATENCY_B      ( RL - 1 ),
       .READ_RESET_VALUE_B  ( "0" ),
       .RST_MODE_A          ( "SYNC" ),
@@ -354,7 +354,7 @@ module ts_store #(
       .USE_EMBEDDED_CONSTRAINT( 0 ),
       .USE_MEM_INIT        ( 0 ),
       .WAKEUP_TIME         ( "disable_sleep" ),
-      .WRITE_DATA_WIDTH_A  ( 576 ),
+      .WRITE_DATA_WIDTH_A  ( RW ),
       .WRITE_MODE_B        ( "read_first" )
    ) u_rows (
       .dbiterrb       ( ),
@@ -375,8 +375,8 @@ module ts_store #(
       .wea            ( fw_en )
    );
 `else
-   reg [575:0] rows [0:(1 << RB) - 1];
-   reg [575:0] qp   [0:RL-2];
+   reg [RW-1:0] rows [0:(1 << RB) - 1];
+   reg [RW-1:0] qp   [0:RL-2];
    always @(posedge clk) begin
       if (fw_en) rows[fw_row] <= fw_data;
       qp[0] <= rows[raddr];

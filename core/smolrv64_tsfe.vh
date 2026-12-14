@@ -3,7 +3,7 @@
    // the place of the fetch ring, fetch and the stream predictor. The store's rows, four instructions
    // at a time, are the bundles that enter the fetch register; everything from there on is unchanged.
    // Included in smolrv64_frontend's body.
-   localparam integer TVW = 38, TUW = 62, TSB = 13, TCW = 12;
+   localparam integer TVW = 38, TUW = 46, TSB = 13, TCW = 12;
    localparam [2:0]   TK_BR = 3'd1;
    localparam [31:0]  TS_IRQ = 32'h7F00_0073;              // fetch's interrupt pseudo-op (src/fetch.v)
    initial if (PCW != TVW + 2 || FW < 4 || DCR_HIT != 2)
@@ -73,7 +73,7 @@
    wire              ts_err;                               // the store's delivered-address check
    wire              ts_fault = f_fault | ts_nc;           // the fault op: the fill's, or the target's
    wire              ts_fhi   = f_fhi & ~ts_nc;
-   wire [575:0]      f_fd;
+   wire [8*TUW+4+2*TVW-1:0] f_fd;
    wire [TVW-4:0]    f_ca;
    ts_store #(.RL(3), .SB(TSB), .VW(TVW), .CW(TCW), .UW(TUW), .PDW(PDW), .RASB(RASB)) u_ts
      (.clk(clk), .reset(reset), .ctx(ts_ctx), .scrub(ts_bump & (ts_ep == 8'hFF)),

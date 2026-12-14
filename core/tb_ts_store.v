@@ -16,7 +16,7 @@
 // prediction (taken, target, details).
 `timescale 1ns/1ps
 module tb;
-   localparam integer VW = 38, SB = 13, CW = 12, UW = 62, NU = 8, NP = 60, NS = 16, PDW = 32;
+   localparam integer VW = 38, SB = 13, CW = 12, UW = 46, NU = 8, NP = 60, NS = 16, PDW = 32;
    localparam integer NT = 2 * NP;                        // the pool, and the companions at fall-throughs
    localparam integer UB = NU * UW;
    localparam [2:0]   K_BR = 3'd1, K_JAL = 3'd2, K_JALR = 3'd4;
@@ -32,7 +32,7 @@ module tb;
    wire [4*11-1:0]  u_ghr;
    wire             err;
    reg  [VW-1:0]    redir_a = 0;
-   reg  [575:0]     fw_data = 0;
+   reg  [UB+4+2*VW-1:0] fw_data = 0;
    wire             ar_v, undo, miss, u_v, u_first, u_last, u_tk;
    wire [2:0]       a_kind;
    wire [VW-1:0]    miss_a, u_a, a_fall, p_last, u_tgt;
@@ -88,9 +88,9 @@ module tb;
          if (q < n[t] - 1 && uop[t][q][42]) begin h = {h[9:0], 1'b0} ^ uop[t][q][41:31]; k = k + 1; end
       uh_of = (ghr_of(t, e) << k) ^ h;
    endfunction
-   function automatic [575:0] row_of(input integer t);
-      reg [575:0] r; integer j;
-      r = 576'd0;
+   function automatic [UB+4+2*VW-1:0] row_of(input integer t);
+      reg [UB+4+2*VW-1:0] r; integer j;
+      r = '0;
       for (j = 0; j < NU; j = j + 1) if (j < n[t]) r[j*UW +: UW] = uop[t][j];
       r[UB+2:UB] = 3'(n[t] - 1);
       r[UB+4 +: VW]    = A[st[t]];

@@ -296,10 +296,10 @@ ideal-frontend study (`make ideal`) uses.
   neither let inside nor follow (§4.2), at a serialising, CSR, `fence.i` or illegal instruction, or at
   its page's end. A JAL that is not a call (`SMOLRV64_TS_FJ`) and a branch held strongly taken
   (`SMOLRV64_TS_FB`) are **followed**: the trace goes on at the target, in the same page.
-- **Geometry.** 8 K sets x 2 ways = 16 K rows of 576 bits in 32 URAM288 (half the URAM column; the L2
-  has the other half and is **1 MiB**, §9.2). A row is eight 62-bit uops (the dispatch class, the
-  kind, an end bit, the page offset, RVC, the raw 30 bits), n - 1, the taken successor's A and the
-  row's own A. The set is A's low 26 bits folded in half and the tag the rest, so a hit is exact.
+- **Geometry.** 8 K sets x 2 ways = 16 K rows of 448 bits in 28 URAM288 (under half the URAM
+  column; the L2 has the other half and is **1 MiB**, §9.2). A row is eight 46-bit uops (the kind,
+  an end bit, the page offset, RVC, the raw 30 bits), n - 1, the taken successor's A and the row's
+  own A; decode rebuilds each instruction from its raw bits, so no decoded field is stored. The set is A's low 26 bits folded in half and the tag the rest, so a hit is exact.
 - **The next-row loop.** Each cycle the store issues one row to the URAM (3 cycles, the address
   register included). Block RAMs whose address register is the loop's own D input give the row's
   two successors (taken `pt`, not taken `pn`), a 2-bit direction counter `dc` that learns every
@@ -2422,7 +2422,7 @@ load or FP result.
 
 | array | module | shape | width | bits | storage |
 |---|---|---|---|---|---|
-| rows | `ts_store` (`xpm_memory_sdpram`) | 16 K | 576 | 9 437 184 | UltraRAM, 32 URAM288: eight 62-bit uops, n - 1, the taken successor's A, the row's A; read latency 3, the address register included |
+| rows | `ts_store` (`xpm_memory_sdpram`) | 16 K | 448 | 7 340 032 | UltraRAM, 28 URAM288: eight 46-bit uops, n - 1, the taken successor's A, the row's A; read latency 3, the address register included |
 | `tag0`, `tag1` | `ts_store` | 2 x 8 K | 38 | 622 592 | block RAM: {valid, context 12, tag 25}, read at the lookup's set, written by the fill, the scrub or a drop |
 | `lru` | `ts_store` | 8 K | 1 | 8 192 | block RAM, the way to replace |
 | `pt`, `pn`, `rret` | `ts_store` | 3 x 16 K | 15 | 737 280 | block RAM, {valid, row}: the taken and not-taken successors and a call row's row after its return, read at the next-row loop's D input |
