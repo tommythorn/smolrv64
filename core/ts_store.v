@@ -220,12 +220,12 @@ module ts_store #(
    reg  [EW-1:0] w_d;
    always @(posedge clk) begin w0 <= tw0; w1 <= tw1; w_s <= tw_s; w_d <= tw_d; end
    wire          ws  = w_s == set_of(l1_a);
-   wire [EW-1:0] t0  = w0 && ws ? w_d : e0;
-   wire [EW-1:0] t1  = w1 && ws ? w_d : e1;
+   wire          b0  = w0 && ws, b1 = w1 && ws;           // the way the write replaced
    wire [EW-1:0] key = {1'b1, ctx, l1_a[VW-1:SB]};
-   wire          h0  = t0 == key;
-   wire          h1  = t1 == key;
-   wire          vic = !t0[EW-1] ? 1'b0 : !t1[EW-1] ? 1'b1 : e_lru;
+   wire          wk  = w_d == key;
+   wire          h0  = b0 ? wk : e0 == key;
+   wire          h1  = b1 ? wk : e1 == key;
+   wire          vic = !(b0 ? w_d[EW-1] : e0[EW-1]) ? 1'b0 : !(b1 ? w_d[EW-1] : e1[EW-1]) ? 1'b1 : e_lru;
 
    // ex: the lookup's answer, waiting for the row it confirms (or for nothing to be in flight)
    reg           ex_v, ex_hit, ex_train, ex_vic;
