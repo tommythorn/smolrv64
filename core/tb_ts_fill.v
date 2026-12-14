@@ -70,10 +70,11 @@ module tb;
          at[i] = a; idx_of[a] = i; a = a + len[i];
       end
       for (i = 0; i < NI; i = i + 1) begin
-         // a target near by: an instruction start within 600 instructions (beq reaches 4 KiB)
+         // a target near by: an instruction start within 600 instructions (beq reaches 4 KiB), and
+         // like a start, 50 short of the end, so a trace (8 at most) never runs off the program
          tgi[i] = i + int'($urandom % 600) - 300;
          if (tgi[i] < 0) tgi[i] = 0;
-         if (tgi[i] >= NI) tgi[i] = NI - 1;
+         if (tgi[i] > NI - 50) tgi[i] = NI - 50;
          off = 2 * (at[tgi[i]] - at[i]);
          case (kind[i])
             0, 1: exp[i] = 32'h00108093;              // addi x1, x1, 1 (c.addi x1, 1 expands to it)
