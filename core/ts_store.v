@@ -90,7 +90,8 @@ module ts_store #(
    output wire [VW-1:0]      u_tgt,         // ...to here
    output wire [PDW-1:0]     u_pdet,        // the trace's last instruction's details
    output wire [4*11-1:0]    u_ghr,         // each uop's path history before it
-   input  wire               u_take
+   input  wire               u_take,
+   output reg                err            // a row went to the FIFO for an address its lookup did not ask for
 );
    localparam integer TG = VW - SB;                       // tag bits
    localparam integer RB = SB + 1;                        // row bits: {set, way}
@@ -186,7 +187,9 @@ module ts_store #(
    end
 
    // ---- the tag lookup: L0 request, L1 tag RAMs read, then ex ----
-   wire [VW-1:0] l0_a   = redir ? redir_a : succ;
+   reg           pend;                                    // a redirect waits for the scrub (below)
+   reg  [VW-1:0] pend_a;
+   wire [VW-1:0] l0_a   = redir || scr ? (redir ? redir_a : pend_a) : succ;   // the address looked up
    reg           l1_v, l1_train;
    reg           l1_rd;                                   // a redirect's lookup: nothing is in flight
    reg  [VW-1:0] l1_a;
@@ -207,10 +210,22 @@ module ts_store #(
       e1    <= tag1[set_of(l0_a)];
       e_lru <= lru[set_of(l0_a)];
    end
+   // The compare sees the tags as the read's own cycle leaves them: a fill meeting a redirect, the
+   // scrub's last set or a drop writes the set the lookup reads, and the write wins.
+   wire          tw0, tw1;                                // the tag writes (below)
+   wire [SB-1:0] tw_s;
+   wire [EW-1:0] tw_d;
+   reg           w0, w1;
+   reg  [SB-1:0] w_s;
+   reg  [EW-1:0] w_d;
+   always @(posedge clk) begin w0 <= tw0; w1 <= tw1; w_s <= tw_s; w_d <= tw_d; end
+   wire          ws  = w_s == set_of(l1_a);
+   wire [EW-1:0] t0  = w0 && ws ? w_d : e0;
+   wire [EW-1:0] t1  = w1 && ws ? w_d : e1;
    wire [EW-1:0] key = {1'b1, ctx, l1_a[VW-1:SB]};
-   wire          h0  = e0 == key;
-   wire          h1  = e1 == key;
-   wire          vic = !e0[EW-1] ? 1'b0 : !e1[EW-1] ? 1'b1 : e_lru;
+   wire          h0  = t0 == key;
+   wire          h1  = t1 == key;
+   wire          vic = !t0[EW-1] ? 1'b0 : !t1[EW-1] ? 1'b1 : e_lru;
 
    // ex: the lookup's answer, waiting for the row it confirms (or for nothing to be in flight)
    reg           ex_v, ex_hit, ex_train, ex_vic;
@@ -222,6 +237,8 @@ module ts_store #(
    // ---- confirm: the arrived row, a cycle later ----
    reg           qd_v;
    reg  [RB-1:0] qd_row;
+   reg  [VW-1:0] qd_a;                                    // its start address
+   reg  [VW-1:0] hd_a;                                    // the address the restart's first row is for
    reg  [DW-RB-1:0] qd_e;                                 // its FIFO entry but the row
    wire          qd_ok  = ex_v && ex_hit && ex_row == qd_row;
    assign squash        = qd_v && !qd_ok;
@@ -370,8 +387,6 @@ module ts_store #(
 
    // ---- the scrub: every set's tags cleared, a set a cycle; a redirect meanwhile waits ----
    reg  [SB-1:0] scr_set;
-   reg           pend;
-   reg  [VW-1:0] pend_a;
    wire          scr_end = scr && scr_set == {SB{1'b1}};
    always @(posedge clk) begin
       if (reset) begin scr <= 1'b0; pend <= 1'b0; end
@@ -390,7 +405,7 @@ module ts_store #(
    wire          lk_int = ar_v;                           // the arriving row's successor
    always @(posedge clk) begin
       l1_v     <= !reset && (scr ? scr_end && (pend || redir) : redir || (lk_int && !squash));
-      l1_a     <= scr ? (redir ? redir_a : pend_a) : l0_a;
+      l1_a     <= l0_a;
       l1_train <= scr ? 1'b0 : redir ? redir_link : 1'b1;
       l1_rd    <= redir && !scr;
       l1_prev  <= redir ? last_fill : sp[RS-1];
@@ -412,6 +427,8 @@ module ts_store #(
       end
       qd_v    <= !reset && ar_v && !sh[RS-1];
       qd_row  <= sp[RS-1];
+      qd_a    <= q_a;
+      if (frs || restart) hd_a <= frs ? miss_a : dr ? l1_a : ex_a;
       qd_e    <= a_e;
       miss    <= lk_miss;
       if (lk_miss) begin
@@ -430,10 +447,10 @@ module ts_store #(
       if (fw_en && !mp) $fatal(1, "ts_store: a fill with no miss waiting for it");
    end
    // one write port each: the fill, else the scrub, else an inside branch's drop
-   wire          tw0  = fw_en ? !mp_way : scr || (inv_v && !inv_row[0]);
-   wire          tw1  = fw_en ?  mp_way : scr || (inv_v &&  inv_row[0]);
-   wire [SB-1:0] tw_s = fw_en ? mp_set : scr ? scr_set : inv_row[RB-1:1];
-   wire [EW-1:0] tw_d = fw_en ? mp_key : {EW{1'b0}};
+   assign        tw0  = fw_en ? !mp_way : scr || (inv_v && !inv_row[0]);
+   assign        tw1  = fw_en ?  mp_way : scr || (inv_v &&  inv_row[0]);
+   assign        tw_s = fw_en ? mp_set : scr ? scr_set : inv_row[RB-1:1];
+   assign        tw_d = fw_en ? mp_key : {EW{1'b0}};
    always @(posedge clk) if (tw0) tag0[tw_s] <= tw_d;
    always @(posedge clk) if (tw1) tag1[tw_s] <= tw_d;
    wire          lru_we = fw_en || (l1_v && (h0 || h1));
@@ -479,6 +496,7 @@ module ts_store #(
    assign u_tk    = u_last ? r_tk : u3[42];
    assign u_tgt   = u_last ? r_tgt : {u_a[VW-1:11], u4[41:31]};
    wire          pop = u_take && u_last;
+   wire          e_addr = !reset && (pa ? q_a != hd_a : pq && qd_a != ex_a);
    always @(posedge clk) begin
       if (reset || redir) begin
          f_wp <= {FB{1'b0}}; f_rp <= {FB{1'b0}}; f_cnt <= {(FB+1){1'b0}}; ph <= 1'b0;
@@ -495,6 +513,9 @@ module ts_store #(
          $fatal(1, "ts_store: a redirect's lookup hit with a row in flight");
       if (!reset && ex_v && l1_v && !redir && !squash && !use_ex)
          $fatal(1, "ts_store: a lookup's answer overwrote one not yet used");
+      // every row the FIFO takes starts at the address asked for: the restart's, or the lookup's that confirmed it
+      err <= e_addr;
+      if (e_addr) $fatal(1, "ts_store: a row for %h went to the FIFO for %h", pa ? q_a : qd_a, pa ? hd_a : ex_a);
    end
 endmodule
 `default_nettype wire

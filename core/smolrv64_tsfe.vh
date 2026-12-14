@@ -70,6 +70,7 @@
    wire [1:0]        s_un1;
    wire [TSB:0]      s_urow, s_invr;
    wire              f_fw, f_creq, f_fault, f_fhi;
+   wire              ts_err;                               // the store's delivered-address check
    wire              ts_fault = f_fault | ts_nc;           // the fault op: the fill's, or the target's
    wire              ts_fhi   = f_fhi & ~ts_nc;
    wire [575:0]      f_fd;
@@ -81,7 +82,7 @@
       .a_pdet(p_pdet), .a_ghr(p_pre[GHL-1:0]), .undo(s_undo), .ras_sp(p_rsp), .inv_v(s_inv), .inv_row(s_invr),
       .miss(s_miss), .miss_a(s_ma), .fw_en(f_fw), .fw_data(f_fd),
       .u_v(s_uv), .u_uops(s_uops), .u_n1(s_un1), .u_first(), .u_last(s_ul), .u_a(s_ua), .u_row(s_urow),
-      .u_tk(s_utk), .u_tgt(s_utgt), .u_pdet(s_upd), .u_ghr(s_ughr), .u_take(s_take));
+      .u_tk(s_utk), .u_tgt(s_utgt), .u_pdet(s_upd), .u_ghr(s_ughr), .u_take(s_take), .err(ts_err));
 // The trace's shape, tunable: whether a branch the counters predict strongly taken is followed (FB)
 // and whether a jump that is not a call is (FJ)
 `ifndef SMOLRV64_TS_FB

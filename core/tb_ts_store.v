@@ -7,7 +7,9 @@
 // direction and the indirect target are a function of the trace and an epoch that every random
 // redirect advances, so the store's next-row predictions go stale and the confirm must restart them.
 // A miss is served as the core will: drain the store, check the missed address is the next trace,
-// fill it; the store looks it up again and delivers it. Random drops of a delivered trace's row and
+// fill it; the store looks it up again and delivers it. A redirect may meet the fill's write (the
+// core's redirect kills a fill already writing), to a trace of the filled one's set, whose way the
+// write may be taking. Random drops of a delivered trace's row and
 // rare scrubs make more misses. Dispatch takes at random.
 // Every bundle delivered is checked against the oracle: address, uops, count, first and last; a first
 // half is taken to uop 4 when uop 3's end bit is set (random here), and the last carries the row's
@@ -28,6 +30,7 @@ module tb;
    reg  [PDW-1:0]   a_pdet;
    reg  [10:0]      a_ghr;
    wire [4*11-1:0]  u_ghr;
+   wire             err;
    reg  [VW-1:0]    redir_a = 0;
    reg  [575:0]     fw_data = 0;
    wire             ar_v, undo, miss, u_v, u_first, u_last, u_tk;
@@ -46,7 +49,7 @@ module tb;
       .undo(undo), .ras_sp(3'd0), .inv_v(inv_v), .inv_row(inv_row), .miss(miss), .miss_a(miss_a),
       .fw_en(fw_en), .fw_data(fw_data),
       .u_v(u_v), .u_uops(u_uops), .u_n1(u_n1), .u_first(u_first), .u_last(u_last), .u_a(u_a), .u_row(u_row),
-      .u_tk(u_tk), .u_tgt(u_tgt), .u_pdet(u_pdet), .u_ghr(u_ghr), .u_take(u_take));
+      .u_tk(u_tk), .u_tgt(u_tgt), .u_pdet(u_pdet), .u_ghr(u_ghr), .u_take(u_take), .err(err));
 
    // ---- the trace graph ----
    reg [VW-1:0] A  [0:NT-1];
@@ -148,7 +151,7 @@ module tb;
    // ---- the oracle and the bench's own sequencing ----
    integer cur_t, half;            // the trace and half expected next
    integer cyc = 0, quiet = 0, traces = 0, halves = 0, misses = 0, redirs = 0, squashes = 0, restarts = 0;
-   integer undos = 0, drops = 0, scrubs = 0;
+   integer undos = 0, drops = 0, scrubs = 0, races = 0;
    integer state = 0;              // 0 running, 1 a miss: draining
    reg [VW-1:0] pend_a;
    integer      rnd, nx, be;
@@ -171,6 +174,7 @@ module tb;
          if (dut.squash) squashes = squashes + 1;
          if (dut.restart) restarts = restarts + 1;
          if (undo) undos = undos + 1;
+         if (err) fail("the store's own address check");
          if (miss) begin
             if (state != 0) fail("a miss while the bench is not running");
             misses = misses + 1; state = 1; pend_a = miss_a;
@@ -180,6 +184,12 @@ module tb;
             if (pend_a != A[cur_t]) fail($sformatf("missed %h, expected %h", pend_a, A[cur_t]));
             if (half != 0) fail("a miss in the middle of a trace");
             fw_en = 1; fw_data = row_of(cur_t); state = 0;
+            if (rnd % 4 == 0) begin
+               // NS * (NP / NS) pool traces share each set: one of the filled one's (any, for a companion)
+               nx = cur_t % NS + NS * (rnd / 4 % (NP / NS));
+               epoch = epoch + 1; cur_t = nx; half = 0;
+               redir = 1; redir_a = A[cur_t]; redirs = redirs + 1; races = races + 1;
+            end
          end else if (state == 0 && !dut.scr && rnd % 40000 == 0) begin
             // the epoch wraps: the core's flush comes with a restart
             scrub = 1; scrubs = scrubs + 1;
@@ -218,8 +228,8 @@ module tb;
          quiet = u_take || fw_en || redir || dut.scr ? 0 : quiet + 1;
          if (quiet > 2000) fail("no progress for 2000 cycles");
       end
-      $display("TS-TB PASS: %0d traces (%0d bundles) in %0d cycles; %0d misses, %0d redirects, %0d confirm squashes (%0d undone), %0d restarts, %0d drops, %0d scrubs",
-               traces, halves, cyc, misses, redirs, squashes, undos, restarts, drops, scrubs);
+      $display("TS-TB PASS: %0d traces (%0d bundles) in %0d cycles; %0d misses, %0d redirects, %0d confirm squashes (%0d undone), %0d restarts, %0d drops, %0d scrubs, %0d redirects at a fill",
+               traces, halves, cyc, misses, redirs, squashes, undos, restarts, drops, scrubs, races);
       $finish;
    end
 endmodule

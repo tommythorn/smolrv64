@@ -315,7 +315,11 @@ ideal-frontend study (`make ideal`) uses.
   row's, with the row's followed transfers before it folded in), so a redirect by any instruction
   restores the history it was predicted with.
 - **A redirect** squashes everything and looks its target up; a hit restarts the store from the tag
-  compare. **A miss** starts the fill.
+  compare. **A miss** starts the fill. A lookup compares the tags as its read cycle's write leaves
+  them: the fill's write in a redirect's cycle (the fill already writing when the redirect kills it),
+  the scrub's last set or a drop may rewrite the set it reads, and the write wins. Every row that
+  enters the FIFO is checked against the address asked for (the restart's, or the confirming
+  lookup's): the frontend's integrity bit 0 (§11.1).
 - **The fill** (`ts_fill`) builds one instruction a cycle with one decode slot, from 16-byte chunks it
   reads through the iMMU and the I$ (one request at a time, §4.3 below), so translation, permissions
   and fetch faults are as before. It writes the row, the store restarts at it, and the fill runs ahead
@@ -2768,7 +2772,7 @@ one to fire. The I$'s parity array stays opt-in (`-DCACHE_PARITY`); the D$ has n
 | `[15:0]` | D$ | `rv_dcache.v`, invariants block (16 conditions: an orphan fill beat, a response nothing awaits, a write completion nothing sent, beats out of order, two valid ways holding one line in either lookup, a tag reused while outstanding, a waiter on a dead MSHR, a beat into a line being read out, a store in both lookups or a plain store that hits or joins in the main lookup, a victim an MSHR reserves or the store lookup writes, a store sent back or the head issued as the head leaves, a store taken while a clean is asked for or under way, M's fast load misused, an outside flush finishing on a blocked line or a release with none, an MSHR's read issued while the MSHR is not live or a second time) |
 | `[31:16]` | I$ | `rv_icache.v`, invariants block (9 conditions: a line hitting in both ways, an unrequested L2 answer, alignment, a full skid, VA/PA page-offset mismatch, a demand read and a prefetch both outstanding, a duplicate stamp, one physical line in both ways, a tag write in a bank read's cycle) |
 | `[47:32]` | LSU | `smolrv64_lsu.v` (8 conditions: the three B-rule tag checks, the two non-DRAM checks, `pt_ld_done` equivalence, `req_early`, an AMO or CBO off the ROB head) and, in `[46:40]`, `smolrv64_sq.v` (7: an entry freed before its handoff, the handoff pointer out of range, a commit with nothing ready or of a dead store, more committed than held, an entry live outside `[head, tail)`, more allocated than free, a killed entry not among the youngest); in `[47]`, `smolrv64_core.v` (the orphan store -- the first uncommitted store's ROB slot completed by another port, retired before its commit, or left by an empty ROB -- or a slot whose queue class is not its instruction's) |
-| `[63:48]` | frontend | `smolrv64_frontend.v` (a malformed bundle, a group dispatched in part; the fetch ring's build adds the ring's, the predictor's and fetch's invariants) |
+| `[63:48]` | frontend | `smolrv64_frontend.v` (a malformed bundle, a group dispatched in part; the trace store's build adds, in `[48]`, a row delivered for an address its lookup did not ask for; the fetch ring's build adds the ring's, the predictor's and fetch's invariants) |
 
 Read-only MMIO, 64-bit words, in the window the deleted fetch-buffer diagnostic owned so no
 comparator was added to the `dmem_raddr → is_dev_r` cone (a load-path critical cone): `0x1000_E000`

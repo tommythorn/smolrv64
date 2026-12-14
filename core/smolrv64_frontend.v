@@ -734,7 +734,7 @@ module smolrv64_frontend
    reg  [1:0] fe_err_q;
    always @(posedge clk) fe_err_q <= reset ? 2'd0 : {e_order, e_bundle};
 `ifndef SMOLRV64_FRING
-   assign fe_err = {3'd0, fe_err_q, 11'd0};
+   assign fe_err = {3'd0, fe_err_q, 10'd0, ts_err};
 `else
    assign fe_err = {3'd0, fe_err_q, f_err, bp_err, ring_err};
 `endif
