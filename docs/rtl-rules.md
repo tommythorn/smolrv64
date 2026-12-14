@@ -702,6 +702,22 @@ unsent, and the board went silent while it still received; a JTAG readback named
 GMII side with its clock stopped: TX at every point of a frame's life, RX with frames held, one
 arriving and one released while the clock is stopped.
 
+**D23. A RAM read compared a cycle later sees the writes of its read cycle.** A block RAM read
+at T answers at T+1; a write to the same address at T is, in simulation, not in the answer, and
+in a simple dual-port BRAM's hardware its effect on the answer is undefined. Whatever the answer
+names (a hit, a way, a row) is then a slot the write just reallocated (B3). The trace store's tags
+were read in a redirect's cycle and compared the next; the fill, already writing its row when the
+redirect killed it (its write enable is a register, it cannot see the kill), took the way that
+held the redirect's target, the stale tag hit, and the store restarted without a confirm at the
+filled trace: Linux died on the 4g in minutes (an S-mode commit at a user address) while every
+lockstep passed. Bisect builds placed it (every lookup missing booted clean), and the store bench
+reproduced it at once once it could redirect in a fill's cycle -- its `else if` chain had made the
+two events exclusive, which the hardware never promised. The fix registers the write beside the
+read and lets it win in the compare (I4's forward, applied in the consumer's cycle), which covers
+every writer at once (the fill, the scrub's last set, a drop); the store now checks every row it
+delivers against the address it was asked for, always on (A5, the integrity log's frontend bit 0).
+A bench drives events the hardware can overlap in the same cycle, every pair of them.
+
 ## E. Widths and lint
 
 **E1. The lint gate is `-Werror` on the load-bearing rules.**
