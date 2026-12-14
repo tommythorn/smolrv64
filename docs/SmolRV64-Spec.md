@@ -320,8 +320,8 @@ ideal-frontend study (`make ideal`) uses.
   the scrub's last set or a drop may rewrite the set it reads, and the write wins. Every row that
   enters the FIFO is checked against the address asked for (the restart's, or the confirming
   lookup's): the frontend's integrity bit 0 (§11.1).
-- **The fill** (`ts_fill`) builds one instruction a cycle with one decode slot, from 16-byte chunks it
-  reads through the iMMU and the I$ (one request at a time, §4.3 below), so translation, permissions
+- **The fill** (`ts_fill`) builds one instruction a cycle with one decode slot (a followed
+  transfer's target a cycle later: pc's loop holds no decode), from 16-byte chunks it reads through the iMMU and the I$ (one request at a time, §4.3 below), so translation, permissions
   and fetch faults are as before. It writes the row, the store restarts at it, and the fill runs ahead
   to build the row after it. A fault past a row's first instruction ends the row before it; at its
   first instruction it is delivered as the fetch-fault op.
