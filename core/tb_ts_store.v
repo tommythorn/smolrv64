@@ -26,6 +26,8 @@ module tb;
    reg              a_tk;
    reg  [VW-1:0]    a_tgt;
    reg  [PDW-1:0]   a_pdet;
+   reg  [10:0]      a_ghr;
+   wire [4*11-1:0]  u_ghr;
    reg  [VW-1:0]    redir_a = 0;
    reg  [575:0]     fw_data = 0;
    wire             ar_v, undo, miss, u_v, u_first, u_last, u_tk;
@@ -40,11 +42,11 @@ module tb;
    ts_store #(.SB(SB), .VW(VW), .CW(CW), .UW(UW), .NU(NU), .PDW(PDW)) dut (
       .clk(clk), .reset(reset), .ctx(12'h5a3), .scrub(scrub),
       .redir(redir), .redir_a(redir_a), .redir_link(1'b0),
-      .p_last(p_last), .p_fh(p_fh), .p_fk(p_fk), .ar_v(ar_v), .a_kind(a_kind), .a_fall(a_fall), .a_tk(a_tk), .a_tgt(a_tgt), .a_pdet(a_pdet),
+      .p_last(p_last), .p_fh(p_fh), .p_fk(p_fk), .ar_v(ar_v), .a_kind(a_kind), .a_fall(a_fall), .a_tk(a_tk), .a_tgt(a_tgt), .a_pdet(a_pdet), .a_ghr(a_ghr),
       .undo(undo), .ras_sp(3'd0), .inv_v(inv_v), .inv_row(inv_row), .miss(miss), .miss_a(miss_a),
       .fw_en(fw_en), .fw_data(fw_data),
       .u_v(u_v), .u_uops(u_uops), .u_n1(u_n1), .u_first(u_first), .u_last(u_last), .u_a(u_a), .u_row(u_row),
-      .u_tk(u_tk), .u_tgt(u_tgt), .u_pdet(u_pdet), .u_take(u_take));
+      .u_tk(u_tk), .u_tgt(u_tgt), .u_pdet(u_pdet), .u_ghr(u_ghr), .u_take(u_take));
 
    // ---- the trace graph ----
    reg [VW-1:0] A  [0:NT-1];
@@ -70,6 +72,18 @@ module tb;
    endfunction
    function automatic [PDW-1:0] pdet_of(input integer t, input integer e);
       pdet_of = PDW'(mix({32'(t), 32'(e + 7)}));
+   endfunction
+   function automatic [10:0] ghr_of(input integer t, input integer e);
+      ghr_of = 11'(mix({32'(t), 32'(e + 13)}));
+   endfunction
+   // uop j's path history: the row's, shifted once for each followed transfer before it and XORed
+   // with its page offset (ts_pred's history step)
+   function automatic [10:0] uh_of(input integer t, input integer e, input integer j);
+      reg [10:0] h; integer k, q;
+      h = 11'd0; k = 0;
+      for (q = 0; q < j; q = q + 1)
+         if (q < n[t] - 1 && uop[t][q][42]) begin h = {h[9:0], 1'b0} ^ uop[t][q][41:31]; k = k + 1; end
+      uh_of = (ghr_of(t, e) << k) ^ h;
    endfunction
    function automatic [575:0] row_of(input integer t);
       reg [575:0] r; integer j;
@@ -117,11 +131,12 @@ module tb;
    reg [VW-1:0] qa;
    always @* begin
       qa = dut.q[UB+4+VW +: VW];
-      a_tk = 0; a_tgt = 0; a_pdet = 0;
+      a_tk = 0; a_tgt = 0; a_pdet = 0; a_ghr = 0;
       if (id_of_a.exists(qa)) begin
          a_tk   = dirf(id_of_a[qa], epoch) != 0;
          a_tgt  = A[indf(id_of_a[qa], epoch)];
          a_pdet = pdet_of(id_of_a[qa], epoch);
+         a_ghr  = ghr_of(id_of_a[qa], epoch);
       end
    end
    always @(posedge clk) if (!reset && ar_v) begin
@@ -185,6 +200,8 @@ module tb;
             if (int'(u_n1) != be - half) fail($sformatf("count %0d, expected %0d", u_n1 + 1, be - half + 1));
             for (j = 0; j <= int'(u_n1); j = j + 1)
                if (u_uops[j*UW +: UW] != uop[cur_t][half + j]) fail($sformatf("uop %0d", half + j));
+            for (j = 0; j <= int'(u_n1); j = j + 1)
+               if (u_ghr[j*11 +: 11] != uh_of(cur_t, epoch, half + j)) fail($sformatf("uop %0d's history", half + j));
             if (!u_last && u_tk != uop[cur_t][be][42]) fail("a bundle's end: taken");
             if (!u_last && u_tk && u_tgt != {A[cur_t][VW-1:11], uop[cur_t][be + 1][41:31]}) fail("a bundle's end: target");
             halves = halves + 1;
