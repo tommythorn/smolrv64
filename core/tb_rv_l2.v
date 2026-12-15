@@ -60,6 +60,10 @@ module tb #(parameter integer SB = 4);
    function integer ix_of(input [25:0] dl);
       ix_of = (dl >= ALIAS) ? nl + (dl - ALIAS) : dl;
    endfunction
+   // a line past either half of the pool, within the prefetch's reach (its distance is at most 7)
+   function past(input [25:0] dl);
+      past = (dl >= nl && dl < nl + 7) || (dl >= ALIAS + nl && dl < ALIAS + nl + 7);
+   endfunction
    function [25:0] dl_of(input [57:0] line);
       dl_of = {line[25] ^ 1'b1, line[24:0]};
    endfunction
@@ -273,7 +277,8 @@ module tb #(parameter integer SB = 4);
             if (pick < 0) begin $display("FAIL c=%0d: more than %0d transactions below", now, NOUT); errors = errors + 1; end
             else if (d_taddr[57:27] != 0 || !(d_taddr[26] ^ d_taddr[25])) begin
                $display("FAIL c=%0d: a request below for line %h, outside the window", now, d_taddr); errors = errors + 1;
-            end else if (!(dl < nl || (dl >= ALIAS && dl < ALIAS + nl))) begin
+            end else if (!(dl < nl || (dl >= ALIAS && dl < ALIAS + nl)) && (d_twe || !past(dl))) begin
+               // the lines just past each half of the pool are read only by the L2's prefetch
                $display("FAIL c=%0d: a request below for line %h, not one of the pool's", now, d_taddr); errors = errors + 1;
             end else begin
                if (d_twe && (d_tid < NM || d_tid >= NM + NWB || d_twmask != ~64'd0)) begin
@@ -287,7 +292,7 @@ module tb #(parameter integer SB = 4);
                mo_seq[pick] = seqn;  seqn = seqn + 1;
                mo_due[pick] = now + latmin + (rnd(0) % (latmax - latmin + 1));
                if (d_twe) begin mo_data[pick] = d_twdata;  n_dwr = n_dwr + 1; end
-               else begin mo_data[pick] = dram[ix_of(dl)];  n_drd = n_drd + 1; end
+               else begin mo_data[pick] = past(dl) ? 512'd0 : dram[ix_of(dl)];  n_drd = n_drd + 1; end
             end
          end
          pick = 0;  for (k = 0; k < NOUT; k = k + 1) if (mo_v[k]) pick = pick + 1;

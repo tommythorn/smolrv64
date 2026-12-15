@@ -1132,6 +1132,25 @@ module tb;
       if ((dut.core.u_lsu.u_mmu.st == 2'd2) && dut.core.u_lsu.u_mmu.ptw_rvalid) dt_pte <= dt_pte + 1;
    end
 
+   // ---- L2-SIM: the L2's read lookups and its next-line prefetches, printed with MEM-SIM ----------
+   // demand reads that hit / miss / hit a prefetched line (its first use); prefetches named, taken
+   // (an MSHR), dropped (a hit, a conflict, no room) and giving way to a request at LK1
+   reg [63:0] l2_hit, l2_miss, l2_used, l2_name, l2_pf, l2_phit, l2_pcf, l2_proom, l2_pway;
+   initial begin l2_hit = 0; l2_miss = 0; l2_used = 0; l2_name = 0; l2_pf = 0; l2_phit = 0; l2_pcf = 0;
+                 l2_proom = 0; l2_pway = 0; end
+   always @(posedge clk) if (!reset && meas) begin
+      if (dut.u_l2.r_go & ~dut.u_l2.k_pf & dut.u_l2.a_rd) begin
+         if (!dut.u_l2.k_hit) l2_miss <= l2_miss + 1;
+         else begin l2_hit <= l2_hit + 1; if (dut.u_l2.t_p[dut.u_l2.k_way]) l2_used <= l2_used + 1; end
+      end
+      if (dut.u_l2.p_name) l2_name <= l2_name + 1;
+      if (dut.u_l2.r_go & dut.u_l2.k_pf) l2_pf <= l2_pf + 1;
+      if (dut.u_l2.p_drop &  dut.u_l2.k_cf)                    l2_pcf   <= l2_pcf + 1;
+      if (dut.u_l2.p_drop & ~dut.u_l2.k_cf &  dut.u_l2.k_hit)  l2_phit  <= l2_phit + 1;
+      if (dut.u_l2.p_drop & ~dut.u_l2.k_cf & ~dut.u_l2.k_hit)  l2_proom <= l2_proom + 1;
+      if (dut.u_l2.st == 2'd2 && dut.u_l2.k_pf && (dut.u_l2.s_valid || dut.u_l2.u_q_valid)) l2_pway <= l2_pway + 1;
+   end
+
    // ---- MEM-SIM: the D$'s misses, printed with TOPDOWN-SIM --------------------------------
    // STLK-SIM: the D$'s store queue, by cycle: the store lookup's head writes or merges into a fill,
    // or waits and why (a fill whose beat has landed; the main lookup's request in its set, a plain
@@ -2232,6 +2251,8 @@ module tb;
       $display("MEM-SIM dcache fill-cycles=%0d fills=%0d mean-mshrs=%0.2f waiting-cycles=%0d wb-full-cycles=%0d | ST_MEM cycles=%0d with-fill=%0d with-waiting=%0d",
                ms_fill, ms_fills, (ms_fill != 0) ? $itor(ms_live) / $itor(ms_fill) : 0.0, ms_park, ms_wbfull,
                ms_stmem, ms_stmem_fill, ms_stmem_park);
+      $display("L2-SIM reads: hits=%0d misses=%0d prefetched-line-hits=%0d | prefetches named=%0d taken=%0d dropped: hit=%0d conflict=%0d no-room=%0d | gave way=%0d",
+               l2_hit, l2_miss, l2_used, l2_name, l2_pf, l2_phit, l2_pcf, l2_proom, l2_pway);
       $display("STLK-SIM store-queue cycles: lookup-writes=%0d lookup-merges=%0d | head waits: fill-landing=%0d main-lookup-load-in-set=%0d main-lookup-other-in-set=%0d fill-beat=%0d install-same-way=%0d install-other-way=%0d | misses=%0d sent-back-behind-head=%0d queue-full=%0d main-lookup-done=%0d queue-not-empty=%0d",
                sl_wr, sl_mg, sl_fw, sl_s1ld, sl_s1x, sl_fb, sl_flw, sl_flx, sl_miss, sl_back, sl_full, sl_main, sl_idle);
       $display("STLK-SIM a plain store in the main lookup: allocates=%0d deferred=%0d waits=%0d", sm_alloc, sm_defer, sm_wait);

@@ -366,7 +366,8 @@ against main 34b0e851's fetch ring): the section-weighted score is **+1.48%** (i
 -0.76%, crypto -1.7%); the summed cycles are +0.64%, which Gaussian Blur and Structure from Motion
 dominate. Clang -14.4%, SQLite -7.1%, Text Rendering -3.7% fewer cycles; Speech Recognition +3.6%,
 N-Body +3.2%, Text Compression +2.9%. The 1 MiB L2 costs most of the FP loss: with a 2 MiB L2 (a
-simulation; the URAM column does not hold both) Speech is +0.6%, N-Body +1.0%.
+simulation; the URAM column does not hold both) Speech is +0.6%, N-Body +1.0%. The L2's next-line
+prefetch (§9.2) takes Speech's back without the URAM: -3.87% cycles on its SimPoint.
 
 ### 4.3 The I-cache
 
@@ -2194,7 +2195,8 @@ write enable per byte; port A takes fill beats, port B hit reads, victim reads a
 trace store's rows are the other half (§4.1), and the fetch ring's build (§4.4) gives the L2 all 64:
 4096 sets, 2 MiB. The UltraRAMs are the XCKU5P's one URAM column, the die's full height through the middle of the core, so both
 ports' inputs are registered first: read latency 5, the register and the cascade's 4. The tags
-(15 bits; 14 at 4096 sets), valid, dirty and NRU bits are two block RAMs of half a set each.
+(15 bits; 14 at 4096 sets), valid, dirty and NRU bits are two block RAMs of half a set each; the
+prefetch's P bits a third, a set's eight in one word.
 - **One lookup at a time:** the set is read (LK0), compared (LK1), acted on and written back (ACT).
   A read hit reads its line four times on port B, a beat each: its first beat leaves the L2 eight
   cycles after the request reached it, its last eleven.
@@ -2212,6 +2214,19 @@ ports' inputs are registered first: read latency 5, the register and the cascade
   invalid (a write's), and answered when the write's done is back; else answered at once, a flush
   invalidating it. A flushed line stays blocked in the L2, as in the D$, until its DMA write is in
   the controller (`dma_sn_rel`).
+- **Next-line prefetch (distance 2):** a read that misses names the next two lines of its 4 KiB
+  page, and a read that hits a line a prefetch brought in (the way's P bit, in a third block RAM
+  beside the tags) the line two past it; the newest run named waits in a register, each lookup
+  moving it to its next line. It is looked up when no snoop or request is waiting; one that arrives
+  while its tags are read (LK1) takes its place, the prefetch still waiting. A hit, a conflict (a
+  fill, a write-back or a flush's block holding the line) or no free MSHR or write-back buffer
+  drops it; a miss takes an MSHR whose beats do not go up and writes the way with P set, and a
+  read's hit clears P. It is a fill like any other, so a flushed line's block holds it too.
+  Measured on GB5 SimPoints (50 M retires each, 2026-12-14): Speech Recognition -3.87% cycles (its
+  D$ fill 19.5 -> 15.1 cycles, the L2's read misses 744 K -> 291 K, 75% of the 638 K prefetches
+  used), Navigation -1.61%, N-Body -0.26%, Clang, Text Rendering and Text Compression within 0.12%.
+  At distance 1 Navigation loses 0.33%: its stream outruns the prefetch, whose lookups hold back
+  the D$'s write-backs.
 
 Measured in the lockstep (the drawn DDR model, 2026-10-22): the 60 M boot retires +7.61%, the 300 M
 +6.98% (over a count from before the DDR model's recalibration); over GB5's single-core section as its 77 SimPoints the cycles fall 2.75% -- Clang 9.5%,
@@ -2476,6 +2491,7 @@ The L2 (`rv_l2`; the shapes below are the fetch ring's build's 2 MiB, which the 
 |---|---|---|---|---|
 | data | 32 K × 512 (4096 sets × 8 ways) | 512 | 16 777 216 | **UltraRAM**, all 64 (`smolrv64_uram_be`: port A the fills' beats, port B reads and write hits; a write enable per byte; inputs registered, read latency 5) |
 | tags | 2 × 4096 × 68 | four ways' {valid, dirty, 14-bit tag} and their NRU bits | 557 056 | BRAM (`smolrv64_sdpram`), a set's two halves read together |
+| P bits | 4096 × 8 | the ways' prefetched bits | 32 768 | BRAM (`smolrv64_sdpram`), read with the tags |
 | write-back lines | 4 × 512 | 512 | 2 048 | LUTRAM, written by the victim's read |
 | fill-beat queue | 16 × 136 | {id, beat, last, data} | 2 176 | LUTRAM |
 | MSHRs | 8 | line 26, way 3, id 5, 3 flags | 296 | flops |
