@@ -20,8 +20,16 @@ grep -q 'BOARD: PASS' "$G/gate.log" || { echo "gb5-measure: the board gate faile
 ip=${IP:-$(tr -d '\r' < "$CON" | grep -aoE 'ipaddr=192\.168\.1\.[0-9]+' | tail -1 | cut -d= -f2)}
 [ -n "$ip" ] || { echo "gb5-measure: no address on $B's console ($CON)"; exit 1; }
 sleep 60
-timeout 30 ssh $O tommy@$ip "nohup setsid sh /var/tmp/gb5-run.sh $TAG > /var/tmp/gb5-$TAG.nohup 2>&1 < /dev/null & sleep 2; true" \
-   < /dev/null 2>&1 | grep -v bashrc
+# the launch is in when its nohup file is on the root; an ssh can hang just after the boot, and its
+# timeout ends it before the command runs
+rm -f "$V/gb5-$TAG.nohup"
+for try in 1 2 3; do
+   timeout 30 ssh $O tommy@$ip "nohup setsid sh /var/tmp/gb5-run.sh $TAG > /var/tmp/gb5-$TAG.nohup 2>&1 < /dev/null & sleep 2; true" \
+      < /dev/null 2>&1 | grep -v bashrc
+   [ -f "$V/gb5-$TAG.nohup" ] && break
+   echo "gb5-measure: launch $try did not start (no $V/gb5-$TAG.nohup)"; sleep 30
+done
+[ -f "$V/gb5-$TAG.nohup" ] || exit 1
 start=$(date +%s); echo "gb5-measure: $TAG launched on $B $(date +%H:%M)"
 while true; do
    if grep -q "claim?key=" "$V/gb5-$TAG-raw.log" 2>/dev/null && grep -q 'gb5 full end' "$V/gb5-$TAG-raw.log"; then
