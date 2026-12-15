@@ -73,6 +73,7 @@ module smolrv64_frontend
 
     // ---- instruction memory (combinational read, iMMU-translated by the core) ----
     output wire [PCW-1:0]          imem_addr,         // VA to translate
+    output wire                    imem_xreq,         // ...needed now: the iMMU walks only then
     output wire [PCW-1:0]          imem_ipc,          // PC of the instruction (fault EPC)
     input  wire [PCW-1:0]          imem_pa,           // its PA (the iMMU)
     input  wire [1:0]              imem_xlvl,         // its leaf level: 0 = 4 KiB, else >= 2 MiB
@@ -172,6 +173,7 @@ module smolrv64_frontend
    // mapping change, a rejected mark). It begins at the redirect's target, else at the PC.
    wire                st_flush = reset | redirect | imem_freeze | rej_q;
    assign              imem_flush = st_flush;
+   assign              imem_xreq  = 1'b1;
    wire [PCW-1:0]      st_rst_a = redirect ? redirect_pc : imem_addr;
    smolrv64_fring #(.HW(HW), .PQB(PQB), .PCW(PCW)) u_ring
      (.clk(clk), .reset(reset), .freeze(imem_freeze | rej_q), .restart(reset | redirect),

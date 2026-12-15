@@ -220,7 +220,7 @@ module smolrv64_core
    wire                     fe_dq_valid;   // fetch assembled an instruction (bubble sub-attribution)
    wire [PCW-1:0]           imem_va;
    wire [PABITS-1:0]        immu_pa;
-   wire                     immu_ready, immu_fault;
+   wire                     immu_ready, immu_fault, immu_xreq;
    wire [3:0]               immu_cause;
    wire [1:0]               immu_lvl;    // iMMU leaf level (0=4K,1=2M,2=1G) -- VHPR I$ page cap (Stage 2)
    // The fetch ring (smolrv64_fring, in the frontend) holds bytes read under a real translation of
@@ -331,7 +331,7 @@ module smolrv64_core
       .vs_off(vs_off), .redirect_vst(fe_red_vst_q), .vstart(csr_vstart), .cmt_ver(cmt_vst[4:0]),
       .redirect(fe_red_q), .redirect_pc(fe_red_tgt_q), .redirect_seq(fe_red_seq_q), .redirect_rsp(fe_red_rsp_q), .redirect_ghr(fe_red_ghr_q),
       .irq_inject(irq_inject), .irq_taken(irq_taken), .fe_dq_valid(fe_dq_valid),
-      .imem_addr(imem_va), .imem_ipc(), .imem_pa(imem_addr), .imem_xlvl(immu_lvl),
+      .imem_addr(imem_va), .imem_xreq(immu_xreq), .imem_ipc(), .imem_pa(imem_addr), .imem_xlvl(immu_lvl),
       .imem_xlate_ok(immu_ready & ~immu_fault), .imem_freeze(ic_busy | imem_ctx_chg), .imem_flush(imem_cancel),
       .ts_flush(ic_busy | mmu_flush_q), .ts_fpg(mmu_flush_q & mmu_fpg_q & ~ic_busy), .ts_fva(mmu_fva_q), .priv(mmu_priv),
       .fe_avail(imem_avail), .fe_ok(imem_ok),
@@ -426,7 +426,7 @@ module smolrv64_core
       .ptw_rdata(ptw_rdata), .ptw_rvalid(ptw_rvalid),
       .walking(), .t_ready(immu_ready), .t_paddr(immu_pa), .t_fault(immu_fault),
       .t_cause(immu_cause), .t_lvl(immu_lvl), .t_uncached(), .t_ok(), .t_fault_raw(),
-      .walk_ok(~walk_hold),
+      .walk_ok(~walk_hold & immu_xreq),                                  // a walk for what fetch needs
       .s_vaddr(64'd0), .s_access(2'd1), .s_ok(), .s_flt(), .s_cause(), .s_paddr(), .s_nc(), .s_dram());   // the second lookup is the dTLB's
    // a PA the iMMU delivers is below DRAM_TOP (Bare faults one above it), so it is a PC
    wire [63:0] immu_pa64 = {{(64-PABITS){1'b0}}, immu_pa};
@@ -4234,8 +4234,9 @@ module smolrv64_core
    wire ir_mt     = ~st_m & ~d_any & ~hd_wait & ~redirect;   // the IR is empty and nothing behind it waits on a credit
    wire td_rf     = ir_mt & fe_hd_v & td_pbe;
    wire fe_bub    = ir_mt & ~td_rf;
-   wire fe_mmu    = fe_bub & ~immu_ready;           // ...iMMU walking
-   wire fe_ic     = fe_bub &  immu_ready & (imem_avail_g == {$clog2(HW+2){1'b0}});
+   wire fe_xok    = immu_ready | ~immu_xreq;        // the iMMU holds what fetch needs, or it needs nothing
+   wire fe_mmu    = fe_bub & ~fe_xok;               // ...the iMMU walking for the fetch
+   wire fe_ic     = fe_bub &  fe_xok & (imem_avail_g == {$clog2(HW+2){1'b0}});
 
    // fe_ic only fires when the fetch window is EXACTLY empty, so everything else landed in
    // an unattributed remainder -- 21% of cycles on a pure-ALU loop at 166 MHz, and 31% with
@@ -4247,7 +4248,7 @@ module smolrv64_core
    //   fe_que  fetch DID assemble one; the decoupling queue still had nothing for decode
    //           (refill latency after a drain).  Fix = deeper queue / earlier restart.
    // That it grows with instruction size points at fe_aln, but pointing is not measuring.
-   wire fe_rest   = fe_bub &  immu_ready & (imem_avail_g != {$clog2(HW+2){1'b0}});
+   wire fe_rest   = fe_bub &  fe_xok & (imem_avail_g != {$clog2(HW+2){1'b0}});
    wire fe_aln    = fe_rest & ~fe_dq_valid;
    wire fe_que    = fe_rest &  fe_dq_valid;
 
@@ -4367,7 +4368,7 @@ module smolrv64_core
    initial begin tdr_rst = 1'b1;  tdr_pbe = 1'b0;  tdr_pk = 5'd0; end
    always @(posedge clk) begin
       tdr_rst <= reset;  tdr_red <= redirect;  tdr_rcv <= td_rcv;  tdr_stm <= st_m;  tdr_dany <= d_any;
-      tdr_hdw <= hd_wait;  tdr_hdv <= fe_hd_v;  tdr_imr <= immu_ready;
+      tdr_hdw <= hd_wait;  tdr_hdv <= fe_hd_v;  tdr_imr <= fe_xok;
       tdr_avz <= (imem_avail_g == {$clog2(HW+2){1'b0}});  tdr_dqv <= fe_dq_valid;  tdr_dtk <= d_take;
       tdr_mem <= m_mem_op;  tdr_rob <= st_rob;  tdr_dld <= dep_ld;  tdr_dfp <= dep_fp;  tdr_siq <= st_iq;
       tdr_srn <= st_rn;  tdr_ssq <= st_sq;  tdr_slq <= st_lq;  tdr_srz <= st_srz;  tdr_takev <= s_takev;

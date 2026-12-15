@@ -62,6 +62,7 @@
    wire              s_ar, s_undo, s_miss, s_uv, s_ul, s_utk, s_inv, s_take, p_tk, f_tk, f_in, f_fo;
    wire [2:0]        s_kind;
    wire [TVW-1:0]    s_plast, s_fall, s_ma, s_ua, s_utgt, p_tgt, f_ba, f_xa, f_fa;
+   wire              f_xv;
    wire [PDW-1:0]    p_pdet, s_upd;
    wire [RASB-1:0]   p_rsp;
    wire [RASB+GHL-1:0] p_pre;
@@ -99,7 +100,7 @@
       .res_tgt(res_tgt), .res_last(res_last), .inv_v(s_inv), .inv_row(s_invr));
    ts_fill #(.VW(TVW), .UW(TUW), .PCW(PCW), .SEQW(SEQW), .PDW(PDW), .FJ(`SMOLRV64_TS_FJ)) u_tf
      (.clk(clk), .reset(reset), .fs_off(fs_off), .vs_off(vs_off), .start(s_miss & ~ts_kill), .start_a(s_ma),
-      .kill(ts_kill), .x_a(f_xa), .x_ok(imem_xlate_ok), .x_fault(imem_fault), .c_req(f_creq), .c_a(f_ca),
+      .kill(ts_kill), .x_a(f_xa), .x_v(f_xv), .x_ok(imem_xlate_ok), .x_fault(imem_fault), .c_req(f_creq), .c_a(f_ca),
       .c_ack(ic_ack), .c_v(ic_valid), .c_data(ic_data), .br_a(f_ba), .br_taken(f_tk), .br_in(f_in), .br_fo(f_fo),
       .fw_en(f_fw), .fw_data(f_fd), .fault(f_fault), .fault_hi(f_fhi), .fault_a(f_fa));
 
@@ -116,6 +117,7 @@
       else if (cf_v) ts_cf[cf_f] <= 1'b1;
    end
    assign imem_addr  = ts_nc ? ts_ncpc : ts_pc(f_xa);
+   assign imem_xreq  = f_xv;
    assign imem_ipc   = ts_nc ? ts_ncpc : ts_pc(f_fa);
    assign imem_flush = reset | redirect | imem_freeze;
    assign ic_req     = f_creq & ~imem_freeze;

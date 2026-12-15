@@ -322,7 +322,9 @@ ideal-frontend study (`make ideal`) uses.
   lookup's): the frontend's integrity bit 0 (§11.1).
 - **The fill** (`ts_fill`) builds one instruction a cycle with one decode slot (a followed
   transfer's target a cycle later: pc's loop holds no decode), from 16-byte chunks it reads through the iMMU and the I$ (one request at a time, §4.3 below), so translation, permissions
-  and fetch faults are as before. It writes the row, the store restarts at it, and the fill runs ahead
+  and fetch faults are as before. The iMMU walks only for an address the fill needs (`imem_xreq`): a
+  faulting walk caches nothing, so the next page, presented by a fill at its page's last chunk with
+  nothing to fetch, would be walked again and again. It writes the row, the store restarts at it, and the fill runs ahead
   to build the row after it. A fault past a row's first instruction ends the row before it; at its
   first instruction it is delivered as the fetch-fault op.
 - **Mapping changes and `fence.i`.** `fence.i`, `sfence.vma` and a `satp` write bump the epoch,
@@ -2621,7 +2623,7 @@ dispatching cycles' instructions are exactly `DPATCH`. Every `perf-smol` set cou
 |---|---|---|---|
 | 0 / 1 / 2 / 22 | `OK1` / `OK2` / `OK3` / `OK4` | ok:1 .. ok:4 | the IR's group dispatches 1 / 2 / 3 / 4 instructions (4: IW=4) |
 | 3 / 4 | `REDIRECT` / `RECOVER` | bs:redirect / bs:recover | a redirect / a restart's recovery: a resolved mispredict's walk and release (`RD_WAIT`), or the rename map's sweep after a total squash (`rn_sweep`, which freezes the queue head as `fr_v` does) |
-| 5 / 6 / 7 / 8 | `FE_IMMU` / `FE_ICACHE` / `FE_ALIGN` / `FE_QUEUE` | fe:immu / fe:icache / fe:align / fe:queue | the iMMU cannot translate / no fetch bytes / bytes but no whole instruction / an instruction not yet in the IR |
+| 5 / 6 / 7 / 8 | `FE_IMMU` / `FE_ICACHE` / `FE_ALIGN` / `FE_QUEUE` | fe:immu / fe:icache / fe:align / fe:queue | the iMMU has not translated an address the fetch needs / no fetch bytes / bytes but no whole instruction / an instruction not yet in the IR |
 | 10 | `BE_MMEM` | be:M-mem | M holds a head op (AMO, LR/SC, CBO) |
 | 12 | `BE_ROB` | be:rob-full | no ROB row for the head's group |
 | 13 / 14 | `BE_DEPLD` / `BE_DEPFP` | be:dep-load / be:dep-fp | no lane issued while a scheduler's reported entry waits on an integer load, AMO or CSR read / on an FP op's, FP load's, FP-port or divide result |
@@ -2647,7 +2649,7 @@ has every event's exact description; this is the map by family:
 | `ST_ROB` | r0305 | the queue head waits for ROB room |
 | `ST_IQ` / `ST_RN` / `ST_SQ` / `ST_LQ` / `ST_SRZ` | r0306 / r0307 / r0308 / r0309 / r030a | `ST_DSP` by cause, disjoint, in this order: the head's lane's scheduler, the FP queue, the head-op register or the divide credit / a rename shard below `LOWAT` / a store with no store-queue credit / a load with no load-queue credit (neither has one while a head op is in flight or in the IR) / serialising, a CSR op or a CBO waiting |
 | `FE_BUB` | r0310 | the IR is empty, the head waits for no credit, M is free, no redirect is live and no back-end refill is due: `FE_MMU + FE_IC + FE_ALN + FE_QUE` |
-| `FE_MMU` / `FE_IC` / `FE_ALN` / `FE_QUE` | r0311 / r0312 / r0313 / r0314 | within `FE_BUB`: the iMMU cannot translate (a second-level lookup, a walk, or a walk held behind a weak branch) / no fetch bytes / bytes but no whole instruction / an instruction not yet in the IR |
+| `FE_MMU` / `FE_IC` / `FE_ALN` / `FE_QUE` | r0311 / r0312 / r0313 / r0314 | within `FE_BUB`: the iMMU has not translated an address the fetch needs (a second-level lookup, a walk, or a walk held behind a weak branch) / no fetch bytes / bytes but no whole instruction / an instruction not yet in the IR |
 | `RD_WAIT` | r0317 | a mispredict's restart: from its resolve to its release (the walk and the kill, §6) or its squash at the ROB head |
 | `ST_MUL` / `ST_DIV` | r0302 / r0301 | occupancy, not stalls: a multiply in flight in any lane / the MD stage holds a divide |
 | D$ requests / fills | r0100 / r0102 | requests taken (a read at the door, loads and page-table-walk reads, or a write into the store queue) / line fills started (an MSHR allocated; a join of a fill in flight is not one) |

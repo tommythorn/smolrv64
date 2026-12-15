@@ -10,8 +10,8 @@
 // ts_store (fw_en), which restarts at it and delivers it.
 //
 // THE CHUNKS come through the iMMU and the I$, one request at a time: x_a is the halfword whose
-// translation the request needs (pc, or the straddle's high halfword in the next page), and a
-// request goes out once it translates. The chunks stay across rows; a kill (a redirect or a freeze)
+// translation the request needs (pc, or the straddle's high halfword in the next page), x_v says
+// the fill needs it (the iMMU walks for nothing else), and a request goes out once it translates. The chunks stay across rows; a kill (a redirect or a freeze)
 // drops them, and the answer to a request in flight then. A translation fault at the row's first
 // instruction is the fault op (fault, fault_hi), held until a kill; at a later instruction the row
 // ends before it, and the store's next miss finds the fault there.
@@ -43,6 +43,7 @@ module ts_fill #(
    input  wire               kill,          // a redirect or a freeze
    // translation (the iMMU, this cycle) and the I$ (one request at a time, answered in order)
    output wire [VW-1:0]      x_a,
+   output wire               x_v,           // ...needed: a chunk, or a fault's report
    input  wire               x_ok,
    input  wire               x_fault,
    output wire               c_req,
@@ -145,6 +146,7 @@ module ts_fill #(
    wire          need1 = busy && !flt && has0 && !has1 && (strad || want1[VW-4:8] == pc[VW-1:11]);
    // a fault holds its halfword at the iMMU, whose walk then reports it again for the fault op
    assign x_a   = need0 || (flt && !fault_hi) ? pc : {want1, 3'd0};
+   assign x_v   = need0 || need1 || flt;
    wire          ask   = (need0 || need1) && !out && !kill && !start && !jp;
    assign c_req = ask && x_ok;
    assign c_a   = need0 ? want0 : want1;

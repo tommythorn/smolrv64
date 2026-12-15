@@ -233,7 +233,7 @@ module csr_file
                       HPMEV_ST_LQ  = 16'h0309,   // The queue head holds a load and has no load-queue credit (none while a head op is in flight or in the IR)
                       HPMEV_ST_SRZ = 16'h030a,   // The queue head: a serializing op drains or is in flight, a CSR op waits for the one before it, or a CBO waits for older addresses (the rest of ST_DSP)
                       HPMEV_FE_BUB = 16'h0310,   // The IR is empty, the queue head waits for no credit, M is free, no redirect is live and no back-end refill is due: FE_MMU + FE_IC + FE_ALN + FE_QUE
-                      HPMEV_FE_MMU = 16'h0311,   // FE_BUB while the iMMU cannot translate the fetch address (a second-level lookup, a walk, or a walk held behind a weak branch)
+                      HPMEV_FE_MMU = 16'h0311,   // FE_BUB while the iMMU has not translated an address the fetch needs (a second-level lookup, a walk, or a walk held behind a weak branch)
                       HPMEV_FE_IC  = 16'h0312,   // FE_BUB while the fetch window is empty
                       HPMEV_FE_ALN = 16'h0313,   // FE_BUB while fetch has bytes but no complete instruction
                       HPMEV_FE_QUE = 16'h0314,   // FE_BUB while fetch has an instruction that has not reached the IR (queue latency or a dispatch freeze)

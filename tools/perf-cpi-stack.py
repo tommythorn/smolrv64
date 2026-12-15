@@ -70,7 +70,7 @@ MEM_SUB = [("MEM_HITSER", "a ready load the LSU port did not take"),
            ("DT_WALK", "dMMU walker busy (second level or walk)")]
 MEM_CNT = [("MEM_REORD", "loads taken with an older store live"),
            ("MEM_WPKILL", "load landings dropped by a kill")]
-FE_SUB  = [("FE_MMU", "iMMU cannot translate"), ("FE_IC", "no fetch bytes"),
+FE_SUB  = [("FE_MMU", "iMMU: a needed address untranslated"), ("FE_IC", "no fetch bytes"),
            ("FE_ALN", "bytes, but no whole instruction"), ("FE_QUE", "an instruction not yet in the IR")]
 REDIR_SUB = [("RED_BR", "conditional branch"), ("RED_JLR", "indirect jump (jalr)"),
              ("RED_TRP", "exception / interrupt / fault / replay")]

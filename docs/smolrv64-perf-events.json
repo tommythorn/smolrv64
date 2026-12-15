@@ -107,7 +107,7 @@
   {
     "EventName": "FE_MMU",
     "EventCode": "0x0311",
-    "BriefDescription": "FE_BUB while the iMMU cannot translate the fetch address (a second-level lookup, a walk, or a walk held behind a weak branch)"
+    "BriefDescription": "FE_BUB while the iMMU has not translated an address the fetch needs (a second-level lookup, a walk, or a walk held behind a weak branch)"
   },
   {
     "EventName": "FE_IC",
