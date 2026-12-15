@@ -2221,7 +2221,11 @@ prefetch's P bits a third, a set's eight in one word.
   while its tags are read (LK1) takes its place, the prefetch still waiting. A hit, a conflict (a
   fill, a write-back or a flush's block holding the line) or no free MSHR or write-back buffer
   drops it; a miss takes an MSHR whose beats do not go up and writes the way with P set, and a
-  read's hit clears P. It is a fill like any other, so a flushed line's block holds it too.
+  read's hit clears P. A read that finds its line's prefetch in flight with no beat in yet takes
+  the MSHR (its id; the beats go up) and is accepted at once; otherwise a read meeting a fill
+  waits in the arbiter's register, and everything behind it waits too: the 60 M boot lost 2.3%
+  that way, the D$'s write-back-full cycles 1.15 M -> 4.00 M. It is a fill like any other, so a
+  flushed line's block holds it too.
   Measured on GB5 SimPoints (50 M retires each, 2026-12-14): Speech Recognition -3.87% cycles (its
   D$ fill 19.5 -> 15.1 cycles, the L2's read misses 744 K -> 291 K, 75% of the 638 K prefetches
   used), Navigation -1.61%, N-Body -0.26%, Clang, Text Rendering and Text Compression within 0.12%.

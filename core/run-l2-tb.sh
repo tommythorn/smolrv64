@@ -20,11 +20,12 @@ build obj_dir_l2_big -GSB=12
 # below), and a pool smaller than a way's sets with partial writes half the writes.
 CFGS=("" "+latmin=100 +latmax=300" "+latmin=4 +latmax=12 +gaps=0" "+gaps=70" "+maxout=3"
       "+lines=4096 +writes=50" "+lines=48 +partial=50")
-rc=0; n=0; bad=0
+rc=0; n=0; bad=0; takes=0
 run() {     # <binary> <args...>
    local out
    out=$("$1" "${@:2}" 2>&1)
    n=$((n + 1))
+   takes=$((takes + $(grep -oE '[0-9]+ prefetches taken' <<< "$out" | grep -oE '^[0-9]+' || echo 0)))
    if ! grep -q 'L2-TB PASS' <<< "$out"; then
       bad=$((bad + 1)); rc=1
       echo "---- ${*:2}"; grep -iE 'FAIL|fatal|Error' <<< "$out" | head -5
@@ -40,5 +41,7 @@ for s in ${@:-1 2 3 4}; do
       run ./obj_dir_l2_big/tb_l2 +seed=$s $mode +lines=40000 +cycles=400000
    done
 done
-echo "L2-TB: $((n - bad)) of $n runs pass"
+# a read meeting its line's prefetch in flight is a matter of timing: the runs together must show it
+[ $takes -gt 0 ] || { echo "L2-TB: no run took a prefetch in flight"; rc=1; }
+echo "L2-TB: $((n - bad)) of $n runs pass, $takes prefetches taken in flight"
 exit $rc

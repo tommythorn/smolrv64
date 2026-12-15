@@ -92,7 +92,7 @@ module tb #(parameter integer SB = 4);
 
    integer now, k, j, pick, best, beating, bi, seqn, errors, n_out, ix, hix [0:7], hw;
    integer n_rd, n_wr, n_pw, n_wp, n_drd, n_dwr, n_beats, sweep, sw_ix;
-   integer c_hit, c_rmiss, c_whit, c_walloc, c_pmiss, c_dvic, c_cf, c_push, c_byp, c_mfull, c_wfull, c_ffmax;
+   integer c_hit, c_rmiss, c_whit, c_walloc, c_pmiss, c_dvic, c_cf, c_push, c_byp, c_mfull, c_wfull, c_ffmax, c_take;
    integer n_scl, n_sfl, c_sdty, c_xb;
    reg [511:0] wd;  reg [63:0] wm;  reg [57:0] line;  reg [25:0] dl;
    initial begin
@@ -121,7 +121,7 @@ module tb #(parameter integer SB = 4);
       errors = 0; seqn = 0; beating = -1; bi = 0; hw = 0; sweep = 0; sw_ix = 0;
       n_rd = 0; n_wr = 0; n_pw = 0; n_wp = 0; n_drd = 0; n_dwr = 0; n_beats = 0;
       c_hit = 0; c_rmiss = 0; c_whit = 0; c_walloc = 0; c_pmiss = 0; c_dvic = 0; c_cf = 0; c_push = 0; c_byp = 0;
-      c_mfull = 0; c_wfull = 0; c_ffmax = 0;
+      c_mfull = 0; c_wfull = 0; c_ffmax = 0; c_take = 0;
       repeat (3) @(posedge clk);
       reset = 0;
       n_out = 1;
@@ -164,7 +164,7 @@ module tb #(parameter integer SB = 4);
          c_hit = c_hit + dut.b_hrd;  c_rmiss = c_rmiss + (dut.m_new & dut.a_rd);  c_whit = c_whit + dut.b_wr;
          c_walloc = c_walloc + (dut.a_go & ~dut.k_hit & dut.a_whole);  c_pmiss = c_pmiss + (dut.m_new & ~dut.a_rd);
          c_dvic = c_dvic + dut.b_vrd;  c_cf = c_cf + (dut.st == 2'd3 && dut.k_cf);
-         c_push = c_push + dut.ff_push;  c_byp = c_byp + dut.f_byp;
+         c_push = c_push + dut.ff_push;  c_byp = c_byp + dut.f_byp;  c_take = c_take + (dut.r_go & dut.k_tk);
          c_mfull = c_mfull + (dut.st == 2'd3 && !dut.k_cf && !dut.k_hit && !dut.a_whole && !dut.mf_any);
          c_wfull = c_wfull + (dut.st == 2'd3 && !dut.k_cf && !dut.k_hit && dut.k_vd && !dut.wf_any);
          if (dut.ff_n > c_ffmax) c_ffmax = dut.ff_n;
@@ -317,9 +317,9 @@ module tb #(parameter integer SB = 4);
           (snrate > 0 && snrate <= 100 && (n_scl == 0 || n_sfl == 0 || c_sdty == 0 || c_xb == 0))) begin
          $display("FAIL: an outcome never occurred"); errors = errors + 1;
       end
-      $display("L2-TB %s seed=%0d SB=%0d %s lat %0d-%0d: %0d reads (%0d below the window), %0d writes (%0d partial), %0d beats; %0d read hits, %0d read misses, %0d write hits, %0d whole-line allocations, %0d partial misses, %0d dirty victims, %0d lookups repeated, %0d waits for an MSHR, %0d for a write-back; fill beats %0d straight up, %0d queued (deepest %0d); below %0d reads %0d writes; DMA %0d cleans %0d flushes (%0d found dirty), %0d lookups blocked behind a flush",
+      $display("L2-TB %s seed=%0d SB=%0d %s lat %0d-%0d: %0d reads (%0d below the window), %0d writes (%0d partial), %0d beats; %0d read hits, %0d read misses, %0d prefetches taken in flight, %0d write hits, %0d whole-line allocations, %0d partial misses, %0d dirty victims, %0d lookups repeated, %0d waits for an MSHR, %0d for a write-back; fill beats %0d straight up, %0d queued (deepest %0d); below %0d reads %0d writes; DMA %0d cleans %0d flushes (%0d found dirty), %0d lookups blocked behind a flush",
                errors ? "FAIL" : "PASS", seed, SB, reorder ? "reorder" : "in-order", latmin, latmax, n_rd, n_wp, n_wr, n_pw, n_beats,
-               c_hit, c_rmiss, c_whit, c_walloc, c_pmiss, c_dvic, c_cf, c_mfull, c_wfull, c_byp, c_push, c_ffmax, n_drd, n_dwr,
+               c_hit, c_rmiss, c_take, c_whit, c_walloc, c_pmiss, c_dvic, c_cf, c_mfull, c_wfull, c_byp, c_push, c_ffmax, n_drd, n_dwr,
                n_scl, n_sfl, c_sdty, c_xb);
       $finish;
    end

@@ -43,7 +43,10 @@
 // when no snoop or request is in hand, like a read (one arriving while its tags are read takes its
 // place, the prefetch still waiting), and dropped if it hits, conflicts or finds no MSHR
 // or write-back buffer. A miss takes an MSHR whose beats do not go up and writes the way with P set; a
-// read's hit clears it. A prefetch is a fill like any other: a flushed line's block holds it too.
+// read's hit clears it. A read that finds its line's prefetch still in flight, no beat of it in yet,
+// takes the MSHR (its id, its beats up) and is accepted at once, as a hit on a prefetched line; once a
+// beat is in, it waits for the fill like any read meeting one. A prefetch is a fill like any other: a
+// flushed line's block holds it too.
 module rv_l2 #(
    parameter integer IDW = 5,                    // port id bits, both sides
    parameter integer AW  = 58,                   // line address width (PA[63:6])
@@ -143,6 +146,9 @@ module rv_l2 #(
 
    // ---------------- MSHRs and write-back buffers ----------------
    reg  [NM-1:0]  m_v, m_sent, m_fw;             // valid; read sent below; beats go up
+   reg  [NM-1:0]  m_tk;                          // a prefetch's, no beat in yet: a read may take it
+   wire [MB-1:0]  fm   = d_r_id[MB-1:0];         // the fill beat's MSHR
+   wire           f_v  = d_r_valid;
    reg  [DLB-1:0] m_dl  [0:NM-1];
    reg  [WYB-1:0] m_way [0:NM-1];
    reg  [IDW-1:0] m_uid [0:NM-1];
@@ -159,13 +165,15 @@ module rv_l2 #(
    reg  [NM-1:0]  q_mhit;                        // MSHRs filling the request's line
    reg  [NWB-1:0] q_wbhit;                       // write-backs holding it
    reg  [NWAY-1:0] q_busy;                       // the request's set's ways an MSHR is filling
+   reg  [MB-1:0]  q_mi;                          // the MSHR filling it
    integer i;
    always @* begin
-      mf_any = 1'b0; mf = {MB{1'b0}}; mp_any = 1'b0; mp = {MB{1'b0}}; q_busy = {NWAY{1'b0}};
+      mf_any = 1'b0; mf = {MB{1'b0}}; q_mi = {MB{1'b0}}; mp_any = 1'b0; mp = {MB{1'b0}}; q_busy = {NWAY{1'b0}};
       for (i = NM - 1; i >= 0; i = i - 1) begin
          if (!m_v[i])               begin mf_any = 1'b1; mf = i[MB-1:0]; end
          if (m_v[i] && !m_sent[i])  begin mp_any = 1'b1; mp = i[MB-1:0]; end
          q_mhit[i] = m_v[i] && m_dl[i] == q_dl;
+         if (q_mhit[i]) q_mi = i[MB-1:0];
          if (m_v[i] && m_dl[i][SB-1:0] == q_set) q_busy[m_way[i]] = 1'b1;
       end
       wf_any = 1'b0; wf = {BB{1'b0}}; wp_any = 1'b0; wp = {BB{1'b0}};
@@ -221,6 +229,8 @@ module rv_l2 #(
 
    // ---------------- LK1's registers: what ACT acts on ----------------
    reg            k_hit, k_vd, k_cf;
+   reg            k_tk;  reg [MB-1:0] k_mi;      // a read whose line a prefetch is filling: it takes MSHR k_mi
+   wire           q_tk = ~k_sn & ~k_pf & ~u_q_we & (|(q_mhit & m_tk));
    reg  [WYB-1:0] k_way;                         // the hit way, else the victim
    wire [WYB-1:0] n_way = (|t_hit) ? hw : vw;
    always @(posedge clk) begin
@@ -229,7 +239,9 @@ module rv_l2 #(
          k_hit <= |t_hit;
          k_way <= n_way;
          k_vd  <= t_v[n_way] & t_d[n_way];       // the way is dirty: a miss's victim, a snoop's line
-         k_cf  <= (|q_mhit) | (|q_wbhit) | q_xb | (~k_sn & ~(|c_vic));
+         k_cf  <= ((|q_mhit) & ~q_tk) | (|q_wbhit) | q_xb | (~k_sn & ~(|c_vic));
+         k_tk  <= q_tk;
+         k_mi  <= q_mi;
       end
    end
 
@@ -249,7 +261,10 @@ module rv_l2 #(
    wire           a_alloc = ~k_hit & (a_whole | mf_any) & (~k_vd | (wf_any & b_free));
    wire           a_sdty  = k_hit & k_vd;        // a snoop's line is dirty here: written back first
    wire           act     = (st == S_ACT) & ~k_cf;
-   wire           r_go    = act & ~k_sn & (k_pf ? a_alloc : a_hitrd | a_hitwr | a_alloc);
+   // a take holds while the MSHR's first beat is still out (it arrives up, then, as the read's)
+   wire           a_take  = m_tk[k_mi] & ~(f_v & fm == k_mi);
+   wire           r_go    = act & ~k_sn & (k_pf ? a_alloc : k_tk ? a_take : a_hitrd | a_hitwr | a_alloc);
+   wire           t_late  = act & k_tk & ~a_take;                     // the beat came first: look again
    wire           s_go    = act &  k_sn & (~a_sdty | (wf_any & b_free));
    wire           a_go    = r_go | s_go;
    wire           p_drop  = (st == S_ACT) & k_pf & ~r_go;            // a hit, a conflict, or no room
@@ -258,7 +273,7 @@ module rv_l2 #(
    wire           p_name  = r_go & ~k_pf & a_rd & (~k_hit | t_p[k_way]) & ~(&q_dl[5:0]) &
                             (~k_hit | {1'b0, q_dl[5:0]} + PFD[6:0] < 7'd64);
    assign s_ack     = s_go & ~a_sdty;
-   wire           b_hrd = r_go & k_hit & a_rd;
+   wire           b_hrd = r_go & k_hit & a_rd & ~k_tk;
    wire           b_wr  = r_go & k_hit & u_q_we;
    wire           b_vrd = (r_go & ~k_hit & k_vd) | (s_go & a_sdty);
    wire           m_new = r_go & ~k_hit & ~a_whole;
@@ -288,8 +303,6 @@ module rv_l2 #(
 
    // ---------------- the data array ----------------
    // port A: fill beats. port B: a hit's four reads, a victim's read, a write hit.
-   wire [MB-1:0]  fm   = d_r_id[MB-1:0];
-   wire           f_v  = d_r_valid;
    wire [511:0]   b_rdata;
    wire [WYB+SB-1:0] a_addr = {m_way[fm], m_dl[fm][SB-1:0]};
    wire [WYB+SB-1:0] b_addr = b_free ? {k_way, q_set} : hs_a;
@@ -343,8 +356,12 @@ module rv_l2 #(
       else if (!b_free) hs_beat <= hs_beat + 2'd1;
 
       if (m_new) begin
-         m_dl[mf] <= q_dl;  m_way[mf] <= k_way;  m_uid[mf] <= u_q_id;  m_fw[mf] <= a_rd & ~k_pf;
+         m_dl[mf] <= q_dl;  m_way[mf] <= k_way;  m_fw[mf] <= a_rd & ~k_pf;  m_tk[mf] <= k_pf;
       end
+      // the reader's id: a miss's own MSHR, or the prefetch's it takes
+      if (m_new || (r_go && k_tk)) m_uid[m_new ? mf : k_mi] <= u_q_id;
+      if (r_go && k_tk) begin m_fw[k_mi] <= 1'b1;  m_tk[k_mi] <= 1'b0; end
+      if (f_v) m_tk[fm] <= 1'b0;
       if (b_vrd) wb_dl[wf] <= {k_vtag, q_set};
       // a miss names the next PFD lines, a hit on a prefetched line the one PFD ahead; a run advances
       // as each of its lines is looked up, to its page's end
@@ -380,12 +397,13 @@ module rv_l2 #(
          hs_n <= 4'd0;  rp_v <= {RL{1'b0}};  rp_h <= {RL{1'b0}};
          ff_n <= {(FB+1){1'b0}};  ff_wp <= {FB{1'b0}};  ff_rp <= {FB{1'b0}};
          u_r_valid <= 1'b0;  u_w_valid <= 1'b0;  d_q_valid <= 1'b0;  xb_v <= 1'b0;  pf_n <= 3'd0;
+         m_tk <= {NM{1'b0}};
       end else begin
          case (st)
             S_INIT: begin ic <= ic + 1'b1; if (&ic) st <= S_LK0; end
             S_LK0:  if (s_valid | u_q_valid | pf_v) st <= S_LK1;
             S_LK1:  st <= (k_pf & (s_valid | u_q_valid)) ? S_LK0 : S_ACT;   // a prefetch gives way
-            S_ACT:  if (k_cf | a_go | p_drop) st <= S_LK0;
+            S_ACT:  if (k_cf | a_go | p_drop | t_late) st <= S_LK0;
             default: $fatal(1, "rv_l2: state %0d", st);
          endcase
 
@@ -443,6 +461,9 @@ module rv_l2 #(
          $fatal(1, "rv_l2: the %s in hand went away", k_sn ? "snoop" : k_pf ? "prefetch" : "request");
       if (st == S_ACT && k_pf && (u_q_ready || b_wr || b_hrd))
          $fatal(1, "rv_l2: the prefetch of line %h answered above", q_dl);
+      if (r_go && k_tk && (!k_hit || !m_v[k_mi] || m_fw[k_mi] || m_dl[k_mi] != q_dl))
+         $fatal(1, "rv_l2: a read of line %h takes MSHR %0d, not a prefetch of it with no beat in", q_dl, k_mi);
+      if (|(m_tk & (m_fw | ~m_v))) $fatal(1, "rv_l2: MSHRs %b may be taken but are not prefetches in flight", m_tk & (m_fw | ~m_v));
       if (s_ack && !s_keep && xb_v) $fatal(1, "rv_l2: line %h flushed while line %h is still blocked", q_dl, xb_dl);
       if (s_rel && !xb_v) $fatal(1, "rv_l2: a flush's release with no line blocked");
       // a fill never writes a way whose victim is still being read out
