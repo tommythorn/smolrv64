@@ -311,11 +311,13 @@ ideal-frontend study (`make ideal`) uses.
   row arrives it is confirmed against the lookup its predecessor started: the same row, a restart at
   the looked-up row (training the predecessor's successor), or a miss.
 - **Delivery.** Confirmed rows wait in an 8-row FIFO with their predictions; dispatch takes uops 0-3,
-  then 4-7. Each uop carries its own details: the row's RAS pointer and its own path history (the
+  then 4-7. A row that enters an empty FIFO is its head in the same cycle. Each uop carries its own details: the row's RAS pointer and its own path history (the
   row's, with the row's followed transfers before it folded in), so a redirect by any instruction
   restores the history it was predicted with.
 - **A redirect** squashes everything and looks its target up; a hit restarts the store from the tag
-  compare. **A miss** starts the fill. A lookup compares the tags as its read cycle's write leaves
+  compare. The redirect's own cycle already loads the URAM's address with the target's set in the way
+  that set last hit or was filled in (a 1 K x 1 table by the set's low bits): a hit in that way issues
+  at the compare, a cycle earlier. **A miss** starts the fill. A lookup compares the tags as its read cycle's write leaves
   them: the fill's write in a redirect's cycle (the fill already writing when the redirect kills it),
   the scrub's last set or a drop may rewrite the set it reads, and the write wins. Every row that
   enters the FIFO is checked against the address asked for (the restart's, or the confirming

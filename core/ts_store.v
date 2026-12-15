@@ -31,10 +31,12 @@
 //            row after a restart came from a lookup and needs no check: it goes to the FIFO as it
 //            arrives.
 //   deliver  confirmed rows wait in an FD-deep FIFO with their prediction; dispatch takes uops 0-3,
-//            then 4-7 of a row.
+//            then 4-7 of a row. A row that enters an empty FIFO is its head in the same cycle.
 //
 // A redirect squashes everything and looks its address up; with nothing in flight, a hit restarts
-// the store from the tag compare, a cycle before any other lookup's answer. A miss stops the store and reports the
+// the store from the tag compare, a cycle before any other lookup's answer. The redirect's own cycle
+// already loads cur with the address's set in the way it last hit (wg): a hit there issues at the
+// compare, a cycle earlier. A miss stops the store and reports the
 // address; the fill builds the row and writes it (fw_en), and the store restarts at that row.
 // scrub clears every tag (the epoch wrapped); a redirect meanwhile waits for it.
 module ts_store #(
@@ -203,8 +205,15 @@ module ts_store #(
    (* ram_style = "block" *) reg          lru  [0:(1 << SB) - 1];   // the way to replace
    reg  [EW-1:0] e0, e1;
    reg           e_lru;
+   // the way a set last hit or was filled in, by the set's low WB bits: the redirect's guess
+   localparam integer WB = 10;
+   (* ram_style = "distributed" *) reg wg_t [0:(1 << WB) - 1];
+   wire [SB-1:0] r_set = set_of(redir_a);
+   wire          wg    = wg_t[r_set[WB-1:0]];
+   reg           g_q, g_w;                                // cur holds the redirect's set in way g_w
    integer z;
    initial for (z = 0; z < (1 << SB); z = z + 1) begin tag0[z] = {EW{1'b0}}; tag1[z] = {EW{1'b0}}; lru[z] = 1'b0; end
+   initial for (z = 0; z < (1 << WB); z = z + 1) wg_t[z] = 1'b0;
    always @(posedge clk) begin
       e0    <= tag0[set_of(l0_a)];
       e1    <= tag1[set_of(l0_a)];
@@ -250,7 +259,9 @@ module ts_store #(
    wire          ex_act = ex_v && (squash || idle) && !redir;           // no row matched: act on ex
    wire          use_ex = ex_v && (squash || idle || pq);
    wire          dr      = l1_v && l1_rd && (h0 || h1) && !redir && !scr;   // a redirect's hit: restart at once
+   wire          g_ok    = g_q && dr && h1 == g_w;        // ...in the way cur already holds: issue it now
    wire          restart = (ex_act && ex_hit) || dr;
+   wire          rs_ld   = restart && !g_ok;              // a restart loads cur
    wire [RB-1:0] rs_row  = dr ? {set_of(l1_a), h1} : ex_row;
    wire          frs     = fw_en && !redir;               // the filled row: restart at it, trained
    wire          lk_miss = ex_act && !ex_hit;
@@ -292,22 +303,26 @@ module ts_store #(
       for (k = 0; k < RS; k = k + 1) inflight = inflight + {31'd0, sv[k]};
    end
    wire          credit = {{(31-FB){1'b0}}, f_cnt} + inflight + {31'd0, qd_v} < FD;
-   wire          iss    = cv && credit && !squash && !redir && !er_q;
-   wire [RB-1:0] cur_d  = frs ? fw_row : restart ? rs_row : ers ? er_row : iss ? nsel[RB-1:0] : cur;
-   wire          cv_d   = frs || restart || ers || (cv && !squash && !redir && !er_q && !(iss && !nsel[RB]));
+   wire          g_new  = redir && !scr;                  // a redirect's guess loads cur
+   wire          iss    = cv && credit && !squash && !redir && !er_q && (!g_q || g_ok);
+   wire [RB-1:0] cur_d  = frs ? fw_row : rs_ld ? rs_row : ers ? er_row : g_new ? {r_set, wg} : iss ? nsel[RB-1:0] : cur;
+   wire          cv_d   = frs || rs_ld || ers || g_new
+                       || (cv && !squash && !redir && !er_q && (!g_q || g_ok) && !(iss && !nsel[RB]));
    always @(posedge clk) begin
       nxt      <= pt[cur_d];
       nxn      <= pn[cur_d];
       nc       <= dc[cur_d];
       rrq      <= rret[cur_d];
       ck       <= frs ? cls(fw_lu[45:43]) : rk[cur_d];    // the filled row's end, as it is written
-      if (frs || restart || ers) rsp <= ras_sp;
+      if (frs || rs_ld || ers || g_new) rsp <= ras_sp;
       else if (iss && ck == C_CALL) begin
          rs_ret[rsp + 1'b1] <= rrq;  rs_call[rsp + 1'b1] <= cur;  rsp <= rsp + 1'b1;
       end else if (iss && ck == C_RET) rsp <= rsp - 1'b1;
       cur      <= cur_d;
       cv       <= !reset && !scr && cv_d;
-      cur_head <= frs || restart || (cur_head && !iss);
+      cur_head <= frs || rs_ld || g_new || (cur_head && !iss);
+      g_q      <= !reset && g_new;
+      g_w      <= wg;
    end
 
    // ---- the rows: the URAMs' address register loads with cur; RL-1 cycles from the issue to P,
@@ -457,6 +472,7 @@ module ts_store #(
    wire [SB-1:0] lru_ix = fw_en ? mp_set : set_of(l1_a);
    wire          lru_d  = fw_en ? !mp_way : !h1;
    always @(posedge clk) if (lru_we) lru[lru_ix] <= lru_d;
+   always @(posedge clk) if (lru_we) wg_t[lru_ix[WB-1:0]] <= !lru_d;
    // training: the predecessor's successor row in its direction, at a restart or a fill; a return row's also teaches its
    // call row whenever its successor is known (the row stack learns even while the successors serve)
    wire          pw_en  = fw_en ? mp_train : ex_act && ex_hit && ex_train;
@@ -477,17 +493,23 @@ module ts_store #(
    (* ram_style = "distributed" *) reg [DW-1:0] fifo [0:FD-1];
    reg  [FB-1:0] f_wp, f_rp;
    reg           ph;                                      // uops 4-7 of the head row next
-   wire [DW-1:0] fh  = fifo[f_rp];
+   // the entry a row enters with: the confirmed row (pq), else the restart's first (pa): pa with a row in
+   // confirm asserts below. With the FIFO empty it is the head at once; its valid has no redirect in it
+   // (a redirect flushes what the fetch register takes).
+   wire [DW-1:0] pe  = qd_v ? {qd_row, qd_e} : {sp[RS-1], a_e};
+   wire          f_e = f_cnt == 0;
+   wire          pv  = (sv[RS-1] && sh[RS-1] && !squash && !scr && !er_q) || pq;
+   wire [DW-1:0] fh  = f_e ? pe : fifo[f_rp];
    wire [2:0]    fn1 = fh[UB+2:UB];
    wire          r_tk;
    wire [VW-1:0] r_tgt;
    wire [UW-1:0] u3  = fh[3*UW +: UW];
    wire [UW-1:0] u4  = fh[4*UW +: UW];
-   always @(posedge clk) if (push) fifo[f_wp] <= pa ? {sp[RS-1], a_e} : {qd_row, qd_e};
+   always @(posedge clk) if (push) fifo[f_wp] <= pe;
    wire [NU*11-1:0] f_uh;
    assign {u_row, f_uh, u_a, r_tk, r_tgt, u_pdet} = fh[DW-1:UB+3];
    assign u_ghr   = ph ? f_uh[NU*11-1:NU*11/2] : f_uh[NU*11/2-1:0];
-   assign u_v     = f_cnt != 0;
+   assign u_v     = !f_e || pv;
    assign u_uops  = ph ? fh[UB-1:UB/2] : fh[UB/2-1:0];
    assign u_n1    = ph || !fn1[2] ? fn1[1:0] : 2'd3;
    assign u_first = !ph;
@@ -509,7 +531,8 @@ module ts_store #(
       if (!reset && u_take && !u_v) $fatal(1, "ts_store: a take with nothing to deliver");
       if (!reset && push && !pop && {{(31-FB){1'b0}}, f_cnt} == FD) $fatal(1, "ts_store: the FIFO overflowed");
       if (!reset && pa && qd_v) $fatal(1, "ts_store: a restart's first row arrived behind a row in flight");
-      if (!reset && dr && (cv || sv != 0 || qd_v || ex_v || fw_en))
+      if (!reset && !redir && pv != push) $fatal(1, "ts_store: the head's bypass is not the row entering the FIFO");
+      if (!reset && dr && ((cv && !g_q) || sv != 0 || qd_v || ex_v || fw_en))
          $fatal(1, "ts_store: a redirect's lookup hit with a row in flight");
       if (!reset && ex_v && l1_v && !redir && !squash && !use_ex)
          $fatal(1, "ts_store: a lookup's answer overwrote one not yet used");
