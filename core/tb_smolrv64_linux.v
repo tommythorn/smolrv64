@@ -723,6 +723,51 @@ module tb;
    always @(posedge clk) if (tro_fd != 0 && !reset)
       for (tro_k = 0; tro_k < `SMOLRV64_IW; tro_k = tro_k + 1)
          if (retire[tro_k]) $fwrite(tro_fd, "%h\n", dut.core.retire_pc[tro_k*40 +: 40]);
+   // +cti_trace=<file>: every control transfer retired in the measured window, for predictor studies:
+   // "<pc> <instruction> <the next retired pc>" in hex, a line each
+   integer    ct_fd, ct_k;
+   reg        ct_pend;
+   reg [39:0] ct_pc;
+   reg [31:0] ct_in;
+   reg [8*256-1:0] ct_f;
+   initial begin
+      ct_fd = 0;  ct_pend = 1'b0;
+      if ($value$plusargs("cti_trace=%s", ct_f)) ct_fd = $fopen(ct_f, "w");
+   end
+   always @(posedge clk) if (ct_fd != 0 && !reset && meas)
+      for (ct_k = 0; ct_k < `SMOLRV64_IW; ct_k = ct_k + 1)
+         if (retire[ct_k]) begin
+            if (ct_pend) $fwrite(ct_fd, "%h %h %h\n", ct_pc, ct_in, dut.core.retire_pc[ct_k*40 +: 40]);
+            ct_pc   = dut.core.retire_pc[ct_k*40 +: 40];
+            ct_in   = dut.core.retire_insn[ct_k*32 +: 32];
+            ct_pend = ct_in[6:0] == 7'b1100011 || ct_in[6:0] == 7'b1101111 || ct_in[6:0] == 7'b1100111
+                      || (ct_in[1:0] == 2'b01 && (ct_in[15:13] == 3'b101 || ct_in[15:14] == 2'b11))
+                      || (ct_in[1:0] == 2'b10 && ct_in[15:13] == 3'b100 && ct_in[6:2] == 5'd0 && ct_in[11:7] != 5'd0);
+         end
+   // RESTART-SIM: the cycles from a redirect to the first bundle into the fetch register, either frontend
+   reg [63:0] rl_n = 0, rl_c = 0;
+   reg        rl_w = 1'b0;
+   always @(posedge clk) if (!reset && meas) begin
+      rl_n <= rl_n + 64'(dut.core.fe.redirect);
+      if (rl_w && !dut.core.fe.redirect && !dut.core.fe.fire) rl_c <= rl_c + 1;
+      rl_w <= dut.core.fe.redirect || (rl_w && !dut.core.fe.fire);
+   end
+   // +l2_trace=<file>: the L2's traffic in the measured window, for prefetch studies: "u <cycle> <line>
+   // <we> <id>" for each request taken from above, "d <cycle> <line>" for each read sent below (a miss)
+   integer    l2t_fd;
+   reg [63:0] l2t_c;
+   reg [8*256-1:0] l2t_f;
+   initial begin
+      l2t_fd = 0;  l2t_c = 0;
+      if ($value$plusargs("l2_trace=%s", l2t_f)) l2t_fd = $fopen(l2t_f, "w");
+   end
+   always @(posedge clk) if (l2t_fd != 0 && !reset && meas) begin
+      l2t_c <= l2t_c + 1;
+      if (dut.u_l2.u_q_valid && dut.u_l2.u_q_ready)
+         $fwrite(l2t_fd, "u %0d %h %0d %0d\n", l2t_c, dut.u_l2.u_q_addr, dut.u_l2.u_q_we, dut.u_l2.u_q_id);
+      if (dut.u_l2.d_q_valid && dut.u_l2.d_q_ready && !dut.u_l2.d_q_we)
+         $fwrite(l2t_fd, "d %0d %h\n", l2t_c, dut.u_l2.d_q_addr);
+   end
    // LQ-SIM: the load queue's occupancy summed per cycle, and the cycles the queue head has no
    // load-queue credit (smolrv64_core st_lq) by why: a head op in flight or in the IR (cbo_any: cbo),
    // every entry live (full),
@@ -1742,6 +1787,42 @@ module tb;
    reg        ts_icq = 0;
    initial begin ts_scr = 0; ts_fx = 0; ts_fc = 0; ts_fb = 0; ts_fw = 0; ts_lk = 0; ts_oth = 0;
                  ts_miss = 0; ts_sq = 0; ts_er = 0; ts_rs = 0; ts_inv = 0; ts_scrubs = 0; ts_rows = 0; ts_red = 0; end
+   // TS-SIM lookup cycles by the event that emptied the stream: each lookup cycle goes to the last
+   // event (a redirect, a squash at the confirm, an early restart, a fill's restart) until a bundle of
+   // a row the FIFO took after it enters the fetch register; after that it is the loop's own gap
+   integer    tsl_k;
+   // TS-SIM a redirect's hit by way, and two guesses of it: the set's MRU way (the LRU bit read with the
+   // tags) and a 1 K table of the last way hit or filled, indexed by the set's low bits (readable in the
+   // redirect's own cycle)
+   reg [63:0] tsw_h1 = 0, tsw_mru = 0, tsw_tab = 0, tsw_n = 0;
+   reg        tsw_t [0:1023];
+   initial for (tsl_k = 0; tsl_k < 1024; tsl_k = tsl_k + 1) tsw_t[tsl_k] = 1'b0;
+   always @(posedge clk) begin
+      if (dut.core.fe.u_ts.lru_we) tsw_t[dut.core.fe.u_ts.lru_ix[9:0]] <= !dut.core.fe.u_ts.lru_d;
+      if (!reset && meas && dut.core.fe.u_ts.dr) begin
+         tsw_n   <= tsw_n + 1;
+         tsw_h1  <= tsw_h1 + 64'(dut.core.fe.u_ts.h1);
+         tsw_mru <= tsw_mru + 64'(!dut.core.fe.u_ts.e_lru == dut.core.fe.u_ts.h1);
+         tsw_tab <= tsw_tab + 64'(tsw_t[dut.core.fe.u_ts.l1_a[9:0] ^ dut.core.fe.u_ts.l1_a[22:13]] == dut.core.fe.u_ts.h1);
+      end
+   end
+   reg [63:0] tsl_c [0:4];
+   reg [2:0]  tsl_ev = 3'd0;
+   reg        tsl_push = 1'b0;
+   initial for (tsl_k = 0; tsl_k < 5; tsl_k = tsl_k + 1) tsl_c[tsl_k] = 0;
+   always @(posedge clk) if (!reset && meas) begin
+      if (dut.core.fe.pb_ready && !dut.core.fe.dq_valid && !dut.core.fe.redirect && !dut.core.fe.u_ts.scr
+          && !dut.core.fe.u_ts.mp && (dut.core.fe.u_ts.sv != 0 || dut.core.fe.u_ts.l1_v || dut.core.fe.u_ts.ex_v
+                                      || dut.core.fe.u_ts.cv || dut.core.fe.u_ts.qd_v))
+         tsl_c[tsl_ev] <= tsl_c[tsl_ev] + 1;
+      if (dut.core.fe.redirect || dut.core.fe.u_ts.squash || dut.core.fe.u_ts.ers || dut.core.fe.u_ts.frs) begin
+         tsl_ev   <= dut.core.fe.redirect ? 3'd1 : dut.core.fe.u_ts.squash ? 3'd2 : dut.core.fe.u_ts.ers ? 3'd3 : 3'd4;
+         tsl_push <= 1'b0;
+      end else begin
+         if (dut.core.fe.u_ts.push) tsl_push <= 1'b1;
+         if (tsl_push && dut.core.fe.fire) tsl_ev <= 3'd0;
+      end
+   end
    always @(posedge clk) if (!reset && meas) begin
       if (dut.core.fe.pb_ready && !dut.core.fe.dq_valid && !dut.core.fe.redirect) begin
          if (dut.core.fe.u_ts.scr)                                   ts_scr <= ts_scr + 1;
@@ -2080,6 +2161,7 @@ module tb;
       end
       $display("TOPDOWN-SIM  %0s: %0d cycles counted of %0d; the ok:N cycles dispatch %0d instructions, the IR took %0d outside redirect cycles (and %0d wrong-path in them)",
                (td_sum == mc && td_disp == td_dn) ? "closed" : "NOT CLOSED", td_sum, mc, td_disp, td_dn, td_drd);
+      $display("RESTART-SIM redirects=%0d cycles from them to the first bundle into the fetch register=%0d", rl_n, rl_c);
       $write("FETCH-SIM cycles the bundle register takes a bundle=%0d is held=%0d | gets none:", fs_take, fs_held);
       for (tdi = 0; tdi < FK_N; tdi = tdi + 1) $write(" %0s=%0d", fetch_name(4'(tdi)), fs_cnt[tdi]);
       $display("");
@@ -2090,6 +2172,9 @@ module tb;
 `ifndef SMOLRV64_FRING
       $display("TS-SIM no bundle: scrub=%0d fill: translating=%0d chunk=%0d building=%0d relookup=%0d | lookup=%0d other=%0d | misses=%0d squashes=%0d early=%0d restarts=%0d drops=%0d scrubs=%0d rows=%0d redirects=%0d",
                ts_scr, ts_fx, ts_fc, ts_fb, ts_fw, ts_lk, ts_oth, ts_miss, ts_sq, ts_er, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red);
+      $display("TS-SIM redirect hits=%0d in way 1=%0d | guessed right: the set's MRU way=%0d, a 1 K last-way table=%0d", tsw_n, tsw_h1, tsw_mru, tsw_tab);
+      $display("TS-SIM lookup cycles by the event before them: redirect=%0d squash=%0d early=%0d fill=%0d | the loop's own gaps=%0d",
+               tsl_c[1], tsl_c[2], tsl_c[3], tsl_c[4], tsl_c[0]);
       $display("TS-SIM bundles taken=%0d uops=%0d | a row's last, short, with another row behind it=%0d, the slots it left=%0d",
                ts_bn, ts_bu, ts_bs, ts_bl);
       $display("TS-SIM epochs: bumps=%0d | sfence.vma of one address: kept the store=%0d, in a filled region=%0d | TLB flushes: sfence.vma x0=%0d, of one address=%0d, satp=%0d | I$ busy=%0d",
