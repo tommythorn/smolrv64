@@ -6,12 +6,16 @@
 # with the page cache dropped (non-coherent DMA + cbo.inval), anonymous page churn (cbo.zero),
 # two rachk instances (deep stacks of saved ra, checksum self-check). Results in
 # gate-results/dma-stress-<tag>/.
+# BOARD=2g|4g|hdmi names the board (tools/boards.sh), as for tools/board-gate.sh.
 # NOBOOT=1: the board is already up with this bitstream; skip program/boot and just stress.
 set -u
 BIT=${1:?bitstream}; TAG=${2:?tag}; SECS=${3:-1200}
+cd "$(dirname "$0")/.."; REPO=$(pwd)
+MAIN=$(git -C "$REPO" worktree list | head -1 | awk '{print $1}')
+. "$REPO/tools/boards.sh" && [ -n "$BMAC" ] || { echo "BOARD=${BOARD:-}: 2g, 4g or hdmi"; exit 2; }
 # The board's address changes per boot (DHCP). Its MAC does not: prefer the neighbour table
 # (the NFS-peer lookup goes empty whenever the NFS TCP connection idles out, e.g. mid-Geekbench).
-MAC=4a:18:30:e1:28:bc
+MAC=$BMAC
 board_ip() {
    local c
    for c in $(ip neigh | awk -v m=$MAC '$5==m && $6!="FAILED"{print $1}' | sort -u) \
@@ -19,7 +23,7 @@ board_ip() {
       ssh -o ConnectTimeout=5 -o BatchMode=yes tommy@$c true 2>/dev/null && { echo $c; return 0; }
    done; return 1
 }
-cd "$(dirname "$0")/.."; REPO=$(pwd); RES=$REPO/gate-results/dma-stress-$TAG; mkdir -p "$RES"
+RES=$REPO/gate-results/dma-stress-$TAG; mkdir -p "$RES"
 say() { echo "[$(date +%H:%M:%S)] $*"; }
 if [ -z "${NOBOOT:-}" ]; then
    say "programming $BIT as $TAG"
