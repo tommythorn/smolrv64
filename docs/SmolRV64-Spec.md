@@ -367,7 +367,7 @@ against main 34b0e851's fetch ring): the section-weighted score is **+1.48%** (i
 dominate. Clang -14.4%, SQLite -7.1%, Text Rendering -3.7% fewer cycles; Speech Recognition +3.6%,
 N-Body +3.2%, Text Compression +2.9%. The 1 MiB L2 costs most of the FP loss: with a 2 MiB L2 (a
 simulation; the URAM column does not hold both) Speech is +0.6%, N-Body +1.0%. The L2's next-line
-prefetch (§9.2) takes Speech's back without the URAM: -3.87% cycles on its SimPoint.
+prefetch (§9.2) takes Speech's back without the URAM: -3.95% cycles on its SimPoint.
 
 ### 4.3 The I-cache
 
@@ -2222,15 +2222,17 @@ prefetch's P bits a third, a set's eight in one word.
   fill, a write-back or a flush's block holding the line) or no free MSHR or write-back buffer
   drops it; a miss takes an MSHR whose beats do not go up and writes the way with P set, and a
   read's hit clears P. A read that finds its line's prefetch in flight with no beat in yet takes
-  the MSHR (its id; the beats go up) and is accepted at once; otherwise a read meeting a fill
-  waits in the arbiter's register, and everything behind it waits too: the 60 M boot lost 2.3%
-  that way, the D$'s write-back-full cycles 1.15 M -> 4.00 M. It is a fill like any other, so a
-  flushed line's block holds it too.
-  Measured on GB5 SimPoints (50 M retires each, 2026-12-14): Speech Recognition -3.87% cycles (its
-  D$ fill 19.5 -> 15.1 cycles, the L2's read misses 744 K -> 291 K, 75% of the 638 K prefetches
-  used), Navigation -1.61%, N-Body -0.26%, Clang, Text Rendering and Text Compression within 0.12%.
-  At distance 1 Navigation loses 0.33%: its stream outruns the prefetch, whose lookups hold back
-  the D$'s write-backs.
+  the MSHR (its id; the beats go up) and is accepted at once; one meeting a fill with a beat in
+  waits in the arbiter's register, and everything behind it waits too. Without the take the 60 M
+  boot retires 2.3% fewer than with no prefetch (the D$'s write-back-full cycles 1.15 M -> 4.00 M);
+  with it, 0.37% more. It is a fill like any other, so a flushed line's block holds it too.
+  Measured on GB5 SimPoints (50 M retires each, 2026-12-15, against no prefetch): Speech Recognition
+  -3.95% cycles (its D$ fill 19.5 -> 15.0 cycles, the L2's read misses 744 K -> 288 K, 75% of the
+  642 K prefetches used, 10.9 K of them taken in flight), Navigation -1.17%, N-Body -0.33%, Clang,
+  Text Rendering and Text Compression within 0.14%. Navigation's memory stalls fall further with the
+  take (store-queue-full cycles 2.4%, load-dependence 1.1%) but its redirects rise 5.6% (849 K ->
+  897 K), which costs it 0.44% against the prefetch without the take. At distance 1 Navigation loses
+  0.33%: its stream outruns the prefetch, whose lookups hold back the D$'s write-backs.
 
 Measured in the lockstep (the drawn DDR model, 2026-10-22): the 60 M boot retires +7.61%, the 300 M
 +6.98% (over a count from before the DDR model's recalibration); over GB5's single-core section as its 77 SimPoints the cycles fall 2.75% -- Clang 9.5%,
