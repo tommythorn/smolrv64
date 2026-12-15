@@ -131,12 +131,13 @@ module rv_l2 #(
    reg           k_sn, k_pf;                     // the snoop / the prefetch is in hand (chosen at LK0)
    reg  [2:0]    pf_n;  reg [DLB-1:0] pf_dl;     // the prefetch waiting: a run of pf_n lines from pf_dl
    wire          pf_v   = pf_n != 3'd0;
-   wire          q_sn   = (st == S_LK0) ? s_valid : k_sn;
-   wire          q_pf   = (st == S_LK0) ? ~s_valid & ~u_q_valid : k_pf;
-   wire [DLB-1:0] q_dl  = q_sn ? s_line : q_pf ? pf_dl : dl_of(u_q_addr);
+   // LK0 chooses the line and reads its set; LK1 and ACT compare against the chosen line's register
+   wire [DLB-1:0] n_dl  = s_valid ? s_line : u_q_valid ? dl_of(u_q_addr) : pf_dl;
+   reg  [DLB-1:0] q_dl;
    wire [SB-1:0]  q_set  = q_dl[SB-1:0];
    wire [TGB-1:0] q_tag  = q_dl[DLB-1:SB];
    wire           q_full = &u_q_wmask;
+   wire [SB-1:0]  rd_set = (st == S_LK0) ? n_dl[SB-1:0] : q_set;   // ACT keeps reading LK1's set
 
    reg  [SB-1:0] ic;                             // the reset sweep's set
 
@@ -181,17 +182,17 @@ module rv_l2 #(
    wire           t_we;
    wire [2*HW-1:0] t_wd;
    smolrv64_sdpram #(.ADDR_WIDTH(SB), .DATA_WIDTH(HW), .READ_LATENCY(1)) u_tag0
-     (.clock(clk), .rd_addr(q_set), .rd_data(t_rd0),
+     (.clock(clk), .rd_addr(rd_set), .rd_data(t_rd0),
       .wr_en(t_we), .wr_addr(st == S_INIT ? ic : q_set), .wr_data(t_wd[HW-1:0]));
    smolrv64_sdpram #(.ADDR_WIDTH(SB), .DATA_WIDTH(HW), .READ_LATENCY(1)) u_tag1
-     (.clock(clk), .rd_addr(q_set), .rd_data(t_rd1),
+     (.clock(clk), .rd_addr(rd_set), .rd_data(t_rd1),
       .wr_en(t_we), .wr_addr(st == S_INIT ? ic : q_set), .wr_data(t_wd[2*HW-1:HW]));
 
    // the ways' P bits (a prefetch brought the line in, no read has hit it since): a third block RAM
    wire [NWAY-1:0] t_pr;
    reg  [NWAY-1:0] n_p;                          // the P bits written back
    smolrv64_sdpram #(.ADDR_WIDTH(SB), .DATA_WIDTH(NWAY), .READ_LATENCY(1)) u_tagp
-     (.clock(clk), .rd_addr(q_set), .rd_data(t_pr),
+     (.clock(clk), .rd_addr(rd_set), .rd_data(t_pr),
       .wr_en(t_we), .wr_addr(st == S_INIT ? ic : q_set), .wr_data(st == S_INIT ? {NWAY{1'b0}} : n_p));
 
    // the set's ways: entry w is in half w/4 at (w%4)*TE, the NRU bits above the four entries
@@ -223,7 +224,7 @@ module rv_l2 #(
    reg  [WYB-1:0] k_way;                         // the hit way, else the victim
    wire [WYB-1:0] n_way = (|t_hit) ? hw : vw;
    always @(posedge clk) begin
-      if (st == S_LK0) begin k_sn <= s_valid; k_pf <= ~s_valid & ~u_q_valid; end
+      if (st == S_LK0) begin k_sn <= s_valid; k_pf <= ~s_valid & ~u_q_valid; q_dl <= n_dl; end
       if (st == S_LK1) begin
          k_hit <= |t_hit;
          k_way <= n_way;
