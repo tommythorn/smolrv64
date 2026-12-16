@@ -11,9 +11,9 @@ RAW=/var/tmp/gb6-trace-$RTL-raw.log
 CSV=/var/tmp/gb6-trace-$RTL-perf.csv
 TS=/var/tmp/gb6-trace-$RTL-ts.log
 rm -f "$RAW" "$CSV" "$TS"
+. "$(dirname "$0")/events.sh" >> "$RAW"
 . "$(dirname "$0")/idle-wait.sh"
 cd /home/tommy/Geekbench-6.7.1-LinuxRISCVPreview || exit 1
-EV=cycles,instructions,r0401,r0407,r0402,r0408,r0403,r0404,r0405,r0406,r0317,r0006,r0007,r0102,r0112
 echo "$(date +%s.%N) === gb6 trace start rtl=$RTL idle-wait=$(( $(date +%s) - t0 ))s load=$(cut -d' ' -f1 /proc/loadavg) ===" >> "$TS"
 perf stat -x, -I 10000 -e "$EV" -o "$CSV" ./geekbench_riscv64 --cpu 2>&1 |
    { n=0

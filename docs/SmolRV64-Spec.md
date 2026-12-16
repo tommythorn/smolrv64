@@ -2582,9 +2582,13 @@ the event their `mhpmeventN` selects from a registered 44-bit `hpm_ev` bus, four
 `td_k` with the dispatch widths on four general counters. A fixed counter has no select: its `mhpmeventN` code field is WARL, keeping its
 cause's code (`0x05nn`) or 0, and it counts only while that code is written. The DTB's
 `riscv,raw-event-to-mhpmcounters` gives each cause its fixed counter only (OpenSBI takes the lowest
-free counter an event may use, so a cause the general counters could take would crowd them).
+free counter an event may use, so a cause the general counters could take would crowd them), and
+`riscv,event-to-mhpmcounters` gives every other event, cycles and instructions included, counters
+0..14 only: an event OpenSBI puts on a fixed counter counts that counter's cause.
 `mhpmeventN` keeps OF, the INH bits and the code (63:58, 15:0); the other bits read 0 (WARL).
-Twelve general events fill a `perf stat`; more is multiplexed, and its counts are estimates.
+Twelve general events fill a `perf stat`. More is multiplexed: its counts are estimates, and the
+rotation, through OpenSBI every 4 ms, costs the program under it 12.8% (three `sha256sum` of 32 MiB
+on the 4 GiB board, 15 events against 2).
 
 **The counters are swept.** Their values live in one LUTRAM; each counter counts into an
 accumulator (12 bits general, 7 fixed), and a sweep folds one accumulator a cycle into its value
