@@ -22,9 +22,9 @@ change has to boot Ubuntu to a login prompt on the board with zero faults before
 
 | | |
 |---|---|
-| Geekbench 5.4.1, board, 2026-11-07 | **20** single-core (Integer 24, Crypto 2, Floating Point 13), **20** multi-core ([result 24793169](https://browser.geekbench.com/v5/cpu/24793169), [every subtest](workloads/gb5/result-2026-11-07.md)); the whole suite in 1 h 36 min at IPC 1.34 |
+| Geekbench 5.4.1, board, 2026-12-15 | **20** single-core (Integer 24, Crypto 2, Floating Point 15), **20** multi-core ([result 24913995](https://browser.geekbench.com/v5/cpu/24913995), [every subtest](workloads/gb5/result-2026-12-15.md)); the whole suite in 1 h 26 min at IPC 1.49 |
 | Geekbench 6.7.1, board (4 GiB), 2026-12-04 | **13** single-core, **13** multi-core ([result 19558590](https://browser.geekbench.com/v6/cpu/19558590), [every subtest](workloads/gb6/result-2026-12-04.md)); the whole suite in about 14 h 20 min, running `geekbench_rv64gcv` |
-| Memory, board, 2026-11-07 | a dependent load **3.0** cycles from the D$, **21.0** from the L2, 44.9 from DRAM with a second-level dTLB lookup (71.0 with a page walk); sequential reads 7.93 bytes a cycle in the D$, 3.71 from the L2, 2.88 from DRAM, writes 7.91, 5.64 and 5.21 (`tools/board/membench/summary.sh`, beside every Geekbench run) |
+| Memory, board, 2026-12-15 | a dependent load **3.1** cycles from the D$, **21.2** from the L2, 43.0 from DRAM with a second-level dTLB lookup (74.0 with a page walk); sequential reads 7.73 bytes a cycle in the D$, 3.71 from the L2, 3.38 from DRAM, writes 7.89, 5.71 and 5.04 (`tools/board/membench/summary.sh`, beside every Geekbench run) |
 | Dhrystone 2.1, the RTL in lockstep simulation, 2026-10-31 | **3.09** DMIPS/MHz: 184.2 cycles a run, DMIPS being runs a second over 1757 (riscv-tests' Dhrystone at `-O2` with the full `-march`; `make run B=dhrystone` in [workloads/rvbench](workloads/rvbench)); with an ideal frontend 3.58 (159.0 cycles, `make ideal B=dhrystone`): the frontend at 86% of ideal |
 | CoreMark 1.0, the RTL in lockstep simulation, 2026-10-31 | **5.51** CoreMark/MHz: 181,341 cycles an iteration, the standard 2K performance run's CRCs (`-O2` with the full `-march`; `make run B=coremark`); with an ideal frontend 6.96 (143,756 cycles): 79% |
 | `sha256sum` of a 30 MB file, board, 2026-11-07 | IPC 3.07 to 3.10 over three runs, 23 cycles per byte (`perf stat` on a tmpfs file; 1.56 to 1.63 and 43 on 2026-09-25) |
@@ -241,7 +241,7 @@ words. Ubuntu's NFS root runs through it.
 ## Performance
 
 Geekbench 5 on the board is the target metric: the scores above, with every subtest's rate
-in [workloads/gb5/result-2026-11-07.md](workloads/gb5/result-2026-11-07.md). The whole-run
+in [workloads/gb5/result-2026-12-15.md](workloads/gb5/result-2026-12-15.md). The whole-run
 IPC from `perf stat` is the number comparable across builds, and the subtest rates are what
 the scores follow.
 
