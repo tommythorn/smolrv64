@@ -35,7 +35,7 @@ case $0 in /tmp/*|"${TMPDIR:-/tmp}"/*) rm -f "$0" ;; esac
 R=$HOME/exp-results
 O="-o ControlMaster=no -o BatchMode=yes -o ConnectTimeout=20"
 M5_OPT="$O -o HostKeyAlias=192.168.1.110"; M5_IP=$(getent hosts M5.local | awk '{print $1; exit}')
-FM_OPT="$O"; FM_IP=$(getent hosts fastmac.local | awk '{print $1; exit}')   # DHCP: by name
+FM_OPT="$O -o HostKeyAlias=192.168.1.107"; FM_IP=$(getent hosts fastmac.local | awk '{print $1; exit}')   # DHCP: by name
 MC_OPT="$O"; MC_IP=192.168.1.166
 M5_ROOT=exp; FM_ROOT=/Volumes/tommy/exp; MC_ROOT=/scratch/tommy/exp          # M5's under its $HOME
 M5_CK='$HOME/gb5ck'; FM_CK=/Volumes/tommy/gb5ck; MC_CK=/scratch/tommy/gb5ck   # <ckpt>.ckpt, pi/ck/<n>.ckpt, sp/<n>.ckpt

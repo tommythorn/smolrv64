@@ -39,7 +39,7 @@ WL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "workloads")
 SETS = [os.path.join(WL, f) for f in ("gb5/simpoints.txt", "gbsp/gb6-simpoints.txt", "gbsp/gb7-simpoints.txt")]
 def points_file(runs):   # the set whose points the runs are (a point is named by its instret)
     def hits(f):
-        return sum(("sp" + l.split("\t")[4]) in runs for l in open(f) if l.startswith("point\t")) if os.path.exists(f) else 0
+        return sum(("sp" + l.rstrip("\n").split("\t")[4]) in runs for l in open(f) if l.startswith("point\t")) if os.path.exists(f) else 0
     return max(SETS, key=hits)
 def subtests(runs):   # {subtest: estimated cycles, or None when a point failed}, in the file's order
     rng, pts = {}, {}

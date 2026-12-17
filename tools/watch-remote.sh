@@ -19,7 +19,7 @@ end=$(( $(date +%s) + deadline )); fails=0; out=""; last=""
 while :; do
    case $host in
       M5)      dest="-o HostKeyAlias=192.168.1.110 $(getent hosts M5.local | awk '{print $1; exit}')" ;;
-      fastmac) dest=$(getent hosts fastmac.local | awk '{print $1; exit}') ;;
+      fastmac) dest="-o HostKeyAlias=192.168.1.107 $(getent hosts fastmac.local | awk '{print $1; exit}')" ;;
       mercury) dest=192.168.1.166 ;;
       *)       dest=$host ;;
    esac
