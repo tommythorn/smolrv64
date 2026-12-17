@@ -792,13 +792,14 @@ module csr_file
    wire        do_satp  = upd_valid & upd_is_csr & ~csr_illegal & csr_writes
                         & (upd_addr == SATP);
    // A CSR op does not drain: younger work runs while it waits for the head. A write that changes
-   // what younger ops already used refetches them too: the rounding mode (frm, fcsr) an FP op read
-   // at execute, and the enables (menvcfg, senvcfg, mstateen0) decode judged a CBO by and the
+   // what younger ops already used refetches them too: the rounding modes an FP op (frm, fcsr) and a
+   // fixed-point vector op (vxrm, vcsr) read at execute, and the enables (menvcfg, senvcfg, mstateen0) decode judged a CBO by and the
    // translation honours (PBMTE), and vstart, which decode cracks a vector instruction by. Rare
    // writes, at the cost of FS's refetch.
    wire        do_ctxw  = upd_valid & upd_is_csr & ~csr_illegal & csr_writes
-                        & ((upd_addr == FRM) | (upd_addr == FCSR) | (upd_addr == MENVCFG)
-                         | (upd_addr == SENVCFG) | (upd_addr == MSTATEEN0) | (upd_addr == VSTART));
+                        & ((upd_addr == FRM) | (upd_addr == FCSR) | (upd_addr == VXRM) | (upd_addr == VCSR)
+                         | (upd_addr == MENVCFG) | (upd_addr == SENVCFG) | (upd_addr == MSTATEEN0)
+                         | (upd_addr == VSTART));
 
    // A write that can make an interrupt deliverable -- a global enable (mstatus.MIE/SIE) rising with
    // something pending and enabled, or any write of mie/sie/mip/sip/mideleg -- refetches what

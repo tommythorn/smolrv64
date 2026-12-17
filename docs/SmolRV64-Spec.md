@@ -1297,7 +1297,9 @@ most 128 elements, e8 at LMUL 8), `vxsat`, `vxrm` and `vcsr` (their two fields a
 read-only `vl`, `vtype` (from the committed state: vl 0 and vill until `vset*` decodes) and
 `vlenb` (16). While VS is Off every vector CSR access is illegal; a write of `vstart`, `vxsat`,
 `vxrm` or `vcsr` sets VS Dirty, and a write that changes VS or `vstart` refetches what follows,
-as one that changes FS does. Directed test: `core/directed/vcsr.S`.
+as one that changes FS does. So does a write of `vxrm` or `vcsr`: the fixed-point ops read vxrm as
+they execute, as FP ops read frm, and a younger one may already have read the old mode (`do_ctxw`).
+Directed tests: `core/directed/vcsr.S`, `core/directed/vxrm.S`.
 
 **Cracking.** An instruction of several uops is cracked where the frontend's bundle register feeds
 the queue (`smolrv64_frontend`): each slot's uop count and the vector decode state before it are
