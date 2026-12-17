@@ -4,7 +4,7 @@
   tools/ckpt-stub.py <dir>.ckpt        # reads <dir>/state.txt, writes <dir>/stub.S, stub.bin, stub.hex
 
 The stub runs in M-mode from the boot SRAM (0x7000_0000) at reset and restores, in order: the
-devices over MMIO (CLINT, PLIC, UART), the CSRs, the FP state, mstatus with MIE = 0, MPP = the
+devices over MMIO (CLINT, PLIC, UART), the CSRs, the FP state, the vector state, mstatus with MIE = 0, MPP = the
 checkpoint's privilege and MPIE = its MIE, mepc = pc, then mtime, mcycle and minstret, then x1..x31
 from a table with x31 as the base (its own load last), and mret. The mret leaves mepc, MPP and MPIE
 different from the checkpoint's; below M-mode those are dead, because every way into M-mode is a
@@ -28,7 +28,9 @@ CSRS = [('satp', 0x180), ('stvec', 0x105), ('sepc', 0x141), ('scause', 0x142), (
        [(f'mhpmevent{i}', 0x320 + i) for i in range(3, 16)] + \
        [(f'mhpmcounter{i}', 0xB00 + i) for i in range(3, 16)]
 MSTATUS, MEPC, FCSR, MCYCLE, MINSTRET = 0x300, 0x341, 0x003, 0xB00, 0xB02
-MIE_BIT, MPIE_BIT, MPP_SHIFT, MPRV_BIT, FS_SHIFT = 1 << 3, 1 << 7, 11, 1 << 17, 13
+MIE_BIT, MPIE_BIT, MPP_SHIFT, MPRV_BIT, FS_SHIFT, VS_SHIFT = 1 << 3, 1 << 7, 11, 1 << 17, 13, 9
+VSTART, VCSR = 0x008, 0x00F
+VLENB = 16                                         # the core's VLEN 128 (docs/SmolRV64-Spec.md 7.v)
 
 def read_state(path):
     st = {}
@@ -46,7 +48,7 @@ def main():
         if k not in st: sys.exit(f'ckpt-stub: state.txt has no {k}')
     if st.get('mstatus', 0) & MPRV_BIT:
         sys.exit('ckpt-stub: mstatus.MPRV is set; the checkpoint is not quiescent')
-    tbl, code = [], []
+    tbl, vtbl, code = [], [], []
     def slot(v):                                   # a table entry; returns its byte offset
         tbl.append(v & (2**64 - 1)); return 8 * (len(tbl) - 1)
     def li(reg, v): code.append(f'  ld {reg}, {slot(v)}(x31)')
@@ -74,6 +76,19 @@ def main():
         if 'fcsr' in st: li('x30', st['fcsr']); code.append(f'  csrw {FCSR:#x}, x30')
         for i in range(32):
             if f'f{i}' in st: code.append(f'  fld f{i}, {slot(st[f"f{i}"])}(x31)')
+    # 3b. V: VS non-Off to allow the writes, then v0..v31 by whole-register loads (they ignore vtype and
+    # vl), vl and vtype by one vsetvl (AVL = vl, at most VLMAX under that vtype, so vl comes back exact;
+    # a vtype with vill set makes vill and vl = 0, as saved), then vstart and vcsr, which a vector load
+    # and the vsetvl would otherwise disturb
+    if 'vtype' in st:
+        if st.get('vlenb') != VLENB:
+            sys.exit(f'ckpt-stub: the checkpoint has vlenb {st.get("vlenb")}, the core {VLENB}')
+        code.append(f'  li x30, {3 << VS_SHIFT:#x}'); code.append('  csrs 0x300, x30')
+        for i in range(32):                        # from vtbl, past tbl: tbl's words stay in ld's reach
+            vtbl.append(st[f'v{i}']); code.append(f'  lla x29, vtbl+{16 * i}'); code.append(f'  vl1re8.v v{i}, (x29)')
+        li('x29', st['vl']); li('x30', st['vtype']); code.append('  vsetvl x0, x29, x30')
+        li('x30', st.get('vstart', 0)); code.append(f'  csrw {VSTART:#x}, x30')
+        li('x30', st.get('vcsr', 0)); code.append(f'  csrw {VCSR:#x}, x30')
     # 4. mstatus with MIE = 0, MPP = priv and MPIE = MIE, which the mret turns into priv and MIE
     ms = st.get('mstatus', 0)
     ms = ms & ~(MIE_BIT | MPIE_BIT | 3 << MPP_SHIFT) | st['priv'] << MPP_SHIFT | (MPIE_BIT if ms & MIE_BIT else 0)
@@ -91,10 +106,11 @@ def main():
         code.append(f'  ld x{i}, {slot(st.get(f"x{i}", 0))}(x31)')
     code.append('  mret')
     src = ['  .section .text', '  .globl _start', '_start:'] + code + \
-          ['  .balign 8', 'tbl:'] + [f'  .dword {v:#018x}' for v in tbl]
+          ['  .balign 8', 'tbl:'] + [f'  .dword {v:#018x}' for v in tbl] + \
+          ['vtbl:'] + [f'  .dword {v >> s & (1 << 64) - 1:#018x}' for v in vtbl for s in (0, 64)]
     S = os.path.join(d, 'stub.S'); elf = os.path.join(d, 'stub.elf'); b = os.path.join(d, 'stub.bin')
     open(S, 'w').write('\n'.join(src) + '\n')
-    subprocess.check_call([RV + 'gcc', '-nostdlib', '-march=rv64gc_zicsr', '-mabi=lp64d',
+    subprocess.check_call([RV + 'gcc', '-nostdlib', '-march=rv64gcv_zicsr', '-mabi=lp64d',
                            '-Wl,-Ttext=0x70000000', '-Wl,--build-id=none', '-o', elf, S])
     subprocess.check_call([RV + 'objcopy', '-O', 'binary', '-j', '.text', elf, b])
     data = open(b, 'rb').read()
