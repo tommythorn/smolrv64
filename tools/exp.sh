@@ -34,7 +34,7 @@ case $0 in /tmp/*|"${TMPDIR:-/tmp}"/*) rm -f "$0" ;; esac
 R=$HOME/exp-results
 O="-o ControlMaster=no -o BatchMode=yes -o ConnectTimeout=20"
 M5_OPT="$O -o HostKeyAlias=192.168.1.110"; M5_IP=$(getent hosts M5.local | awk '{print $1; exit}')
-FM_OPT="$O"; FM_IP=192.168.1.135
+FM_OPT="$O"; FM_IP=$(getent hosts fastmac.local | awk '{print $1; exit}')   # DHCP: by name
 MC_OPT="$O"; MC_IP=192.168.1.166
 M5_ROOT=exp; FM_ROOT=/Volumes/tommy/exp; MC_ROOT=/scratch/tommy/exp          # M5's under its $HOME
 M5_CK='$HOME/gb5ck'; FM_CK=/Volumes/tommy/gb5ck; MC_CK=/scratch/tommy/gb5ck   # <ckpt>.ckpt, pi/ck/<n>.ckpt, sp/<n>.ckpt
@@ -62,8 +62,11 @@ if [ "${SET:-}" = sp ]; then   # a point's checkpoint is sp/<instret>.ckpt; the 
    # is free of builds and two more for mercury when it answers
    mc_ok=0; ssh $MC_OPT -o ConnectTimeout=5 $MC_IP true 2>/dev/null && mc_ok=1
    [ $mc_ok = 1 ] || echo "exp $tag: mercury does not answer: its points go to the others"
-   pts() { awk -F'\t' -v h="$1" -v cf=$cf_ok -v mc=$mc_ok '$1 == "point" { k = n++ % (5 + 2*cf + 2*mc)
-              w = (k < 3) ? "fm" : (k < 5) ? "m5" : (cf && k < 7) ? "cf" : "mc"
+   m5_ok=0; [ -n "$M5_IP" ] && ssh $M5_OPT -o ConnectTimeout=5 $M5_IP true 2>/dev/null && m5_ok=1
+   [ $m5_ok = 1 ] || echo "exp $tag: M5 does not answer: its points go to the others"
+   pts() { awk -F'\t' -v h="$1" -v m5=$m5_ok -v cf=$cf_ok -v mc=$mc_ok '$1 == "point" { k = n++ % (3 + 2*m5 + 2*cf + 2*mc)
+              if (k < 3) w = "fm"; else { k -= 3
+                 if (m5 && k < 2) w = "m5"; else { if (m5) k -= 2; w = (cf && k < 2) ? "cf" : "mc" } }
               if (h == "all" || h == w) printf " sp%s:gb5:sp/%s", $5, $5 }' "$here/workloads/gb5/simpoints.txt"; }
    m5_runs="";  fm_runs=""
    case ${SP_HOSTS:-} in

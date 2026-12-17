@@ -11,7 +11,7 @@
 # prints its progress (a count of finished runs) keeps a slow host's job alive as long as it moves;
 # a probe that prints nothing until DONE gets the deadline from the start, about twice the run's
 # expected length.
-# <host> is M5 (resolved at every poll: its DHCP address moves), fastmac, mercury, or any ssh destination.
+# <host> is M5 or fastmac (resolved at every poll: their DHCP addresses move), mercury, or any ssh destination.
 #   tools/watch-remote.sh M5 'grep -q ALL-DONE ~/gb5ck/rc-run.out && echo DONE' 7200
 set -u
 host=${1:?host}; probe=${2:?probe}; deadline=${3:?deadline seconds}; poll=${4:-60}
@@ -19,7 +19,7 @@ end=$(( $(date +%s) + deadline )); fails=0; out=""; last=""
 while :; do
    case $host in
       M5)      dest="-o HostKeyAlias=192.168.1.110 $(getent hosts M5.local | awk '{print $1; exit}')" ;;
-      fastmac) dest=192.168.1.135 ;;
+      fastmac) dest=$(getent hosts fastmac.local | awk '{print $1; exit}') ;;
       mercury) dest=192.168.1.166 ;;
       *)       dest=$host ;;
    esac
