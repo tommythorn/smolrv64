@@ -68,16 +68,23 @@ m5_runs="boot60m:boot:60000000 dhry:rvb:dhrystone,$(tohost dhrystone) coremark:r
 fm_runs="nav:gb5:140000000000 html5:gb5:154500000000 sqlite:gb5:161000000000 pdf:gb5:171000000000 camera:gb5:202000000000"
 mc_runs="";  cf_runs=""
 if [ -n "${SET:-}" ]; then   # a point's checkpoint is <set>/<instret>.ckpt
-   # the points host $1 takes: of every five fastmac three and M5 two, two more for coffee when it
-   # is free of builds and two more for mercury when it answers
-   mc_ok=0; ssh $MC_OPT -o ConnectTimeout=5 $MC_IP true 2>/dev/null && mc_ok=1
-   [ $mc_ok = 1 ] || echo "exp $tag: mercury does not answer: its points go to the others"
-   m5_ok=0; [ -n "$M5_IP" ] && ssh $M5_OPT -o ConnectTimeout=5 $M5_IP true 2>/dev/null && m5_ok=1
-   [ $m5_ok = 1 ] || echo "exp $tag: M5 does not answer: its points go to the others"
-   pts() { awk -F'\t' -v h="$1" -v m5=$m5_ok -v cf=$cf_ok -v mc=$mc_ok -v set="$SET" -v kind=$SP_KIND '$1 == "point" { k = n++ % (3 + 2*m5 + 2*cf + 2*mc)
-              if (k < 3) w = "fm"; else { k -= 3
-                 if (m5 && k < 2) w = "m5"; else { if (m5) k -= 2; w = (cf && k < 2) ? "cf" : "mc" } }
-              if (h == "all" || h == w) printf " sp%s:%s:%s/%s", $5, kind, set, $5 }' "$here/$SP_FILE"; }
+   # a host takes points when it answers and holds every checkpoint file coffee holds (rsync puts
+   # a file in place only when it is whole, so a copy under way has files missing; a run's stub.*
+   # are its own); of each round fastmac takes three and M5, coffee (free of builds) and mercury two
+   ck_files="find . -type f ! -name '.*' ! -name 'stub.*' | LC_ALL=C sort | cksum"
+   want=$(cd "$CF_CK/$SET" && eval "$ck_files")
+   has() { [ "$(ssh -o ConnectTimeout=5 $1 $2 "cd $3/$SET && $ck_files" 2>/dev/null)" = "$want" ]; }
+   fm_ok=0; has "$FM_OPT" "$FM_IP" "$FM_CK" && fm_ok=1
+   m5_ok=0; [ -n "$M5_IP" ] && has "$M5_OPT" "$M5_IP" "$M5_CK" && m5_ok=1
+   mc_ok=0; has "$MC_OPT" "$MC_IP" "$MC_CK" && mc_ok=1
+   slots=""
+   for h in fm:3:fastmac m5:2:M5 cf:2:coffee mc:2:mercury; do IFS=: read w k name <<< "$h"; v=${w}_ok
+      if [ ${!v} = 1 ]; then for ((; k > 0; k--)); do slots="$slots $w"; done
+      else echo "exp $tag: $name is down, busy or without all of $SET: its points go to the others"; fi
+   done
+   [ -n "$slots" ] || { echo "exp $tag: no host can run $SET"; exit 1; }
+   pts() { awk -F'\t' -v h="$1" -v slots="$slots" -v set="$SET" -v kind=$SP_KIND 'BEGIN { ns = split(slots, s, " ") }
+              $1 == "point" { w = s[n++ % ns + 1]; if (h == "all" || h == w) printf " sp%s:%s:%s/%s", $5, kind, set, $5 }' "$here/$SP_FILE"; }
    m5_runs="";  fm_runs=""
    case ${SP_HOSTS:-} in
       mercury) mc_runs=$(pts all) ;;
