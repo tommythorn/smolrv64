@@ -964,6 +964,122 @@ module tb;
       if (!reset && meas && (td_k == 5'd23)) vc_c[vc_f] <= vc_c[vc_f] + 64'd1;
    end
 
+`ifndef SMOLRV64_FRING
+   // ---- TSFE-SIM: fe:icache's cycles under the trace cache, by why the cache handed nothing over.
+   // A cycle goes to the last trace-cache event since its last delivery: a redirect (resteer), its
+   // next-row loop guessing a row the lookup did not confirm or against its counter (row steer), or
+   // a miss (build); a delivery leaves only the rows' own rate (short rows). A build's cycle goes by
+   // what the fill waits on: the I$ filling a line (I$ miss), its answer (I$ wait), the fill's one
+   // instruction a cycle (decode), or, its row written, the cache's lookup of it (restart). A
+   // freeze (fence.i, a mapping change) withholds the cache whatever else happened.
+   // A short-rows cycle goes by the cache's state: a bundle the IR has not loaded yet (handover);
+   // the loop stopped at a row with no successor link and its restart's first row has not arrived
+   // (link); rows issued, none arrived (in flight); else other.
+   localparam [2:0] TF_SHORT = 3'd0, TF_RESTEER = 3'd1, TF_STEER = 3'd2, TF_BUILD = 3'd3;
+   localparam integer TF_N = 11;
+   reg  [63:0] tf_c [0:TF_N-1];
+   reg  [2:0]  tf_ev;
+   reg         tf_nl;                     // the next-row loop stopped at a row with no successor link
+   reg  [63:0] tf_sum;
+   integer     tfi;
+   initial begin for (tfi = 0; tfi < TF_N; tfi = tfi + 1) tf_c[tfi] = 64'd0; tf_ev = TF_SHORT; tf_nl = 1'b0; end
+   wire [$bits(dut.core.fe.u_ts.nsel)-1:0] tf_ns = dut.core.fe.u_ts.nsel;
+   wire [3:0]  tf_bk = dut.u_icache.st != 4'd0 ? 4'd3 : dut.core.fe.u_tf.out ? 4'd4
+                     : dut.core.fe.u_tf.busy ? 4'd5 : 4'd6;
+   wire [3:0]  tf_sh = dut.core.fe.dq_valid ? 4'd10 : tf_nl ? 4'd8
+                     : (|dut.core.fe.u_ts.sv) | dut.core.fe.u_ts.qd_v ? 4'd9 : 4'd0;
+   wire [3:0]  tf_k  = dut.core.fe.imem_freeze ? 4'd7 : tf_ev == TF_BUILD ? tf_bk
+                     : tf_ev == TF_SHORT ? tf_sh : {1'b0, tf_ev};
+   always @(posedge clk) begin
+      if (reset)                                                  tf_ev <= TF_SHORT;
+      else if (dut.core.fe.u_ts.lk_miss)                          tf_ev <= TF_BUILD;
+      else if (dut.core.fe.redirect)                              tf_ev <= TF_RESTEER;
+      else if (dut.core.fe.u_ts.squash | dut.core.fe.u_ts.ers)    tf_ev <= TF_STEER;
+      else if (dut.core.fe.dq_valid)                              tf_ev <= TF_SHORT;
+      if (reset | dut.core.fe.redirect | dut.core.fe.u_ts.pa)     tf_nl <= 1'b0;
+      else if (dut.core.fe.u_ts.iss & ~tf_ns[$bits(tf_ns)-1])     tf_nl <= 1'b1;
+      if (!reset && meas && (td_k == 5'd6)) tf_c[tf_k] <= tf_c[tf_k] + 64'd1;
+   end
+   // +ts_tags=<file>: the trace cache's tag traffic from reset, for replacement studies: "h <A> <key>" for a
+   // lookup hit, "f <set> <way> <key> <build cycles so far>" for a fill, "d <set> <way>" for a drop
+   // that writes, "s" for a scrub, "m" where the measured window starts
+   integer    tt_fd;
+   reg        tt_m;
+   reg [8*256-1:0] tt_f;
+   initial begin
+      tt_fd = 0;  tt_m = 1'b0;
+      if ($value$plusargs("ts_tags=%s", tt_f)) tt_fd = $fopen(tt_f, "w");
+   end
+   always @(posedge clk) if (tt_fd != 0 && !reset) begin
+      tt_m <= meas;
+      if (meas && !tt_m) $fwrite(tt_fd, "m\n");
+      if (dut.core.fe.u_ts.l1_v && (dut.core.fe.u_ts.h0 || dut.core.fe.u_ts.h1))
+         $fwrite(tt_fd, "h %0h %0h\n", dut.core.fe.u_ts.l1_a, dut.core.fe.u_ts.key);
+      if (dut.core.fe.u_ts.fw_en)
+         $fwrite(tt_fd, "f %0h %0d %0h %0d\n", dut.core.fe.u_ts.mp_set, dut.core.fe.u_ts.mp_way,
+                 dut.core.fe.u_ts.mp_key, tf_c[3] + tf_c[4] + tf_c[5] + tf_c[6]);
+      else if (!dut.core.fe.u_ts.scr && dut.core.fe.u_ts.inv_v)
+         $fwrite(tt_fd, "d %0h %0d\n", dut.core.fe.u_ts.inv_row[$bits(dut.core.fe.u_ts.inv_row)-1:1],
+                 dut.core.fe.u_ts.inv_row[0]);
+      if (dut.core.fe.u_ts.scrub) $fwrite(tt_fd, "s\n");
+   end
+   // Builds by path: a fill is right if its row's first instruction retires before a redirect (one to
+   // the row itself keeps it), wrong if a redirect comes first, skipped if a younger fill's row retires
+   // first (the trace cache steered past it); a build a redirect cuts short is abandoned. Each carries
+   // the build cycles since the last fill or abandoned build. +ts_tags logs a wrong or skipped fill as
+   // "x <set> <way>".
+   localparam integer WPN = 256;                   // a wrong path behind a DDR miss builds many
+   localparam integer WAW = 38, WRW = 14;          // a trace's address, a row: checked against the cache below
+   reg  [WAW-1:0] wp_a [0:WPN-1];
+   reg  [WRW-1:0] wp_r [0:WPN-1];
+   reg  [63:0]    wp_c [0:WPN-1];
+   reg  [63:0]    wp_bs, wp_n [0:3], wp_y [0:3];   // builds and their cycles: right, wrong, abandoned, skipped
+   integer        wp_k, wp_j, wp_q, wp_o, wp_m;
+   initial begin
+      wp_k = 0; wp_bs = 0; for (wp_j = 0; wp_j < 4; wp_j = wp_j + 1) begin wp_n[wp_j] = 0; wp_y[wp_j] = 0; end
+      if ($bits(dut.core.fe.u_ts.miss_a) != WAW || $bits(dut.core.fe.u_ts.mp_set) + 1 != WRW)
+         $fatal(1, "tb: the builds-by-path widths do not match the trace cache");
+   end
+   always @(posedge clk) if (!reset) begin
+      if (meas && td_k == 5'd6 && tf_k >= 4'd3 && tf_k <= 4'd6) wp_bs = wp_bs + 64'd1;
+      for (wp_j = 0; wp_j < `SMOLRV64_IW; wp_j = wp_j + 1)       // retirements, oldest first
+         if (retire[wp_j]) begin
+            wp_m = -1;
+            for (wp_q = wp_k - 1; wp_q >= 0; wp_q = wp_q - 1) if (dut.core.retire_pc[wp_j*40+1 +: WAW] == wp_a[wp_q]) wp_m = wp_q;
+            if (wp_m >= 0) begin                                 // right; the older ones were skipped
+               for (wp_q = 0; wp_q <= wp_m; wp_q = wp_q + 1) begin
+                  wp_o = wp_q == wp_m ? 0 : 3;
+                  if (meas) begin wp_n[wp_o] = wp_n[wp_o] + 64'd1; wp_y[wp_o] = wp_y[wp_o] + wp_c[wp_q]; end
+                  if (wp_o == 3 && tt_fd != 0) $fwrite(tt_fd, "x %0h %0d\n", wp_r[wp_q][WRW-1:1], wp_r[wp_q][0]);
+               end
+               for (wp_q = 0; wp_q + wp_m + 1 < wp_k; wp_q = wp_q + 1) begin
+                  wp_a[wp_q] = wp_a[wp_q+wp_m+1]; wp_r[wp_q] = wp_r[wp_q+wp_m+1]; wp_c[wp_q] = wp_c[wp_q+wp_m+1];
+               end
+               wp_k = wp_k - wp_m - 1;
+            end
+         end
+      if (dut.core.fe.u_ts.fw_en) begin
+         if (wp_k == WPN) $fatal(1, "tb: %0d fills wait for their first retirement", WPN);
+         wp_a[wp_k] = dut.core.fe.u_ts.miss_a;  wp_r[wp_k] = {dut.core.fe.u_ts.mp_set, dut.core.fe.u_ts.mp_way};
+         wp_c[wp_k] = wp_bs;  wp_bs = 64'd0;  wp_k = wp_k + 1;
+      end else if (dut.core.fe.redirect && dut.core.fe.u_ts.mp) begin
+         if (meas) begin wp_n[2] = wp_n[2] + 64'd1; wp_y[2] = wp_y[2] + wp_bs; end
+         wp_bs = 64'd0;
+      end
+      if (dut.core.fe.redirect) begin
+         wp_o = 0;
+         for (wp_q = 0; wp_q < wp_k; wp_q = wp_q + 1)
+            if (wp_a[wp_q] == dut.core.fe.redirect_pc[WAW:1]) begin
+               wp_a[wp_o] = wp_a[wp_q];  wp_r[wp_o] = wp_r[wp_q];  wp_c[wp_o] = wp_c[wp_q];  wp_o = wp_o + 1;
+            end else begin
+               if (meas) begin wp_n[1] = wp_n[1] + 64'd1; wp_y[1] = wp_y[1] + wp_c[wp_q]; end
+               if (tt_fd != 0) $fwrite(tt_fd, "x %0h %0d\n", wp_r[wp_q][WRW-1:1], wp_r[wp_q][0]);
+            end
+         wp_k = wp_o;
+      end
+   end
+`endif
+
    // ---- IQFULL-SIM: be:iq-full's cycles by the credit the queue head misses -------------
    // The scheduler credit the head needs: its lane's scheduler (cr_i[fe_hd_lane]), the head-op
    // register (cr_l), the FP queue (cr_f) or the divide credit (cr_div). An op can miss two (a
@@ -2300,6 +2416,15 @@ module tb;
       $display(" | bs:recover: drain=%0d sweep=%0d", rc_drain, rc_sweep);
       $display("VEC-SIM be:vec cycles: a vector op at the ROB head=%0d, a wait on a vector register=%0d, F holds a vector uop and the head waits for the FP queue=%0d",
                vc_c[0], vc_c[1], vc_c[2]);
+`ifndef SMOLRV64_FRING
+      tf_sum = 64'd0;
+      for (tfi = 0; tfi < TF_N; tfi = tfi + 1) tf_sum = tf_sum + tf_c[tfi];
+      if (tf_sum != td_cnt[6]) $fatal(1, "tb: TSFE-SIM counted %0d cycles, fe:icache has %0d", tf_sum, td_cnt[6]);
+      $display("TSFE-SIM fe:icache cycles: short-link=%0d short-flight=%0d short-handover=%0d short-other=%0d resteer=%0d row-steer=%0d build-icmiss=%0d build-icwait=%0d build-decode=%0d build-restart=%0d freeze=%0d",
+               tf_c[8], tf_c[9], tf_c[10], tf_c[0], tf_c[1], tf_c[2], tf_c[3], tf_c[4], tf_c[5], tf_c[6], tf_c[7]);
+      $display("TSFE-SIM builds by path: right=%0d (%0d cycles) wrong=%0d (%0d cycles) skipped=%0d (%0d cycles) abandoned=%0d (%0d cycles) | fills still waiting=%0d, cycles since the last build=%0d",
+               wp_n[0], wp_y[0], wp_n[1], wp_y[1], wp_n[3], wp_y[3], wp_n[2], wp_y[2], wp_k, wp_bs);
+`endif
       $display("SWEEP-SIM squashes=%0d dirty=%0d exact=%0d walk-only=%0d pick-cycles=%0d busy-cycles=%0d", dut.core.u_rename.sw_n, dut.core.u_rename.sw_d, dut.core.u_rename.sw_x, dut.core.u_rename.sw_w, dut.core.u_rename.sw_g, dut.core.u_rename.sw_c);
       $display("MEMDEP loads blocked only by unknown older store addresses: resolved clear=%0d (waited %0d cycles), resolved aliased=%0d (waited %0d cycles)",
                dut.core.u_sq.sp_clear, dut.core.u_sq.sp_clear_cyc, dut.core.u_sq.sp_alias, dut.core.u_sq.sp_alias_cyc);
