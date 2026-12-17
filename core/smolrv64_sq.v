@@ -453,6 +453,13 @@ module smolrv64_sq
       if (!reset && f_go && !(l_fwd[f_lix] && v[f_s] && dv[f_s] && conf[f_lix][f_s] && cov[f_lix][f_s]))
          $fatal(1, "smolrv64_sq: forward for load %0d from store %0d, not its forwarding store (fwd=%b v=%b dv=%b conf=%b cov=%b)",
                 f_lix, f_s, l_fwd[f_lix], v[f_s], dv[f_s], conf[f_lix][f_s], cov[f_lix][f_s]);
+   // every queued access has VA[11:0] = PA[11:0] (smolrv64_core m_qva): the overlap test and f_sbo read the VA's
+   always @(posedge clk) if (!reset) begin
+      if (a_v && a_tv && !a_flt && (a_va[11:0] != a_addr[11:0]))
+         $fatal(1, "smolrv64_sq: entry %0d fills with VA %h and PA %h: two page offsets", a_idx, a_va, a_addr);
+      if (w_v && !w_flt && (w_pa[11:0] != va[w_idx][11:0]))
+         $fatal(1, "smolrv64_sq: the walker's PA %h for entry %0d is at another page offset than its VA %h", w_pa, w_idx, va[w_idx]);
+   end
 
    // ---- disambiguation: does any live entry overlap this load? ----
    // A byte range is [addr, addr + (1<<size)). Two ranges overlap unless one ends at or

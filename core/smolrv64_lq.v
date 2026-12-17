@@ -658,6 +658,12 @@ module smolrv64_lq
          $fatal(1, "smolrv64_lq: the walker's answer for entry %0d is not for a live untranslated entry", w_idx);
       if (w_v & a_v & (a_idx == w_idx))
          $fatal(1, "smolrv64_lq: entry %0d filled and translated in one cycle", w_idx);
+      // every queued access has VA[11:0] = PA[11:0]: the store queue's overlap test and a forward's
+      // byte placement read page offsets (smolrv64_core m_qva)
+      if (a_v & a_tv & ~a_flt & (a_va[11:0] != a_pa[11:0]))
+         $fatal(1, "smolrv64_lq: entry %0d fills with VA %h and PA %h: two page offsets", a_idx, a_va, a_pa);
+      if (w_v & ~w_flt & (w_pa[11:0] != va[w_idx][11:0]))
+         $fatal(1, "smolrv64_lq: the walker's PA %h for entry %0d is at another page offset than its VA %h", w_pa, w_idx, va[w_idx]);
    end
 endmodule
 `default_nettype wire

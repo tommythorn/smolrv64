@@ -711,6 +711,11 @@ module smolrv64_core
    wire [3:0] m_vnb = m_vx[VXW-3 -: 4];          // its bytes (15: an element-wise access's own size)
    wire m_vnull = m_vacc & (m_vnb == 4'd0);
    localparam [PABITS-1:0] VNULL_PA = 'h8000_0000;
+   // THE VA THE QUEUES FILE AN ACCESS UNDER. Their overlap test and a forward's byte placement read page
+   // offsets and rest on VA[11:0] = PA[11:0] for every queued access (smolrv64_lq and smolrv64_sq assert it
+   // as addresses arrive). A null access reads VNULL_PA's doubleword, so it is filed at offset 0 of its
+   // own page, the offset of that read, and is a load or store of nothing there like any other.
+   wire [38:0] m_qva = m_vnull ? {m_addr[38:12], 12'h000} : m_addr[38:0];
    always @(posedge clk) if (!reset && (m_sq_fill | m_lq_fill) && (m_bare != m_bare_c))
       $fatal(1, "smolrv64_core: an access fills a queue in M the cycle the translation regime changes (bare %b -> %b)",
              m_bare, m_bare_c);
@@ -2083,7 +2088,7 @@ module smolrv64_core
       .uf_any(sq_uf_any), .ar(sa_v), .pk_v(sq_pk_v), .pk_idx(sq_pk_idx), .pk_seq(sq_pk_seq),
       .a_v(m_sq_fill), .a_idx(m_sq_tag),
       .a_addr(m_vnull ? VNULL_PA : m_vacc ? {lsu_xo_pa[PABITS-1:3], m_vx[7 +: 3]} : lsu_xo_pa),
-      .a_va(m_vacc ? {m_addr[38:3], m_vx[7 +: 3]} : m_addr[38:0]), .a_tv(lsu_xo_tv | lsu_xo_flt | m_vnull),
+      .a_va((m_vacc & ~m_vnull) ? {m_addr[38:3], m_vx[7 +: 3]} : m_qva), .a_tv(lsu_xo_tv | lsu_xo_flt | m_vnull),
       .a_flt(lsu_xo_flt & ~m_vnull), .a_fc(lsu_xo_fc), .a_nb((m_vacc & (m_vnb != 4'd15)) ? m_vnb : 4'd1 << m_mem_size),
       .a_unc(lsu_xo_unc & ~m_vnull), .a_mem(lsu_xo_mem | m_vnull), .r_v(sq_r_v), .r_preg(sq_r_preg), .r_data(prf_sq),
       .wb_v(wkv), .wb_preg(wkp), .wb_data({wb_fe, wb_ld, l_wbv}), .wb_dq({128'd0, l_qvalv}),
@@ -2095,7 +2100,7 @@ module smolrv64_core
       .l_off(lq_e_off), .l_size(lq_e_size), .l_tag(lq_e_tag), .l_av(lq_e_av),
       .l_wt(lq_e_wt), .l_acc(lq_e_acc), .l_unk_q(sq_l_unk_q), .l_viol(sq_l_viol), .l_arr_q(sq_l_arr_q), .l_res_c(sq_l_res_c), .l_res_a(sq_l_res_a),
       .l_fill(m_lq_fill), .l_fill_ix(m_lq_idx), .l_fill_go(m_lq_fill & lsu_xo_early), .l_cancel(sq_l_cancel),
-      .l_fill_off(m_addr[11:0]), .l_fill_size(m_mem_size), .l_fill_flt(lsu_xo_flt),
+      .l_fill_off(m_qva[11:0]), .l_fill_size(m_mem_size), .l_fill_flt(lsu_xo_flt),
       .l_fill_tv(lsu_xo_tv & ~lsu_xo_flt), .l_fill_pa(lsu_xo_pa),
       .l_block(sq_l_block_live), .l_block_q(lq_e_block), .l_older(sq_l_older),
       .ld_tag(lq_q_tag), .ld_older(sq_ld_older),
@@ -2201,7 +2206,7 @@ module smolrv64_core
       .d_pc(q_pc), .d_seq(q_seq),
       .d_ready(lq_d_ready), .d_bfree(lq_bfree), .d_bp(lq_bp), .d_idx(lq_d_idxv),
       .a_v(m_lq_fill), .a_sent(lsu_xo_early), .a_cancel(sq_l_cancel), .a_idx(m_lq_idx),
-      .a_pa(m_vnull ? VNULL_PA : lsu_xo_pa), .a_va(m_addr[38:0]), .a_tv(lsu_xo_tv | lsu_xo_flt | m_vnull),
+      .a_pa(m_vnull ? VNULL_PA : lsu_xo_pa), .a_va(m_qva), .a_tv(lsu_xo_tv | lsu_xo_flt | m_vnull),
       .a_flt(lsu_xo_flt & ~m_vnull), .a_fc(lsu_xo_fc),
       .a_size(m_mem_size),
       .a_signed(m_mem_signed), .a_fp(m_is_fp), .a_unc(lsu_xo_unc & ~m_vnull), .a_mem(lsu_xo_mem | m_vnull),

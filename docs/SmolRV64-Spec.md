@@ -1495,7 +1495,8 @@ writing the register's bytes the doubleword holds that are in the access. 5 * EM
 XH0 and the immediate, and writes them beside the address (`u_lx`, `u_sx`: a vector-access bit,
 the count, the first one's offset, its element); M fills **a null load** (no active byte)
 translated, with no fault, at the DRAM base, whose doubleword the packs ignore, so it touches no
-page of the access. A fault at doubleword k writes vstart with the element of its first active
+page of the access; the queues file it at offset 0 of its VA's page, the offset of that read
+(`m_qva`), so it keeps VA[11:0] = PA[11:0] as every queued access does. A fault at doubleword k writes vstart with the element of its first active
 byte and tval with that byte's address (`fve_l`, `fve_s` beside `fva_*`); every element before it
 is loaded, as elements start on doubleword boundaries for an element-aligned base (a misaligned
 one is loaded as well, the straddling element at vstart). The retry cracks the whole instruction
@@ -1512,7 +1513,7 @@ VH1 as rs3) into VH0, the first active byte at byte 0; the store writes its acti
 **byte count** at the first one's address (the store queue's entry and PA take that offset from the
 lane's side), its data VH0 named as rs3, which the store queue snoops as it does a plain store's rs2
 and which is no scheduler source, while rs2 is XH0, which the scheduler waits on. A null store
-(no active byte) fills translated at the DRAM base with a count of 0 and drains through the store
+(no active byte) fills translated at the DRAM base with a count of 0, filed as a null load is, and drains through the store
 register writing nothing. A fault writes vstart and tval as a load's does; the bytes before it are
 stored. Directed test: `core/directed/vse.S` (every destination compared whole against its
 expected image; a tail ending at an unmapped page; a page fault mid-register retried).
@@ -1810,7 +1811,8 @@ and `vlseg8e8.v` 145.1 (`vle8.v` 7.1).
     `tval`, the op's PC and seq, which each entry keeps from dispatch -- then loads the SYSQ as a
     trap from dispatch does, and fires through `sy_fire`, the one trap gate.
   - **The alias matrix compares page offsets,** VA[11:0] = PA[11:0], **narrowed a cycle later by
-    PA[19:12]** (`smolrv64_sq` THE PAGE BITS). No queued access crosses a page, so two in one page
+    PA[19:12]** (`smolrv64_sq` THE PAGE BITS). No queued access crosses a page and each has
+    VA[11:0] = PA[11:0] (both queues assert it as an address arrives), so two in one page
     compare exactly; synonyms share the offset, so they never miss each other; and the test runs
     the cycle the VA arrives, whatever the walker does. Each translated entry keeps the low 8 bits
     of its PA's page number, from M's lookup or the walker's answer; the cycle after, the entry's
