@@ -904,12 +904,16 @@ module tb;
    // redirect's cycle (td_dn), where every dispatching cycle is an ok:N, and in it (td_drd), where
    // the group is the wrong path the redirect squashes and the cycle is bs:redirect.
    reg [63:0] td_dn, td_drd;
+   // The uops the ROB commits in the window (td_ru): a cracked instruction retires several, so the
+   // slot-based top-down's retiring slots are these, not the retired instructions.
+   reg [63:0] td_ru;
    reg [63:0] td_sum, td_disp;        // the report's: cycles in a cause, the ok:N cycles' dispatches
    integer tdi;
-   initial begin for (tdi = 0; tdi < TD_N; tdi = tdi + 1) td_cnt[tdi] = 64'd0; td_dn = 64'd0; td_drd = 64'd0; end
+   initial begin for (tdi = 0; tdi < TD_N; tdi = tdi + 1) td_cnt[tdi] = 64'd0; td_dn = 64'd0; td_drd = 64'd0; td_ru = 64'd0; end
    always @(posedge clk) if (!reset && meas) begin
       if (td_k >= TD_N) $fatal(1, "tb: top-down cause td_k=%0d is outside the table (c=%0d)", td_k, c);
       td_cnt[td_k] <= td_cnt[td_k] + 64'd1;
+      td_ru <= td_ru + 64'($countones(dut.core.rc_v));
       if (dut.core.redirect) td_drd <= td_drd + 64'($countones(dut.core.s_takev));
       else                   td_dn  <= td_dn  + 64'($countones(dut.core.s_takev));
    end
@@ -2181,6 +2185,7 @@ module tb;
       end
       $display("TOPDOWN-SIM  %0s: %0d cycles counted of %0d; the ok:N cycles dispatch %0d instructions, the IR took %0d outside redirect cycles (and %0d wrong-path in them)",
                (td_sum == mc && td_disp == td_dn) ? "closed" : "NOT CLOSED", td_sum, mc, td_disp, td_dn, td_drd);
+      $display("TOPDOWN-SIM the window's retired uops=%0d (the ROB's commits; %0d instructions)", td_ru, mr);
       $display("RESTART-SIM redirects=%0d cycles from them to the first bundle into the fetch register=%0d", rl_n, rl_c);
       $write("FETCH-SIM cycles the bundle register takes a bundle=%0d is held=%0d | gets none:", fs_take, fs_held);
       for (tdi = 0; tdi < FK_N; tdi = tdi + 1) $write(" %0s=%0d", fetch_name(4'(tdi)), fs_cnt[tdi]);
