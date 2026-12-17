@@ -323,10 +323,12 @@ ideal-frontend study (`make ideal`) uses.
   then 4-7. A row that enters an empty FIFO is its head in the same cycle. Each uop carries its own details: the row's RAS pointer and its own path history (the
   row's, with the row's followed transfers before it folded in), so a redirect by any instruction
   restores the history it was predicted with.
-- **A redirect** squashes everything and looks its target up; a hit restarts the store from the tag
-  compare. The redirect's own cycle already loads the URAM's address with the target's row in the way
-  it last hit or was filled in (a 1 K x 2 table by A[9:0] xor A[21:12]): a hit in that way issues
-  at the compare, a cycle earlier. **A miss** starts the fill. A lookup compares the tags as its read cycle's write leaves
+- **A redirect** squashes everything and looks its target up. The redirect's own cycle already loads
+  the URAM's address with the target's row in the way it last hit or was filled in (a 1 K x 2 table
+  by A[9:0] xor A[21:12]): a hit in that way issues at the compare. A hit in another way restarts the
+  store a cycle later, from the lookup's registered answer, so the next-row loop's address never
+  waits on a select among the four ways' indices (the way was guessed right on 98% of GB7 HTML5's
+  redirect hits). **A miss** starts the fill. A lookup compares the tags as its read cycle's write leaves
   them: the fill's write in a redirect's cycle (the fill already writing when the redirect kills it),
   the scrub's last index or a drop may rewrite the entries it reads, and the write wins. Every row that
   enters the FIFO is checked against the address asked for (the restart's, or the confirming

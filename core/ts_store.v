@@ -294,11 +294,15 @@ module ts_store #(
    wire          idle   = sv == 0 && !qd_v && !cv;        // nothing issued or waiting to be
    wire          ex_act = ex_v && (squash || idle) && !redir;           // no row matched: act on ex
    wire          use_ex = ex_v && (squash || idle || pq);
-   wire          dr      = l1_v && l1_rd && l1_hit && !redir && !scr;   // a redirect's hit: restart at once
-   wire          g_ok    = g_q && dr && hw == g_w;        // ...in the way cur already holds: issue it now
-   wire          restart = (ex_act && ex_hit) || dr;
-   wire          rs_ld   = restart && !g_ok;              // a restart loads cur
-   wire [RB-1:0] rs_row  = dr ? {h_ix, hw} : ex_row;
+   // A REDIRECT'S HIT IN THE GUESSED WAY issues at once: cur already holds its row. A hit in another
+   // way goes on to ex like any lookup, and with cur stopped (cv_d, below) the loop is idle a cycle
+   // later, so ex restarts it from ex_row. The hit's own row, a select of the four ways' indices by
+   // the compare, then only loads a register; cur's next value sees one way's compare.
+   wire          dr      = l1_v && l1_rd && hit[g_w] && !redir && !scr;
+   wire          g_ok    = dr;                            // (l1_rd is g_q: both are the redirect, registered)
+   wire          restart = ex_act && ex_hit;
+   wire          rs_ld   = restart;                       // a restart loads cur
+   wire [RB-1:0] rs_row  = ex_row;
    wire          frs     = fw_en && !redir;               // the filled row: restart at it, trained
    wire          lk_miss = ex_act && !ex_hit;
 
@@ -487,7 +491,7 @@ module ts_store #(
       qd_v    <= !reset && ar_v && !sh[RS-1];
       qd_row  <= sp[RS-1];
       qd_a    <= q_a;
-      if (frs || restart) hd_a <= frs ? miss_a : dr ? l1_a : ex_a;
+      if (frs || restart || dr) hd_a <= frs ? miss_a : dr ? l1_a : ex_a;
       qd_e    <= a_e;
       miss    <= lk_miss;
       if (lk_miss) begin

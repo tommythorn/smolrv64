@@ -1936,7 +1936,8 @@ module tb;
    reg [63:0] tsw_n = 0, tsw_ok = 0;
    reg [63:0] tsw_w [0:3];
    initial for (tsl_k = 0; tsl_k < 4; tsl_k = tsl_k + 1) tsw_w[tsl_k] = 0;
-   always @(posedge clk) if (!reset && meas && dut.core.fe.u_ts.dr) begin
+   always @(posedge clk) if (!reset && meas && dut.core.fe.u_ts.l1_v && dut.core.fe.u_ts.l1_rd && dut.core.fe.u_ts.l1_hit
+                             && !dut.core.fe.u_ts.redir && !dut.core.fe.u_ts.scr) begin
       tsw_n  <= tsw_n + 1;
       tsw_ok <= tsw_ok + 64'(dut.core.fe.u_ts.g_ok);
       tsw_w[dut.core.fe.u_ts.hw] <= tsw_w[dut.core.fe.u_ts.hw] + 1;
