@@ -341,7 +341,9 @@ ideal-frontend study (`make ideal`) uses.
   to build the row after it. A fault past a row's first instruction ends the row before it; at its
   first instruction it is delivered as the fetch-fault op.
 - **Mapping changes and `fence.i`.** `fence.i`, `sfence.vma` and a `satp` write bump the epoch,
-  which misses every trace in one cycle; a privilege change alone does not (privilege is in the key).
+  which misses every trace in one cycle; a privilege change alone does not (privilege is in the key),
+  nor does the I$ invalidating itself when its own epoch wraps (every 256 mapping changes: it changes
+  no code).
   An `sfence.vma` of one address bumps it only if the fill translated in the mapping that covers it
   since the epoch last moved: the code filter, 256 bits, one per hashed region the fill translated in
   at its leaf's size (64 KiB at level 0, 2 MiB, 1 GiB), the address looked up at all three. When the

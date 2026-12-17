@@ -1942,6 +1942,29 @@ module tb;
       tsw_ok <= tsw_ok + 64'(dut.core.fe.u_ts.g_ok);
       tsw_w[dut.core.fe.u_ts.hw] <= tsw_w[dut.core.fe.u_ts.hw] + 1;
    end
+   // TS-SIM an sfence.vma of one address the code filter catches, by what the fill really translated
+   // since the epoch last moved: the address's own page, another page of a region the fill translated
+   // in (the filter's grain), or neither (another region's hash); and fence.i
+   bit        cf_pg [bit [26:0]];
+   bit        cf_rg [bit [28:0]];
+   reg [63:0] ts_cpg = 0, ts_crg = 0, ts_chs = 0, ts_fi = 0;
+   function automatic [28:0] cf_rk(input [1:0] lv, input [26:0] pg);   // a region: the leaf level and VA above it
+      cf_rk = {lv, lv == 2'd0 ? 27'(pg >> 4) : lv == 2'd1 ? 27'(pg >> 9) : 27'(pg >> 18)};
+   endfunction
+   always @(posedge clk) begin
+      if (reset || dut.core.fe.ts_bump) begin cf_pg.delete(); cf_rg.delete(); end
+      if (!reset && dut.core.fe.f_creq) begin
+         cf_pg[dut.core.fe.f_xa[37:11]] = 1'b1;
+         cf_rg[cf_rk(dut.core.fe.imem_xlvl, dut.core.fe.f_xa[37:11])] = 1'b1;
+      end
+      if (!reset && meas && dut.core.fe.ts_flush && dut.core.fe.ts_fpg && dut.core.fe.ts_cfh) begin
+         if (cf_pg.exists(dut.core.fe.ts_fva)) ts_cpg <= ts_cpg + 1;
+         else if (cf_rg.exists(cf_rk(2'd0, dut.core.fe.ts_fva)) || cf_rg.exists(cf_rk(2'd1, dut.core.fe.ts_fva))
+                  || cf_rg.exists(cf_rk(2'd2, dut.core.fe.ts_fva))) ts_crg <= ts_crg + 1;
+         else ts_chs <= ts_chs + 1;
+      end
+      if (!reset && meas && dut.core.ifence) ts_fi <= ts_fi + 1;
+   end
    reg [63:0] tsl_c [0:4];
    reg [2:0]  tsl_ev = 3'd0;
    reg        tsl_push = 1'b0;
@@ -2317,6 +2340,8 @@ module tb;
                ts_bn, ts_bu, ts_bs, ts_bl);
       $display("TS-SIM epochs: bumps=%0d | sfence.vma of one address: kept the store=%0d, in a filled region=%0d | TLB flushes: sfence.vma x0=%0d, of one address=%0d, satp=%0d | I$ busy=%0d",
                ts_bumps, ts_pgk, ts_pgb, ts_fx0, ts_fxa, ts_fsatp, ts_fic);
+      $display("TS-SIM code filter: the sfence's page was filled from=%0d, another page of its region=%0d, neither (a hash collision)=%0d | fence.i=%0d",
+               ts_cpg, ts_crg, ts_chs, ts_fi);
       $display("TS-SIM rows arrived / squashes after them, by the row's end: none=%0d/%0d br=%0d/%0d jal=%0d/%0d call=%0d/%0d jalr=%0d/%0d calli=%0d/%0d ret=%0d/%0d",
                ts_ark[0], ts_sqk[0], ts_ark[1], ts_sqk[1], ts_ark[2], ts_sqk[2], ts_ark[3], ts_sqk[3],
                ts_ark[4], ts_sqk[4], ts_ark[5], ts_sqk[5], ts_ark[6], ts_sqk[6]);

@@ -333,7 +333,7 @@ module smolrv64_core
       .irq_inject(irq_inject), .irq_taken(irq_taken), .fe_dq_valid(fe_dq_valid),
       .imem_addr(imem_va), .imem_xreq(immu_xreq), .imem_ipc(), .imem_pa(imem_addr), .imem_xlvl(immu_lvl),
       .imem_xlate_ok(immu_ready & ~immu_fault), .imem_freeze(ic_busy | imem_ctx_chg), .imem_flush(imem_cancel),
-      .ts_flush(ic_busy | mmu_flush_q), .ts_fpg(mmu_flush_q & mmu_fpg_q & ~ic_busy), .ts_fva(mmu_fva_q), .priv(mmu_priv),
+      .ts_flush(ifence_q | mmu_flush_q), .ts_fpg(mmu_flush_q & mmu_fpg_q & ~ifence_q), .ts_fva(mmu_fva_q), .priv(mmu_priv),
       .fe_avail(imem_avail), .fe_ok(imem_ok),
       .ic_req(ic_req), .ic_va(ic_va), .ic_pa(ic_pa), .ic_tag(ic_tag),
       .ic_ack(ic_ack), .ic_valid(ic_valid), .ic_data(ic_data), .ic_rtag(ic_rtag),
@@ -407,6 +407,11 @@ module smolrv64_core
    reg  [38:12] mmu_fva_q;               // ...this one
    initial     mmu_flush_q = 1'b0;
    always @(posedge clk) mmu_flush_q <= ~reset & mmu_flush;
+   // a fence.i, registered the same way: the trace cache's flush must meet the frontend's redirect
+   // (fe_red_q), the one thing that restarts it after a scrub
+   reg         ifence_q;
+   initial     ifence_q = 1'b0;
+   always @(posedge clk) ifence_q <= ~reset & ifence;
    wire [63:0] satp_fetch = (mmu_priv  == 2'd3) ? 64'd0 : mmu_satp;
    wire [63:0] satp_data  = (mmu_dpriv == 2'd3) ? 64'd0 : mmu_satp;
    // M's access is untranslated (M-mode, or satp Bare): the queues keep it beside the page for
