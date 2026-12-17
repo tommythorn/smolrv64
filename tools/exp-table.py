@@ -7,7 +7,8 @@ A run's log is <name>.log. The boot lockstep reports its retires at the cycle bo
 faster); a checkpoint slice reports the cycles its 50 M measured retires took (fewer is faster).
 A run that did not end with rc=0, or whose lockstep diverged, prints FAIL instead of a number.
 The SimPoint runs (SET=sp, named sp<checkpoint>) print as subtests instead: a subtest's cycles are
-its instructions times its points' CPIs weighted (workloads/gb5/simpoints.txt).
+its instructions times its points' CPIs weighted (workloads/gb5/simpoints.txt, or
+workloads/gbsp/gb6- or gb7-simpoints.txt: the file whose points the runs are).
 """
 import os, re, sys
 
@@ -34,10 +35,15 @@ def read(d):
         else: out[name] = ("?", None, True, 0)
     return out
 
-SP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "workloads", "gb5", "simpoints.txt")
+WL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "workloads")
+SETS = [os.path.join(WL, f) for f in ("gb5/simpoints.txt", "gbsp/gb6-simpoints.txt", "gbsp/gb7-simpoints.txt")]
+def points_file(runs):   # the set whose points the runs are (a point is named by its instret)
+    def hits(f):
+        return sum(("sp" + l.split("\t")[4]) in runs for l in open(f) if l.startswith("point\t")) if os.path.exists(f) else 0
+    return max(SETS, key=hits)
 def subtests(runs):   # {subtest: estimated cycles, or None when a point failed}, in the file's order
     rng, pts = {}, {}
-    for line in open(SP):
+    for line in open(points_file(runs)):
         f = line.rstrip("\n").split("\t")
         if f[0] == "range": rng[f[1]] = int(f[3]) - int(f[2])
         elif f[0] == "point": pts.setdefault(f[1], []).append((float(f[3]), "sp" + f[4]))

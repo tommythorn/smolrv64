@@ -7,6 +7,7 @@
 #   BASE=<tag> tools/exp.sh ...     # compare against another tag (default: main-<main's hash>)
 #   tools/exp.sh -t <tag> [<base>]  # print a finished experiment's table again
 #   SET=sp tools/exp.sh <tag> ...   # GB5's single-core section as SimPoints instead (fastmac, M5, mercury)
+#   SET=gb6sp|gb7sp tools/exp.sh ...   # Geekbench 6's or 7's (workloads/gbsp/<gb>-simpoints.txt, <ckpt dir>/<set>/)
 #   SP_HOSTS=mercury|fastmac|m5|coffee  # ...all of them on one host (the others busy)
 #   RUNS='pdf boot60m' tools/exp.sh <tag> ...   # only the named runs of the set
 #
@@ -40,7 +41,16 @@ M5_ROOT=exp; FM_ROOT=/Volumes/tommy/exp; MC_ROOT=/scratch/tommy/exp          # M
 M5_CK='$HOME/gb5ck'; FM_CK=/Volumes/tommy/gb5ck; MC_CK=/scratch/tommy/gb5ck   # <ckpt>.ckpt, pi/ck/<n>.ckpt, sp/<n>.ckpt
 CF_ROOT=$HOME/exp-runs; CF_CK=$HOME/gb5ck      # coffee itself, local, between builds
 cf_build() { ps -eo comm | grep -qx vivado || ps -eo args | grep -qE '[t]ools/gate\.sh|[b]oard-gate\.sh'; }   # a gate in any phase is a build
-cf_ok=0; [ "${SET:-}" = sp ] && ! cf_build && [ -d "$CF_CK/sp" ] && cf_ok=1
+# a SimPoint set: its points file, its checkpoints (<ckpt dir>/<set>/<instret>.ckpt) and its run kind
+# (the bench's memory: GB7's 4095 MiB need 4 GiB)
+case ${SET:-} in
+   sp)    SP_FILE=workloads/gb5/simpoints.txt;     SP_KIND=gb5 ;;
+   gb6sp) SP_FILE=workloads/gbsp/gb6-simpoints.txt; SP_KIND=gb5 ;;
+   gb7sp) SP_FILE=workloads/gbsp/gb7-simpoints.txt; SP_KIND=gb7 ;;
+   "")    ;;
+   *)     echo "exp: SET is sp, gb6sp or gb7sp, not $SET"; exit 1 ;;
+esac
+cf_ok=0; [ -n "${SET:-}" ] && ! cf_build && [ -d "$CF_CK/$SET" ] && cf_ok=1
 
 table() { python3 "$here/tools/exp-table.py" "$R/$1" ${2:+"$R/$2"}; }
 if [ "${1:-}" = "-t" ]; then table "${2:?tag}" "${3:-}"; exit; fi
@@ -57,17 +67,17 @@ tohost() { riscv64-linux-gnu-nm "$tree/workloads/rvbench/$1.elf" | awk '$3 == "t
 m5_runs="boot60m:boot:60000000 dhry:rvb:dhrystone,$(tohost dhrystone) coremark:rvb:coremark,$(tohost coremark) pi450:pi:450000000 pi700:pi:700000000 pi950:pi:950000000 pi1150:pi:1150000000"
 fm_runs="nav:gb5:140000000000 html5:gb5:154500000000 sqlite:gb5:161000000000 pdf:gb5:171000000000 camera:gb5:202000000000"
 mc_runs="";  cf_runs=""
-if [ "${SET:-}" = sp ]; then   # a point's checkpoint is sp/<instret>.ckpt; the points alternate between the two
+if [ -n "${SET:-}" ]; then   # a point's checkpoint is <set>/<instret>.ckpt
    # the points host $1 takes: of every five fastmac three and M5 two, two more for coffee when it
    # is free of builds and two more for mercury when it answers
    mc_ok=0; ssh $MC_OPT -o ConnectTimeout=5 $MC_IP true 2>/dev/null && mc_ok=1
    [ $mc_ok = 1 ] || echo "exp $tag: mercury does not answer: its points go to the others"
    m5_ok=0; [ -n "$M5_IP" ] && ssh $M5_OPT -o ConnectTimeout=5 $M5_IP true 2>/dev/null && m5_ok=1
    [ $m5_ok = 1 ] || echo "exp $tag: M5 does not answer: its points go to the others"
-   pts() { awk -F'\t' -v h="$1" -v m5=$m5_ok -v cf=$cf_ok -v mc=$mc_ok '$1 == "point" { k = n++ % (3 + 2*m5 + 2*cf + 2*mc)
+   pts() { awk -F'\t' -v h="$1" -v m5=$m5_ok -v cf=$cf_ok -v mc=$mc_ok -v set="$SET" -v kind=$SP_KIND '$1 == "point" { k = n++ % (3 + 2*m5 + 2*cf + 2*mc)
               if (k < 3) w = "fm"; else { k -= 3
                  if (m5 && k < 2) w = "m5"; else { if (m5) k -= 2; w = (cf && k < 2) ? "cf" : "mc" } }
-              if (h == "all" || h == w) printf " sp%s:gb5:sp/%s", $5, $5 }' "$here/workloads/gb5/simpoints.txt"; }
+              if (h == "all" || h == w) printf " sp%s:%s:%s/%s", $5, kind, set, $5 }' "$here/$SP_FILE"; }
    m5_runs="";  fm_runs=""
    case ${SP_HOSTS:-} in
       mercury) mc_runs=$(pts all) ;;
@@ -111,6 +121,7 @@ run() {   # <name> <kind> <arg>
                PLUSARGS="+tohost=${3#*,}" ./run-cosim-linux.sh ;;
       pi)   CKPT=$CK/pi/ck/$3.ckpt CYC=0 ./run-linux.sh +measure_from=20000000 +max_retires=70000000 ;;
       gb5)  CKPT=$CK/$3.ckpt MEM_LG2=31 CYC=0 ./run-linux.sh +measure_from=20000000 +max_retires=70000000 ;;
+      gb7)  CKPT=$CK/$3.ckpt MEM_LG2=32 CYC=0 ./run-linux.sh +measure_from=20000000 +max_retires=70000000 ;;
    esac > $O/$1.log 2>&1; echo "rc=$?" >> $O/$1.log
 }
 kind() {  # <kind> <name:arg ...>: the runs in parallel, J at a time; each runner books its memory
@@ -125,7 +136,7 @@ kind() {  # <kind> <name:arg ...>: the runs in parallel, J at a time; each runne
 }
 HEAD
    echo "T=$t; O=$o; CK=$ck; J=$j; mkdir -p \$O; cd \$T/core || exit 1"
-   for k in boot rvb pi gb5; do
+   for k in boot rvb pi gb5 gb7; do
       rs=""
       for r in "$@"; do IFS=: read n kk a <<< "$r"; [ "$kk" = "$k" ] && rs="$rs $n:$a"; done
       [ -n "$rs" ] && echo "kind $k$rs &"

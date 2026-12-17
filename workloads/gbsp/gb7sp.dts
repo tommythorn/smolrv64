@@ -1,0 +1,103 @@
+/dts-v1/;
+/* Geekbench 7 SimPoints: the board's ISA (workloads/ubuntu/ubuntu-nfs.dts), 4 GiB. simmerv-cli -i places the
+ * initramfs below the tree and writes its range into /chosen (workloads/gbsp/run.sh). */
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	compatible = "riscv-virtio";
+	model = "SmolRV64 Geekbench 7 SimPoints, 4 GiB";
+
+	chosen {
+		bootargs = "console=ttyS0 earlycon=sbi root=/dev/raw rw ignore_loglevel random.trust_bootloader=on";
+		stdout-path = "/uart@10000000";
+
+                /* Development-only static seed: replace with per-boot random bytes later. */
+                rng-seed = [
+                        6f 2c 91 7a 44 1e d3 b8
+                        0a cc 59 32 f4 81 25 9d
+                        e7 10 ba 6c 38 5f 02 c1
+                        93 d4 76 af 20 8b ee 41
+                        15 62 9a cd 57 03 b4 f8
+                        80 2d 11 6e a9 4c 73 05
+                        dc 37 f1 98 24 bb 60 0f
+                        4a e2 7d 36 c5 19 8c a0
+                ];
+	};
+
+	uart@10000000 {
+		interrupts = <10>;
+		interrupt-parent = <&plic>;
+		clock-frequency = <0x384000>;
+		reg = <0 0x10000000 0 0x100>;
+		compatible = "ns16550a";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		timebase-frequency = <100000>; /* 100 kHz */
+
+		cpu-map {
+
+			cluster0 {
+
+				core0 {
+					cpu = <&cpu0>;
+				};
+			};
+		};
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+			status = "okay";
+			compatible = "riscv";
+			riscv,isa = "rv64imafdcvsu_zicntr_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_zawrs_zfa_zfhmin_zba_zbb_zbs_zcb_zcmop_zicond_zicbom_zicbop_zicboz_zvbb_zvfhmin_zvkt_sscofpmf_ssnpm_supm_svpbmt";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "v",
+				"zicntr", "zicsr", "zifencei", "zihintntl", "zihintpause", "zihpm",
+				"zimop", "zawrs", "zfa", "zfhmin", "zba", "zbb", "zbs", "zcb", "zcmop", "zicond",
+				"zicbom", "zicbop", "zicboz", "zvbb", "zvfhmin", "zvkt",
+				"sscofpmf", "ssnpm", "supm", "svpbmt";
+			riscv,cbom-block-size = <64>;
+			riscv,cbop-block-size = <64>;
+			riscv,cboz-block-size = <64>;
+			mmu-type = "riscv,sv39";
+
+			cpu_intc: interrupt-controller {
+				#interrupt-cells = <1>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+			};
+		};
+	};
+
+	soc {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		compatible = "simple-bus";
+		ranges;
+
+		plic: interrupt-controller@c000000 {
+			riscv,ndev = <0x35>;
+			reg = <0 0xc000000 0 0x4000000>;
+			interrupts-extended = <&cpu_intc 11 &cpu_intc 9>;
+			interrupt-controller;
+			compatible = "riscv,plic0";
+			#interrupt-cells = <1>;
+			#address-cells = <0>;
+		};
+
+		clint@2000000 {
+			interrupts-extended = <&cpu_intc 3 &cpu_intc 7>;
+			reg = <0 0x2000000 0 0x10000>;
+			compatible = "riscv,clint0";
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0 0x80000000 0x0 0xfff00000>; // 4095 MiB: the DTB sits in the last MiB
+	};
+};
