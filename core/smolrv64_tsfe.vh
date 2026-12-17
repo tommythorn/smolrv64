@@ -3,7 +3,7 @@
    // the place of the fetch ring, fetch and the stream predictor. The store's rows, four instructions
    // at a time, are the bundles that enter the fetch register; everything from there on is unchanged.
    // Included in smolrv64_frontend's body.
-   localparam integer TVW = 38, TUW = 46, TSB = 13, TCW = 12;
+   localparam integer TVW = 38, TUW = 46, TRB = 14, TCW = 12;
    localparam [2:0]   TK_BR = 3'd1;
    localparam [31:0]  TS_IRQ = 32'h7F00_0073;              // fetch's interrupt pseudo-op (src/fetch.v)
    initial if (PCW != TVW + 2 || FW < 4 || DCR_HIT != 2)
@@ -69,14 +69,14 @@
    wire [4*11-1:0]   s_ughr;                             // each delivered uop's history before it
    wire [4*TUW-1:0]  s_uops;
    wire [1:0]        s_un1;
-   wire [TSB:0]      s_urow, s_invr;
+   wire [TRB-1:0]    s_urow, s_invr;
    wire              f_fw, f_creq, f_fault, f_fhi;
    wire              ts_err;                               // the store's delivered-address check
    wire              ts_fault = f_fault | ts_nc;           // the fault op: the fill's, or the target's
    wire              ts_fhi   = f_fhi & ~ts_nc;
    wire [8*TUW+4+2*TVW-1:0] f_fd;
    wire [TVW-4:0]    f_ca;
-   ts_store #(.RL(3), .SB(TSB), .VW(TVW), .CW(TCW), .UW(TUW), .PDW(PDW), .RASB(RASB)) u_ts
+   ts_store #(.RL(3), .RB(TRB), .VW(TVW), .CW(TCW), .UW(TUW), .PDW(PDW), .RASB(RASB)) u_ts
      (.clk(clk), .reset(reset), .ctx(ts_ctx), .scrub(ts_bump & (ts_ep == 8'hFF)),
       .redir(ts_kill | ts_rst_q), .redir_a(ts_ra), .redir_link(1'b0),
       .p_last(s_plast), .p_fh(s_pfh), .p_fk(s_pfk), .ar_v(s_ar), .a_kind(s_kind), .a_fall(s_fall), .a_tk(p_tk), .a_tgt(p_tgt),
@@ -92,7 +92,7 @@
 `ifndef SMOLRV64_TS_FJ
  `define SMOLRV64_TS_FJ 1         // jumps are followed; calls always end a trace
 `endif
-   ts_pred #(.VW(TVW), .PCW(PCW), .GHL(GHL), .RASB(RASB), .PDW(PDW), .RB(TSB + 1), .FB(`SMOLRV64_TS_FB)) u_tp
+   ts_pred #(.VW(TVW), .PCW(PCW), .GHL(GHL), .RASB(RASB), .PDW(PDW), .RB(TRB), .FB(`SMOLRV64_TS_FB)) u_tp
      (.clk(clk), .reset(reset), .p_last(s_plast), .p_fh(s_pfh), .p_fk(s_pfk), .a_v(s_ar), .a_kind(s_kind), .a_fall(s_fall),
       .a_tk(p_tk), .a_tgt(p_tgt), .a_pdet(p_pdet), .a_pre(p_pre), .rsp_nx(p_rsp), .undo(s_undo),
       .rollback(redirect), .rb_rsp(redirect_rsp), .rb_ghr(redirect_ghr), .f_a(f_ba), .f_tk(f_tk), .f_in(f_in), .f_fo(f_fo),

@@ -296,10 +296,19 @@ ideal-frontend study (`make ideal`) uses.
   neither let inside nor follow (§4.2), at a serialising, CSR, `fence.i` or illegal instruction, or at
   its page's end. A JAL that is not a call (`SMOLRV64_TS_FJ`) and a branch held strongly taken
   (`SMOLRV64_TS_FB`) are **followed**: the trace goes on at the target, in the same page.
-- **Geometry.** 8 K sets x 2 ways = 16 K rows of 448 bits in 28 URAM288 (under half the URAM
+- **Geometry.** 4 ways x 4 K = 16 K rows of 448 bits in 28 URAM288 (under half the URAM
   column; the L2 has the other half and is **1 MiB**, §9.2). A row is eight 46-bit uops (the kind,
   an end bit, the page offset, RVC, the raw 30 bits), n - 1, the taken successor's A and the row's
-  own A; decode rebuilds each instruction from its raw bits, so no decoded field is stored. The set is A's low 26 bits folded in half and the tag the rest, so a hit is exact.
+  own A; decode rebuilds each instruction from its raw bits, so no decoded field is stored. The
+  ways are **skewed**: way w indexes its 4 K entries with its own hash of A, A[11:0] xor A[23:12]
+  rotated left 3w xor A[35:24] rotated left 5w + 1, and the tag is A above bit 11, so a hit is exact
+  in every way; a row is {index, way}. **Replacement** is by 4-bit stamps, one per entry: a clock
+  (the top four bits of a fill count, a tick every 2 K fills) is written into the entry a lookup
+  hits or a fill writes, and a fill takes an empty candidate, else the one furthest behind the
+  clock (mod 16), the lowest way on a tie. Against the 8 K x 2 set-associative store with true LRU
+  it replaced (GB7's single-core SimPoints, 19 points of five subtests, simulated): Clang -4.5% cycles
+  (build cycles 19.6% -> 16.5% of them), HTML5 -0.37%, File Compression -0.24%, Text Processing
+  -0.13%, Navigation -0.03%.
 - **The next-row loop.** Each cycle the store issues one row to the URAM (3 cycles, the address
   register included). Block RAMs whose address register is the loop's own D input give the row's
   two successors (taken `pt`, not taken `pn`), a 2-bit direction counter `dc` that learns every
@@ -315,11 +324,11 @@ ideal-frontend study (`make ideal`) uses.
   row's, with the row's followed transfers before it folded in), so a redirect by any instruction
   restores the history it was predicted with.
 - **A redirect** squashes everything and looks its target up; a hit restarts the store from the tag
-  compare. The redirect's own cycle already loads the URAM's address with the target's set in the way
-  that set last hit or was filled in (a 1 K x 1 table by the set's low bits): a hit in that way issues
+  compare. The redirect's own cycle already loads the URAM's address with the target's row in the way
+  it last hit or was filled in (a 1 K x 2 table by A[9:0] xor A[21:12]): a hit in that way issues
   at the compare, a cycle earlier. **A miss** starts the fill. A lookup compares the tags as its read cycle's write leaves
   them: the fill's write in a redirect's cycle (the fill already writing when the redirect kills it),
-  the scrub's last set or a drop may rewrite the set it reads, and the write wins. Every row that
+  the scrub's last index or a drop may rewrite the entries it reads, and the write wins. Every row that
   enters the FIFO is checked against the address asked for (the restart's, or the confirming
   lookup's): the frontend's integrity bit 0 (§11.1).
 - **The fill** (`ts_fill`) builds one instruction a cycle with one decode slot (a followed
@@ -334,7 +343,7 @@ ideal-frontend study (`make ideal`) uses.
   An `sfence.vma` of one address bumps it only if the fill translated in the mapping that covers it
   since the epoch last moved: the code filter, 256 bits, one per hashed region the fill translated in
   at its leaf's size (64 KiB at level 0, 2 MiB, 1 GiB), the address looked up at all three. When the
-  epoch wraps, the store clears its tags, a set a cycle (8 K cycles), and a redirect waits for it.
+  epoch wraps, the store clears its tags, an index (in all four ways) a cycle (4 K cycles), and a redirect waits for it.
 
 ### 4.2 Prediction (`ts_pred`)
 
@@ -2448,8 +2457,8 @@ load or FP result.
 | array | module | shape | width | bits | storage |
 |---|---|---|---|---|---|
 | rows | `ts_store` (`xpm_memory_sdpram`) | 16 K | 448 | 7 340 032 | UltraRAM, 28 URAM288: eight 46-bit uops, n - 1, the taken successor's A, the row's A; read latency 3, the address register included |
-| `tag0`, `tag1` | `ts_store` | 2 x 8 K | 38 | 622 592 | block RAM: {valid, context 12, tag 25}, read at the lookup's set, written by the fill, the scrub or a drop |
-| `lru` | `ts_store` | 8 K | 1 | 8 192 | block RAM, the way to replace |
+| `way[w].tag` | `ts_store` | 4 x 4 K | 39 | 638 976 | block RAM: {valid, context 12, tag 26}, read at the lookup's index in each way, written by the fill, the scrub or a drop |
+| `way[w].st` | `ts_store` | 4 x 4 K | 4 | 65 536 | block RAM, the replacement stamps, written by the fill and by a lookup's hit |
 | `pt`, `pn`, `rret` | `ts_store` | 3 x 16 K | 15 | 737 280 | block RAM, {valid, row}: the taken and not-taken successors and a call row's row after its return, read at the next-row loop's D input |
 | `dc`, `rk` | `ts_store` | 2 x 16 K | 2 | 65 536 | block RAM, read beside `pt`: the direction counter (written at a row's arrival) and the row's end |
 | `fifo` | `ts_store` | 8 | 710 | 5 680 | distributed RAM, the delivery FIFO: {row, eight uops' histories, A, taken, target, the details, n - 1, the uops} |

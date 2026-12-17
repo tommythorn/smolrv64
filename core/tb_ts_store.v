@@ -1,6 +1,7 @@
 // tb_ts_store: the trace store (ts_store.v) against an oracle walking a random trace graph.
 //
-// NP traces are keyed by start addresses crowded into NS sets (so ways are evicted). Each has 1-8 uops
+// NP traces at random start addresses, in a store of 2^RB rows (RB=5 by default: 32 rows for the traces
+// and their companions, so ways are evicted all the time; run-ts-tb.sh also runs the shipping 14). Each has 1-8 uops
 // and ends in a JAL (its successor is the row's target), a conditional branch (taken: the target; not
 // taken: the fall-through, where a companion trace starts) or an indirect jump (the predictor's
 // target). The bench is the row predictor: it answers each arriving row from the oracle, and the
@@ -8,15 +9,15 @@
 // redirect advances, so the store's next-row predictions go stale and the confirm must restart them.
 // A miss is served as the core will: drain the store, check the missed address is the next trace,
 // fill it; the store looks it up again and delivers it. A redirect may meet the fill's write (the
-// core's redirect kills a fill already writing), to a trace of the filled one's set, whose way the
-// write may be taking. Random drops of a delivered trace's row and
+// core's redirect kills a fill already writing), to a trace whose index in the filled way is the
+// fill's, whose entry the write may be taking. Random drops of a delivered trace's row and
 // rare scrubs make more misses. Dispatch takes at random.
 // Every bundle delivered is checked against the oracle: address, uops, count, first and last; a first
 // half is taken to uop 4 when uop 3's end bit is set (random here), and the last carries the row's
 // prediction (taken, target, details).
 `timescale 1ns/1ps
-module tb;
-   localparam integer VW = 38, SB = 13, CW = 12, UW = 46, NU = 8, NP = 60, NS = 16, PDW = 32;
+module tb #(parameter integer RB = 5);
+   localparam integer VW = 38, CW = 12, UW = 46, NU = 8, NP = 60, PDW = 32, IB = RB - 2;
    localparam integer NT = 2 * NP;                        // the pool, and the companions at fall-throughs
    localparam integer UB = NU * UW;
    localparam [2:0]   K_BR = 3'd1, K_JAL = 3'd2, K_JALR = 3'd4;
@@ -24,7 +25,7 @@ module tb;
    always #5 clk = !clk;
 
    reg              redir = 0, fw_en = 0, u_take = 0, scrub = 0, inv_v = 0;
-   reg  [SB:0]      inv_row = 0;
+   reg  [RB-1:0]    inv_row = 0;
    reg              a_tk;
    reg  [VW-1:0]    a_tgt;
    reg  [PDW-1:0]   a_pdet;
@@ -40,9 +41,9 @@ module tb;
    wire [2:0]       p_fk;
    wire [4*UW-1:0]  u_uops;
    wire [1:0]       u_n1;
-   wire [SB:0]      u_row;
+   wire [RB-1:0]    u_row;
    wire [PDW-1:0]   u_pdet;
-   ts_store #(.SB(SB), .VW(VW), .CW(CW), .UW(UW), .NU(NU), .PDW(PDW)) dut (
+   ts_store #(.RB(RB), .VW(VW), .CW(CW), .UW(UW), .NU(NU), .PDW(PDW)) dut (
       .clk(clk), .reset(reset), .ctx(12'h5a3), .scrub(scrub),
       .redir(redir), .redir_a(redir_a), .redir_link(1'b0),
       .p_last(p_last), .p_fh(p_fh), .p_fk(p_fk), .ar_v(ar_v), .a_kind(a_kind), .a_fall(a_fall), .a_tk(a_tk), .a_tgt(a_tgt), .a_pdet(a_pdet), .a_ghr(a_ghr),
@@ -97,17 +98,19 @@ module tb;
       r[UB+4+VW +: VW] = A[t];
       row_of = r;
    endfunction
-   integer t, j, c;
+   integer t, j, c, rj;
    reg [63:0] h;
-   reg [SB-1:0] pool [0:NS-1];
+   // way w's index of A, written out again from the store's description
+   function automatic [IB-1:0] ixf(input integer w, input [VW-1:0] a);
+      reg [IB-1:0] y, z; integer ry, rz;
+      y = a[2*IB-1:IB]; z = a[3*IB-1:2*IB]; ry = (3 * w) % IB; rz = (5 * w + 1) % IB;
+      ixf = a[IB-1:0] ^ IB'((y << ry) | (y >> (IB - ry))) ^ IB'((z << rz) | (z >> (IB - rz)));
+   endfunction
    initial begin
-      for (t = 0; t < NS; t = t + 1) pool[t] = SB'(mix(64'(t + 1000)));
       for (t = 0; t < NT; t = t + 1) begin
          h = mix(64'(t + 7));
          if (t < NP) begin
-            // set_of(A) = A[SB-1:0] ^ A[2SB-1:SB]: choose the tag, then the low bits that land in the pool
-            A[t][VW-1:SB] = h[VW-SB-1:0];
-            A[t][SB-1:0]  = pool[t % NS] ^ A[t][2*SB-1:SB];
+            A[t] = h[VW-1:0];
             kd[t] = h[61:60] == 0 ? K_JAL : h[61:60] == 1 ? K_JALR : K_BR;
          end else kd[t] = K_JAL;                           // a companion jumps back into the pool
          n[t]  = int'(h[50:48]) + 1;
@@ -185,8 +188,10 @@ module tb;
             if (half != 0) fail("a miss in the middle of a trace");
             fw_en = 1; fw_data = row_of(cur_t); state = 0;
             if (rnd % 4 == 0) begin
-               // NS * (NP / NS) pool traces share each set: one of the filled one's (any, for a companion)
-               nx = cur_t % NS + NS * (rnd / 4 % (NP / NS));
+               // a trace whose entry in the filled way is the one the fill writes, if there is one
+               nx = rnd / 4 % NT;
+               for (rj = 0; rj < NT; rj = rj + 1)
+                  if (ixf(int'(dut.mp_way), A[(rj + rnd / 4) % NT]) == dut.mp_ix) nx = (rj + rnd / 4) % NT;
                epoch = epoch + 1; cur_t = nx; half = 0;
                redir = 1; redir_a = A[cur_t]; redirs = redirs + 1; races = races + 1;
             end

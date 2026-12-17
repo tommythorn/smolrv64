@@ -1,11 +1,16 @@
 `default_nettype none
 // ts_store: the trace store's read side, fill write and delivery (docs/PLAN-2026-12-08-trace-cache.md,
-// "The POR's store in RTL" and "Integration"). 2-way set-associative blocks of eight uops, one block
+// "The POR's store in RTL" and "Integration"). 4-way skewed-associative blocks of eight uops, one block
 // per URAM row, tags read in sequence with the rows.
 //
 // A trace is keyed by its start address A (VA[38:1], halfwords) and the context ctx (the epoch,
-// privilege, FS and VS off). Set = A[SB-1:0] ^ A[2SB-1:SB], tag = A[VW-1:SB]: the pair gives A back,
-// so a tag hit is exact. Its row is {set, way}.
+// privilege, FS and VS off). Way w indexes its own 2^IB entries with its own hash of A, ix(w, A) =
+// A[IB-1:0] ^ rotl(A[2IB-1:IB], 3w) ^ rotl(A[3IB-1:2IB], 5w+1), and tags A[VW-1:IB]: index and tag give
+// A back in every way, so a tag hit is exact. Its row is {index, way}.
+//
+// Replacement: a 4-bit stamp per entry, the clock (a fill count's top four bits, a tick every eighth
+// of the rows filled) as of the entry's last hit or fill. A fill takes an empty candidate, else the
+// one furthest behind the clock (mod 16), the lowest way on a tie.
 //
 // A row (448 bits): NU uops of UW bits, then n-1 (3), a spare bit, the taken successor's A (VW: a
 // branch's or a JAL's target), and the row's own A (VW). A uop is {kind, last, page offset, RVC, the
@@ -35,13 +40,13 @@
 //
 // A redirect squashes everything and looks its address up; with nothing in flight, a hit restarts
 // the store from the tag compare, a cycle before any other lookup's answer. The redirect's own cycle
-// already loads cur with the address's set in the way it last hit (wg): a hit there issues at the
-// compare, a cycle earlier. A miss stops the store and reports the
+// already loads cur with the address's row in the way it last hit or was filled in (wg): a hit there
+// issues at the compare, a cycle earlier. A miss stops the store and reports the
 // address; the fill builds the row and writes it (fw_en), and the store restarts at that row.
 // scrub clears every tag (the epoch wrapped); a redirect meanwhile waits for it.
 module ts_store #(
    parameter integer RL  = 3,      // URAM read latency, address register included
-   parameter integer SB  = 13,     // set bits: 8 K sets x 2 ways = 16 K rows
+   parameter integer RB  = 14,     // row bits: 4 ways x 4 K = 16 K rows
    parameter integer VW  = 38,     // a trace's start address: VA[38:1]
    parameter integer CW  = 12,     // context: the epoch, privilege, FS and VS off
    parameter integer UW  = 46,     // uop bits
@@ -72,7 +77,7 @@ module ts_store #(
    output wire               undo,          // the row that arrived last cycle did not stand
    input  wire [RASB-1:0]    ras_sp,        // ts_pred's return stack pointer, next cycle
    input  wire               inv_v,         // drop the trace in this row
-   input  wire [SB:0]        inv_row,
+   input  wire [RB-1:0]      inv_row,
    // a miss: the store waits for the fill or a redirect
    output reg                miss,
    output reg  [VW-1:0]      miss_a,
@@ -87,7 +92,7 @@ module ts_store #(
    output wire               u_first,       // uops 0-3 of a trace
    output wire               u_last,        // the trace's last uops
    output wire [VW-1:0]      u_a,           // the trace's start address
-   output wire [SB:0]        u_row,         // ...its row
+   output wire [RB-1:0]      u_row,         // ...its row
    output wire               u_tk,          // the bundle's last instruction is predicted to leave the sequence...
    output wire [VW-1:0]      u_tgt,         // ...to here
    output wire [PDW-1:0]     u_pdet,        // the trace's last instruction's details
@@ -95,8 +100,8 @@ module ts_store #(
    input  wire               u_take,
    output reg                err            // a row went to the FIFO for an address its lookup did not ask for
 );
-   localparam integer TG = VW - SB;                       // tag bits
-   localparam integer RB = SB + 1;                        // row bits: {set, way}
+   localparam integer IB = RB - 2;                        // index bits, in each of the four ways
+   localparam integer TG = VW - IB;                       // tag bits
    localparam integer EW = 1 + CW + TG;                   // a tag entry: {valid, ctx, tag}
    localparam integer UB = NU * UW;                       // 368
    localparam integer RW = UB + 4 + 2 * VW;               // a row: 448
@@ -109,8 +114,18 @@ module ts_store #(
       cls = kd == K_CALLD || kd == K_CALLI ? C_CALL : kd == K_RET ? C_RET : C_OTH;
    endfunction
 
-   /* verilator lint_off UNUSEDSIGNAL */   // the set is the low 2*SB bits folded; the tag holds all of them
-   function [SB-1:0] set_of(input [VW-1:0] a); set_of = a[SB-1:0] ^ a[2*SB-1:SB]; endfunction
+   function [IB-1:0] rotl(input [IB-1:0] v, input integer r);
+      rotl = r % IB == 0 ? v : (v << (r % IB)) | (v >> (IB - r % IB));
+   endfunction
+   /* verilator lint_off UNUSEDSIGNAL */   // the index folds the low 3*IB bits; the tag holds all above IB
+   function [IB-1:0] ix(input integer w, input [VW-1:0] a);
+      ix = a[IB-1:0] ^ rotl(a[2*IB-1:IB], 3 * w) ^ rotl(a[3*IB-1:2*IB], 5 * w + 1);
+   endfunction
+   // the redirect's way guess table's index
+   function [9:0] wg_ix(input [VW-1:0] a); wg_ix = a[9:0] ^ a[21:12]; endfunction
+   function [IB-1:0] ix_sel(input [1:0] w, input [VW-1:0] a);
+      ix_sel = w[1] ? (w[0] ? ix(3, a) : ix(2, a)) : (w[0] ? ix(1, a) : ix(0, a));
+   endfunction
    /* verilator lint_on UNUSEDSIGNAL */
 
    // ---- the row's fields: at P (the URAM's data) and at arrival (q) ----
@@ -200,44 +215,65 @@ module ts_store #(
    reg           l1_d, ex_d, mp_d;                        // ...and its direction (taken)
    reg  [RB:0]   l1_call;                                 // a return row's call row (from the row stack)
    reg  [RB-1:0] last_fill;
-   (* ram_style = "block" *) reg [EW-1:0] tag0 [0:(1 << SB) - 1];
-   (* ram_style = "block" *) reg [EW-1:0] tag1 [0:(1 << SB) - 1];
-   (* ram_style = "block" *) reg          lru  [0:(1 << SB) - 1];   // the way to replace
-   reg  [EW-1:0] e0, e1;
-   reg           e_lru;
-   // the way a set last hit or was filled in, by the set's low WB bits: the redirect's guess
+   // the way a redirect's address last hit or was filled in, by wg_ix: the redirect's guess
    localparam integer WB = 10;
-   (* ram_style = "distributed" *) reg wg_t [0:(1 << WB) - 1];
-   wire [SB-1:0] r_set = set_of(redir_a);
-   wire          wg    = wg_t[r_set[WB-1:0]];
-   reg           g_q, g_w;                                // cur holds the redirect's set in way g_w
+   (* ram_style = "distributed" *) reg [1:0] wg_t [0:(1 << WB) - 1];
+   wire [1:0]    wg    = wg_t[wg_ix(redir_a)];
+   wire [IB-1:0] r_ix0 = ix(0, redir_a), r_ix1 = ix(1, redir_a), r_ix2 = ix(2, redir_a), r_ix3 = ix(3, redir_a);
+   wire [IB-1:0] r_ix  = wg[1] ? (wg[0] ? r_ix3 : r_ix2) : (wg[0] ? r_ix1 : r_ix0);
+   reg           g_q;                                     // cur holds the redirect's row in way g_w
+   reg  [1:0]    g_w;
    integer z;
-   initial for (z = 0; z < (1 << SB); z = z + 1) begin tag0[z] = {EW{1'b0}}; tag1[z] = {EW{1'b0}}; lru[z] = 1'b0; end
-   initial for (z = 0; z < (1 << WB); z = z + 1) wg_t[z] = 1'b0;
-   always @(posedge clk) begin
-      e0    <= tag0[set_of(l0_a)];
-      e1    <= tag1[set_of(l0_a)];
-      e_lru <= lru[set_of(l0_a)];
-   end
+   initial for (z = 0; z < (1 << WB); z = z + 1) wg_t[z] = 2'd0;
+   // the replacement clock: a tick every 2^(RB-3) fills
+   reg  [RB:0]   fcnt;
+   wire [3:0]    tclk = fcnt[RB:RB-3];
    // The compare sees the tags as the read's own cycle leaves them: a fill meeting a redirect, the
-   // scrub's last set or a drop writes the set the lookup reads, and the write wins.
-   wire          tw0, tw1;                                // the tag writes (below)
-   wire [SB-1:0] tw_s;
+   // scrub's last index or a drop writes an entry the lookup reads, and the write wins. A stamp read
+   // misses its read cycle's stamp writes: that costs only the choice of victim.
+   wire [3:0]    tw;                                      // the tag writes (below), by way
+   wire [IB-1:0] tw_ix;
    wire [EW-1:0] tw_d;
-   reg           w0, w1;
-   reg  [SB-1:0] w_s;
+   reg  [3:0]    w_w;
+   reg  [IB-1:0] w_ix;
    reg  [EW-1:0] w_d;
-   always @(posedge clk) begin w0 <= tw0; w1 <= tw1; w_s <= tw_s; w_d <= tw_d; end
-   wire          ws  = w_s == set_of(l1_a);
-   wire          b0  = w0 && ws, b1 = w1 && ws;           // the way the write replaced
-   wire [EW-1:0] key = {1'b1, ctx, l1_a[VW-1:SB]};
+   always @(posedge clk) begin w_w <= tw; w_ix <= tw_ix; w_d <= tw_d; end
+   wire [EW-1:0] key = {1'b1, ctx, l1_a[VW-1:IB]};
    wire          wk  = w_d == key;
-   wire          h0  = b0 ? wk : e0 == key;
-   wire          h1  = b1 ? wk : e1 == key;
-   wire          vic = !(b0 ? w_d[EW-1] : e0[EW-1]) ? 1'b0 : !(b1 ? w_d[EW-1] : e1[EW-1]) ? 1'b1 : e_lru;
+   wire [3:0]    sw;                                      // the stamp writes, by way
+   wire [4*IB-1:0] sw_ix;
+   wire [4*IB-1:0] l1_ix;                                 // the lookup's index in each way
+   wire [3:0]    hit, l1_ev;                              // a way hits; its entry is valid
+   wire [15:0]   l1_age;                                  // each way's entry's age
+   genvar gw;
+   generate for (gw = 0; gw < 4; gw = gw + 1) begin : way
+      (* ram_style = "block" *) reg [EW-1:0] tag [0:(1 << IB) - 1];
+      (* ram_style = "block" *) reg [3:0]    st  [0:(1 << IB) - 1];   // the stamps
+      reg  [EW-1:0] e;
+      reg  [3:0]    es;
+      integer zw;
+      initial for (zw = 0; zw < (1 << IB); zw = zw + 1) begin tag[zw] = {EW{1'b0}}; st[zw] = 4'd0; end
+      always @(posedge clk) begin
+         e  <= tag[ix(gw, l0_a)];
+         es <= st[ix(gw, l0_a)];
+      end
+      always @(posedge clk) if (tw[gw]) tag[tw_ix] <= tw_d;
+      always @(posedge clk) if (sw[gw]) st[sw_ix[gw*IB +: IB]] <= tclk;
+      assign l1_ix[gw*IB +: IB] = ix(gw, l1_a);
+      wire   b = w_w[gw] && w_ix == ix(gw, l1_a);          // the write replaced this way's entry
+      assign hit[gw]   = b ? wk : e == key;
+      assign l1_ev[gw] = b ? w_d[EW-1] : e[EW-1];
+      assign l1_age[gw*4 +: 4] = b ? 4'd0 : tclk - es;
+   end endgenerate
+   wire [1:0]    hw    = {hit[2] || hit[3], hit[1] || hit[3]};   // the way that hit
+   wire [IB-1:0] h_ix  = (l1_ix[0 +: IB] & {IB{hit[0]}}) | (l1_ix[IB +: IB] & {IB{hit[1]}})
+                       | (l1_ix[2*IB +: IB] & {IB{hit[2]}}) | (l1_ix[3*IB +: IB] & {IB{hit[3]}});
+   wire          l1_hit = hit != 4'd0;
 
    // ex: the lookup's answer, waiting for the row it confirms (or for nothing to be in flight)
-   reg           ex_v, ex_hit, ex_train, ex_vic;
+   reg           ex_v, ex_hit, ex_train;
+   reg  [3:0]    ex_ev;                                   // the candidates: valid...
+   reg  [15:0]   ex_age;                                  // ...and their ages
    reg  [VW-1:0] ex_a;
    reg  [RB-1:0] ex_row, ex_prev;
    reg  [1:0]    ex_pk;
@@ -258,23 +294,30 @@ module ts_store #(
    wire          idle   = sv == 0 && !qd_v && !cv;        // nothing issued or waiting to be
    wire          ex_act = ex_v && (squash || idle) && !redir;           // no row matched: act on ex
    wire          use_ex = ex_v && (squash || idle || pq);
-   wire          dr      = l1_v && l1_rd && (h0 || h1) && !redir && !scr;   // a redirect's hit: restart at once
-   wire          g_ok    = g_q && dr && h1 == g_w;        // ...in the way cur already holds: issue it now
+   wire          dr      = l1_v && l1_rd && l1_hit && !redir && !scr;   // a redirect's hit: restart at once
+   wire          g_ok    = g_q && dr && hw == g_w;        // ...in the way cur already holds: issue it now
    wire          restart = (ex_act && ex_hit) || dr;
    wire          rs_ld   = restart && !g_ok;              // a restart loads cur
-   wire [RB-1:0] rs_row  = dr ? {set_of(l1_a), h1} : ex_row;
+   wire [RB-1:0] rs_row  = dr ? {h_ix, hw} : ex_row;
    wire          frs     = fw_en && !redir;               // the filled row: restart at it, trained
    wire          lk_miss = ex_act && !ex_hit;
 
    // the fill's row and its tag
    reg           mp;                                      // a miss waits for its fill
-   reg  [SB-1:0] mp_set;
+   reg  [IB-1:0] mp_ix;
    reg  [EW-1:0] mp_key;
-   reg           mp_way, mp_train;
+   reg  [1:0]    mp_way;
+   reg           mp_train;
    reg  [RB-1:0] mp_prev;
    reg  [1:0]    mp_pk;
    reg  [RB:0]   mp_call;
-   wire [RB-1:0] fw_row = {mp_set, mp_way};
+   wire [RB-1:0] fw_row = {mp_ix, mp_way};
+   // the victim: the first empty candidate, else the oldest, the lowest way on a tie
+   wire [3:0]    a0 = ex_age[3:0], a1 = ex_age[7:4], a2 = ex_age[11:8], a3 = ex_age[15:12];
+   wire [1:0]    v01 = a1 > a0 ? 2'd1 : 2'd0, v23 = a3 > a2 ? 2'd3 : 2'd2;
+   wire [3:0]    m01 = a1 > a0 ? a1 : a0, m23 = a3 > a2 ? a3 : a2;
+   wire [1:0]    vic = !ex_ev[0] ? 2'd0 : !ex_ev[1] ? 2'd1 : !ex_ev[2] ? 2'd2 : !ex_ev[3] ? 2'd3
+                     : m23 > m01 ? v23 : v01;
 
    wire [2:0]    fw_n1 = fw_data[UB+2:UB];                // the filled row's last uop
    wire [UW-1:0] fw_lu = fw_data[fw_n1 * UW +: UW];
@@ -305,7 +348,7 @@ module ts_store #(
    wire          credit = {{(31-FB){1'b0}}, f_cnt} + inflight + {31'd0, qd_v} < FD;
    wire          g_new  = redir && !scr;                  // a redirect's guess loads cur
    wire          iss    = cv && credit && !squash && !redir && !er_q && (!g_q || g_ok);
-   wire [RB-1:0] cur_d  = frs ? fw_row : rs_ld ? rs_row : ers ? er_row : g_new ? {r_set, wg} : iss ? nsel[RB-1:0] : cur;
+   wire [RB-1:0] cur_d  = frs ? fw_row : rs_ld ? rs_row : ers ? er_row : g_new ? {r_ix, wg} : iss ? nsel[RB-1:0] : cur;
    wire          cv_d   = frs || rs_ld || ers || g_new
                        || (cv && !squash && !redir && !er_q && (!g_q || g_ok) && !(iss && !nsel[RB]));
    always @(posedge clk) begin
@@ -400,14 +443,14 @@ module ts_store #(
    assign qp_d = qp[RL-2];
 `endif
 
-   // ---- the scrub: every set's tags cleared, a set a cycle; a redirect meanwhile waits ----
-   reg  [SB-1:0] scr_set;
-   wire          scr_end = scr && scr_set == {SB{1'b1}};
+   // ---- the scrub: every tag cleared, an index (in all four ways) a cycle; a redirect meanwhile waits ----
+   reg  [IB-1:0] scr_ix;
+   wire          scr_end = scr && scr_ix == {IB{1'b1}};
    always @(posedge clk) begin
       if (reset) begin scr <= 1'b0; pend <= 1'b0; end
       else begin
-         if (scrub) begin scr <= 1'b1; scr_set <= {SB{1'b0}}; end
-         else if (scr) begin scr <= !scr_end; scr_set <= scr_set + 1'b1; end
+         if (scrub) begin scr <= 1'b1; scr_ix <= {IB{1'b0}}; end
+         else if (scr) begin scr <= !scr_end; scr_ix <= scr_ix + 1'b1; end
          // the scrub's own redirect (it comes with one: nothing else restarts the store) and any later
          // one wait for its end
          if ((scrub || scr) && redir) begin pend <= 1'b1; pend_a <= redir_a; end
@@ -430,9 +473,10 @@ module ts_store #(
       if (reset || redir || squash || use_ex || scr) ex_v <= 1'b0;
       if (l1_v && !redir && !squash && !scr && !dr) begin
          ex_v     <= 1'b1;
-         ex_hit   <= h0 || h1;
-         ex_row   <= {set_of(l1_a), h1};
-         ex_vic   <= vic;
+         ex_hit   <= l1_hit;
+         ex_row   <= {h_ix, hw};
+         ex_ev    <= l1_ev;
+         ex_age   <= l1_age;
          ex_a     <= l1_a;
          ex_train <= l1_train;
          ex_prev  <= l1_prev;
@@ -448,9 +492,9 @@ module ts_store #(
       miss    <= lk_miss;
       if (lk_miss) begin
          miss_a <= ex_a;
-         mp_set <= set_of(ex_a);
-         mp_key <= {1'b1, ctx, ex_a[VW-1:SB]};
-         mp_way <= ex_vic;
+         mp_ix  <= ix_sel(vic, ex_a);
+         mp_key <= {1'b1, ctx, ex_a[VW-1:IB]};
+         mp_way <= vic;
          mp_train <= ex_train;
          mp_prev  <= ex_prev;
          mp_pk    <= ex_pk;
@@ -460,19 +504,24 @@ module ts_store #(
       mp <= !reset && !redir && !scr && (lk_miss || (mp && !fw_en));
       if (fw_en) last_fill <= fw_row;
       if (fw_en && !mp) $fatal(1, "ts_store: a fill with no miss waiting for it");
+      if (!reset && l1_v && (hit & (hit - 4'd1)) != 4'd0) $fatal(1, "ts_store: %h hit in more than one way (%b)", l1_a, hit);
+      fcnt <= reset ? {(RB+1){1'b0}} : fcnt + {{RB{1'b0}}, fw_en};
    end
-   // one write port each: the fill, else the scrub, else an inside branch's drop
-   assign        tw0  = fw_en ? !mp_way : scr || (inv_v && !inv_row[0]);
-   assign        tw1  = fw_en ?  mp_way : scr || (inv_v &&  inv_row[0]);
-   assign        tw_s = fw_en ? mp_set : scr ? scr_set : inv_row[RB-1:1];
-   assign        tw_d = fw_en ? mp_key : {EW{1'b0}};
-   always @(posedge clk) if (tw0) tag0[tw_s] <= tw_d;
-   always @(posedge clk) if (tw1) tag1[tw_s] <= tw_d;
-   wire          lru_we = fw_en || (l1_v && (h0 || h1));
-   wire [SB-1:0] lru_ix = fw_en ? mp_set : set_of(l1_a);
-   wire          lru_d  = fw_en ? !mp_way : !h1;
-   always @(posedge clk) if (lru_we) lru[lru_ix] <= lru_d;
-   always @(posedge clk) if (lru_we) wg_t[lru_ix[WB-1:0]] <= !lru_d;
+   // one tag write port each: the fill, else the scrub (every way), else an inside branch's drop
+   wire [3:0]    fw_w = 4'd1 << mp_way;
+   assign        tw    = fw_en ? fw_w : scr ? 4'hf : inv_v ? 4'd1 << inv_row[1:0] : 4'd0;
+   assign        tw_ix = fw_en ? mp_ix : scr ? scr_ix : inv_row[RB-1:2];
+   assign        tw_d  = fw_en ? mp_key : {EW{1'b0}};
+   // a stamp write: the fill's entry, else the entry the lookup hit
+   wire [3:0]    l1_h  = l1_v ? hit : 4'd0;
+   assign        sw    = (fw_en ? fw_w : 4'd0) | l1_h;
+   genvar gs;
+   generate for (gs = 0; gs < 4; gs = gs + 1) begin : swix
+      assign sw_ix[gs*IB +: IB] = fw_en && fw_w[gs] ? mp_ix : l1_ix[gs*IB +: IB];
+   end endgenerate
+   // the redirect's guess learns the way of every fill and every hit
+   wire          wg_we = fw_en || l1_h != 4'd0;
+   always @(posedge clk) if (wg_we) wg_t[fw_en ? wg_ix(miss_a) : wg_ix(l1_a)] <= fw_en ? mp_way : hw;
    // training: the predecessor's successor row in its direction, at a restart or a fill; a return row's also teaches its
    // call row whenever its successor is known (the row stack learns even while the successors serve)
    wire          pw_en  = fw_en ? mp_train : ex_act && ex_hit && ex_train;

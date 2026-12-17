@@ -116,9 +116,8 @@ g_sb[*].mem x4 : the DMA port's read slots, a memory per beat position in a half
 # fetch ring and the stream predictor in its place, the @SMOLRV64_FRING lines) -------------------
 # In place of the fetch ring and the stream predictor: the queues' banks that remain are four.
 @!SMOLRV64_FRING bank[*].mem x24 : (at FW 4) the training queue's payload, the F FIFO, spl_ld, spl_st, the SQ's seq
-@!SMOLRV64_FRING tag0  : the store's tags, way 0, 8 K x 38 -- read at the lookup's address, written by the fill, scrub or drop
-@!SMOLRV64_FRING tag1  : the store's tags, way 1
-@!SMOLRV64_FRING lru   : the store's replacement bit, 8 K x 1
+@!SMOLRV64_FRING way[*].tag x4 : the store's tags, a 4 K x 39 per skewed way -- read at the lookup's index in that way, written by the fill, scrub or drop
+@!SMOLRV64_FRING way[*].st x4  : the store's replacement stamps, a 4 K x 4 per way -- read beside the tags, written by the fill and a lookup's hit
 @!SMOLRV64_FRING pt    : the next-row loop's taken successor, 16 K x 15 -- read at cur's D input, the loop
 @!SMOLRV64_FRING pn    : the next-row loop's not-taken successor, 16 K x 15 -- read beside pt
 @!SMOLRV64_FRING dc    : the next-row loop's direction counter, 16 K x 2 -- read beside pt, written at arrival

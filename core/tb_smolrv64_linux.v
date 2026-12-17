@@ -1001,7 +1001,7 @@ module tb;
       if (!reset && meas && (td_k == 5'd6)) tf_c[tf_k] <= tf_c[tf_k] + 64'd1;
    end
    // +ts_tags=<file>: the trace cache's tag traffic from reset, for replacement studies: "h <A> <key>" for a
-   // lookup hit, "f <set> <way> <key> <build cycles so far>" for a fill, "d <set> <way>" for a drop
+   // lookup hit, "f <index> <way> <key> <build cycles so far>" for a fill (the index is that way's), "d <index> <way>" for a drop
    // that writes, "s" for a scrub, "m" where the measured window starts
    integer    tt_fd;
    reg        tt_m;
@@ -1013,21 +1013,21 @@ module tb;
    always @(posedge clk) if (tt_fd != 0 && !reset) begin
       tt_m <= meas;
       if (meas && !tt_m) $fwrite(tt_fd, "m\n");
-      if (dut.core.fe.u_ts.l1_v && (dut.core.fe.u_ts.h0 || dut.core.fe.u_ts.h1))
+      if (dut.core.fe.u_ts.l1_v && dut.core.fe.u_ts.l1_hit)
          $fwrite(tt_fd, "h %0h %0h\n", dut.core.fe.u_ts.l1_a, dut.core.fe.u_ts.key);
       if (dut.core.fe.u_ts.fw_en)
-         $fwrite(tt_fd, "f %0h %0d %0h %0d\n", dut.core.fe.u_ts.mp_set, dut.core.fe.u_ts.mp_way,
+         $fwrite(tt_fd, "f %0h %0d %0h %0d\n", dut.core.fe.u_ts.mp_ix, dut.core.fe.u_ts.mp_way,
                  dut.core.fe.u_ts.mp_key, tf_c[3] + tf_c[4] + tf_c[5] + tf_c[6]);
       else if (!dut.core.fe.u_ts.scr && dut.core.fe.u_ts.inv_v)
-         $fwrite(tt_fd, "d %0h %0d\n", dut.core.fe.u_ts.inv_row[$bits(dut.core.fe.u_ts.inv_row)-1:1],
-                 dut.core.fe.u_ts.inv_row[0]);
+         $fwrite(tt_fd, "d %0h %0d\n", dut.core.fe.u_ts.inv_row[$bits(dut.core.fe.u_ts.inv_row)-1:2],
+                 dut.core.fe.u_ts.inv_row[1:0]);
       if (dut.core.fe.u_ts.scrub) $fwrite(tt_fd, "s\n");
    end
    // Builds by path: a fill is right if its row's first instruction retires before a redirect (one to
    // the row itself keeps it), wrong if a redirect comes first, skipped if a younger fill's row retires
    // first (the trace cache steered past it); a build a redirect cuts short is abandoned. Each carries
    // the build cycles since the last fill or abandoned build. +ts_tags logs a wrong or skipped fill as
-   // "x <set> <way>".
+   // "x <index> <way>".
    localparam integer WPN = 256;                   // a wrong path behind a DDR miss builds many
    localparam integer WAW = 38, WRW = 14;          // a trace's address, a row: checked against the cache below
    reg  [WAW-1:0] wp_a [0:WPN-1];
@@ -1037,7 +1037,7 @@ module tb;
    integer        wp_k, wp_j, wp_q, wp_o, wp_m;
    initial begin
       wp_k = 0; wp_bs = 0; for (wp_j = 0; wp_j < 4; wp_j = wp_j + 1) begin wp_n[wp_j] = 0; wp_y[wp_j] = 0; end
-      if ($bits(dut.core.fe.u_ts.miss_a) != WAW || $bits(dut.core.fe.u_ts.mp_set) + 1 != WRW)
+      if ($bits(dut.core.fe.u_ts.miss_a) != WAW || $bits(dut.core.fe.u_ts.mp_ix) + 2 != WRW)
          $fatal(1, "tb: the builds-by-path widths do not match the trace cache");
    end
    always @(posedge clk) if (!reset) begin
@@ -1050,7 +1050,7 @@ module tb;
                for (wp_q = 0; wp_q <= wp_m; wp_q = wp_q + 1) begin
                   wp_o = wp_q == wp_m ? 0 : 3;
                   if (meas) begin wp_n[wp_o] = wp_n[wp_o] + 64'd1; wp_y[wp_o] = wp_y[wp_o] + wp_c[wp_q]; end
-                  if (wp_o == 3 && tt_fd != 0) $fwrite(tt_fd, "x %0h %0d\n", wp_r[wp_q][WRW-1:1], wp_r[wp_q][0]);
+                  if (wp_o == 3 && tt_fd != 0) $fwrite(tt_fd, "x %0h %0d\n", wp_r[wp_q][WRW-1:2], wp_r[wp_q][1:0]);
                end
                for (wp_q = 0; wp_q + wp_m + 1 < wp_k; wp_q = wp_q + 1) begin
                   wp_a[wp_q] = wp_a[wp_q+wp_m+1]; wp_r[wp_q] = wp_r[wp_q+wp_m+1]; wp_c[wp_q] = wp_c[wp_q+wp_m+1];
@@ -1060,7 +1060,7 @@ module tb;
          end
       if (dut.core.fe.u_ts.fw_en) begin
          if (wp_k == WPN) $fatal(1, "tb: %0d fills wait for their first retirement", WPN);
-         wp_a[wp_k] = dut.core.fe.u_ts.miss_a;  wp_r[wp_k] = {dut.core.fe.u_ts.mp_set, dut.core.fe.u_ts.mp_way};
+         wp_a[wp_k] = dut.core.fe.u_ts.miss_a;  wp_r[wp_k] = {dut.core.fe.u_ts.mp_ix, dut.core.fe.u_ts.mp_way};
          wp_c[wp_k] = wp_bs;  wp_bs = 64'd0;  wp_k = wp_k + 1;
       end else if (dut.core.fe.redirect && dut.core.fe.u_ts.mp) begin
          if (meas) begin wp_n[2] = wp_n[2] + 64'd1; wp_y[2] = wp_y[2] + wp_bs; end
@@ -1073,7 +1073,7 @@ module tb;
                wp_a[wp_o] = wp_a[wp_q];  wp_r[wp_o] = wp_r[wp_q];  wp_c[wp_o] = wp_c[wp_q];  wp_o = wp_o + 1;
             end else begin
                if (meas) begin wp_n[1] = wp_n[1] + 64'd1; wp_y[1] = wp_y[1] + wp_c[wp_q]; end
-               if (tt_fd != 0) $fwrite(tt_fd, "x %0h %0d\n", wp_r[wp_q][WRW-1:1], wp_r[wp_q][0]);
+               if (tt_fd != 0) $fwrite(tt_fd, "x %0h %0d\n", wp_r[wp_q][WRW-1:2], wp_r[wp_q][1:0]);
             end
          wp_k = wp_o;
       end
@@ -1931,20 +1931,15 @@ module tb;
    // event (a redirect, a squash at the confirm, an early restart, a fill's restart) until a bundle of
    // a row the FIFO took after it enters the fetch register; after that it is the loop's own gap
    integer    tsl_k;
-   // TS-SIM a redirect's hit by way, and two guesses of it: the set's MRU way (the LRU bit read with the
-   // tags) and a 1 K table of the last way hit or filled, indexed by the set's low bits (readable in the
-   // redirect's own cycle)
-   reg [63:0] tsw_h1 = 0, tsw_mru = 0, tsw_tab = 0, tsw_n = 0;
-   reg        tsw_t [0:1023];
-   initial for (tsl_k = 0; tsl_k < 1024; tsl_k = tsl_k + 1) tsw_t[tsl_k] = 1'b0;
-   always @(posedge clk) begin
-      if (dut.core.fe.u_ts.lru_we) tsw_t[dut.core.fe.u_ts.lru_ix[9:0]] <= !dut.core.fe.u_ts.lru_d;
-      if (!reset && meas && dut.core.fe.u_ts.dr) begin
-         tsw_n   <= tsw_n + 1;
-         tsw_h1  <= tsw_h1 + 64'(dut.core.fe.u_ts.h1);
-         tsw_mru <= tsw_mru + 64'(!dut.core.fe.u_ts.e_lru == dut.core.fe.u_ts.h1);
-         tsw_tab <= tsw_tab + 64'(tsw_t[dut.core.fe.u_ts.l1_a[9:0] ^ dut.core.fe.u_ts.l1_a[22:13]] == dut.core.fe.u_ts.h1);
-      end
+   // TS-SIM a redirect's hit by way, and the way guess's record (the table of the last way hit or
+   // filled, read in the redirect's own cycle)
+   reg [63:0] tsw_n = 0, tsw_ok = 0;
+   reg [63:0] tsw_w [0:3];
+   initial for (tsl_k = 0; tsl_k < 4; tsl_k = tsl_k + 1) tsw_w[tsl_k] = 0;
+   always @(posedge clk) if (!reset && meas && dut.core.fe.u_ts.dr) begin
+      tsw_n  <= tsw_n + 1;
+      tsw_ok <= tsw_ok + 64'(dut.core.fe.u_ts.g_ok);
+      tsw_w[dut.core.fe.u_ts.hw] <= tsw_w[dut.core.fe.u_ts.hw] + 1;
    end
    reg [63:0] tsl_c [0:4];
    reg [2:0]  tsl_ev = 3'd0;
@@ -2071,18 +2066,19 @@ module tb;
       longint res, rows;
       bit [575:0] r;
       bit [127:0] key;
-      int set, w, j, ew, vw, sb;
-      ew = dut.core.fe.u_ts.EW;  vw = dut.core.fe.u_ts.VW;  sb = dut.core.fe.u_ts.SB;
+      int ix, w, j, ew, vw, ib;
+      ew = dut.core.fe.u_ts.EW;  vw = dut.core.fe.u_ts.VW;  ib = dut.core.fe.u_ts.IB;
       res = 0; rows = 0;
-      for (set = 0; set < (1 << sb); set = set + 1)
-         for (w = 0; w < 2; w = w + 1) begin
-            key = 128'(w == 0 ? dut.core.fe.u_ts.tag0[set] : dut.core.fe.u_ts.tag1[set]);
+      for (ix = 0; ix < (1 << ib); ix = ix + 1)
+         for (w = 0; w < 4; w = w + 1) begin
+            key = 128'(w == 0 ? dut.core.fe.u_ts.way[0].tag[ix] : w == 1 ? dut.core.fe.u_ts.way[1].tag[ix]
+                     : w == 2 ? dut.core.fe.u_ts.way[2].tag[ix] : dut.core.fe.u_ts.way[3].tag[ix]);
             if (!key[ew-1]) continue;
-            r = dut.core.fe.u_ts.rows[set * 2 + w];
+            r = dut.core.fe.u_ts.rows[ix * 4 + w];
             rows = rows + 1;
             for (j = 0; j <= int'(r[dut.core.fe.u_ts.UB +: 3]); j = j + 1) begin
                // the context above the address's page, then the page and the uop's offset
-               seen[((key >> (vw - sb)) << 64) | (128'(r[dut.core.fe.u_ts.UB + 4 + vw +: 38] >> 11) << 11)
+               seen[((key >> (vw - ib)) << 64) | (128'(r[dut.core.fe.u_ts.UB + 4 + vw +: 38] >> 11) << 11)
                     | 128'(r[j * dut.core.fe.u_ts.UW + 31 +: 11])] = 1;
                res = res + 1;
             end
@@ -2313,7 +2309,7 @@ module tb;
 `ifndef SMOLRV64_FRING
       $display("TS-SIM no bundle: scrub=%0d fill: translating=%0d chunk=%0d building=%0d relookup=%0d | lookup=%0d other=%0d | misses=%0d squashes=%0d early=%0d restarts=%0d drops=%0d scrubs=%0d rows=%0d redirects=%0d",
                ts_scr, ts_fx, ts_fc, ts_fb, ts_fw, ts_lk, ts_oth, ts_miss, ts_sq, ts_er, ts_rs, ts_inv, ts_scrubs, ts_rows, ts_red);
-      $display("TS-SIM redirect hits=%0d in way 1=%0d | guessed right: the set's MRU way=%0d, a 1 K last-way table=%0d", tsw_n, tsw_h1, tsw_mru, tsw_tab);
+      $display("TS-SIM redirect hits=%0d in ways 0-3=%0d/%0d/%0d/%0d | the way guessed right=%0d", tsw_n, tsw_w[0], tsw_w[1], tsw_w[2], tsw_w[3], tsw_ok);
       $display("TS-SIM lookup cycles by the event before them: redirect=%0d squash=%0d early=%0d fill=%0d | the loop's own gaps=%0d",
                tsl_c[1], tsl_c[2], tsl_c[3], tsl_c[4], tsl_c[0]);
       $display("TS-SIM bundles taken=%0d uops=%0d | a row's last, short, with another row behind it=%0d, the slots it left=%0d",
