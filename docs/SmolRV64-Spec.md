@@ -309,8 +309,11 @@ ideal-frontend study (`make ideal`) uses.
   it replaced (GB7's single-core SimPoints, 19 points of five subtests, simulated): Clang -4.5% cycles
   (build cycles 19.6% -> 16.5% of them), HTML5 -0.37%, File Compression -0.24%, Text Processing
   -0.13%, Navigation -0.03%.
-- **The next-row loop.** Each cycle the store issues one row to the URAM (3 cycles, the address
-  register included). Block RAMs whose address register is the loop's own D input give the row's
+- **The next-row loop.** Each cycle the store issues one row to the URAM (2 cycles, the address
+  register included: the URAMs' data goes to the row predictor's index unregistered; against a
+  3-cycle read, GB7's single-core SimPoints, 19 points of five subtests, simulated: -0.84% cycles,
+  geomean, Clang -1.66%, Navigation -1.16%, File Compression -0.67%, HTML5 -0.41%, Text Processing
+  -0.31%: every redirect, early restart and restart after a fill has a row a cycle sooner). Block RAMs whose address register is the loop's own D input give the row's
   two successors (taken `pt`, not taken `pn`), a 2-bit direction counter `dc` that learns every
   choice the row predictor makes, and the row's end (call, return, other); a call row pushes the
   row after its return on a row stack whose pointer is the RAS's. A row's last instruction reaches
@@ -2466,7 +2469,7 @@ load or FP result.
 
 | array | module | shape | width | bits | storage |
 |---|---|---|---|---|---|
-| rows | `ts_store` (`xpm_memory_sdpram`) | 16 K | 448 | 7 340 032 | UltraRAM, 28 URAM288: eight 46-bit uops, n - 1, the taken successor's A, the row's A; read latency 3, the address register included |
+| rows | `ts_store` (`xpm_memory_sdpram`) | 16 K | 448 | 7 340 032 | UltraRAM, 28 URAM288: eight 46-bit uops, n - 1, the taken successor's A, the row's A; read latency 2, the address register included |
 | `way[w].tag` | `ts_store` | 4 x 4 K | 39 | 638 976 | block RAM: {valid, context 12, tag 26}, read at the lookup's index in each way, written by the fill, the scrub or a drop |
 | `way[w].st` | `ts_store` | 4 x 4 K | 4 | 65 536 | block RAM, the replacement stamps, written by the fill and by a lookup's hit |
 | `pt`, `pn`, `rret` | `ts_store` | 3 x 16 K | 15 | 737 280 | block RAM, {valid, row}: the taken and not-taken successors and a call row's row after its return, read at the next-row loop's D input |

@@ -45,7 +45,7 @@
 // address; the fill builds the row and writes it (fw_en), and the store restarts at that row.
 // scrub clears every tag (the epoch wrapped); a redirect meanwhile waits for it.
 module ts_store #(
-   parameter integer RL  = 3,      // URAM read latency, address register included
+   parameter integer RL  = 2,      // URAM read latency, address register included
    parameter integer RB  = 14,     // row bits: 4 ways x 4 K = 16 K rows
    parameter integer VW  = 38,     // a trace's start address: VA[38:1]
    parameter integer CW  = 12,     // context: the epoch, privilege, FS and VS off

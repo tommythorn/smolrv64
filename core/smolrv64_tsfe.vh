@@ -76,7 +76,7 @@
    wire              ts_fhi   = f_fhi & ~ts_nc;
    wire [8*TUW+4+2*TVW-1:0] f_fd;
    wire [TVW-4:0]    f_ca;
-   ts_store #(.RL(3), .RB(TRB), .VW(TVW), .CW(TCW), .UW(TUW), .PDW(PDW), .RASB(RASB)) u_ts
+   ts_store #(.RL(2), .RB(TRB), .VW(TVW), .CW(TCW), .UW(TUW), .PDW(PDW), .RASB(RASB)) u_ts
      (.clk(clk), .reset(reset), .ctx(ts_ctx), .scrub(ts_bump & (ts_ep == 8'hFF)),
       .redir(ts_kill | ts_rst_q), .redir_a(ts_ra), .redir_link(1'b0),
       .p_last(s_plast), .p_fh(s_pfh), .p_fk(s_pfk), .ar_v(s_ar), .a_kind(s_kind), .a_fall(s_fall), .a_tk(p_tk), .a_tgt(p_tgt),
