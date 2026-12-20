@@ -29,8 +29,9 @@
 # used once: an earlier experiment's logs would land in the new one's table.
 # The split is a first guess: a host whose SimPoints have all started takes, while it runs fewer
 # than its share at a time, the points another host has not started (queued, or waiting there for
-# memory), each point moving once. A run claims its name as it books its memory (tools/simmem.sh),
-# and a steal claims the name on the slow host first, so a point runs on one host only.
+# memory), each point moving once. A run claims its name as it books its memory (tools/simmem.sh,
+# this checkout's: it goes with the tree, which may predate the claim), and a steal claims the name
+# on the slow host first, so a point runs on one host only.
 set -u
 here=${EXP_HERE:-$(cd "$(dirname "$0")/.." && pwd)}
 # It runs from a private copy: bash reads a script as it executes, and an edit to this file would
@@ -124,8 +125,10 @@ list=$(mktemp)
 (cd "$tree" && git ls-files -co --exclude-standard | grep -v '^platforms/') > "$list"
 echo workloads/rvbench/dhrystone.bin >> "$list";  echo workloads/rvbench/coremark.bin >> "$list"
 for h in $hosts; do
-   if [ $h = coffee ]; then mkdir -p "$CF_ROOT/$tag" && rsync -a --files-from="$list" "$tree/" "$CF_ROOT/$tag/" || exit 1
-   else rsync -a --files-from="$list" -e "ssh ${H_OPT[$h]}" "$tree/" "${H_IP[$h]}:${H_ROOT[$h]}/$tag/" || exit 1; fi
+   if [ $h = coffee ]; then mkdir -p "$CF_ROOT/$tag" && rsync -a --files-from="$list" "$tree/" "$CF_ROOT/$tag/" &&
+      cp "$here/tools/simmem.sh" "$CF_ROOT/$tag/tools/" || exit 1
+   else rsync -a --files-from="$list" -e "ssh ${H_OPT[$h]}" "$tree/" "${H_IP[$h]}:${H_ROOT[$h]}/$tag/" &&
+      rsync -a -e "ssh ${H_OPT[$h]}" "$here/tools/simmem.sh" "${H_IP[$h]}:${H_ROOT[$h]}/$tag/tools/" || exit 1; fi
 done
 rm -f "$list"
 
