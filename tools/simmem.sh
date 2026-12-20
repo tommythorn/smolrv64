@@ -12,6 +12,10 @@
 #
 #   simmem_book <MiB>   waits, then books <MiB> for this shell's PID, which the run keeps: the
 #                       runner execs the binary, or waits on it
+#   SIMMEM_CLAIM=<dir>  with the booking, the run claims its name with an atomic mkdir of <dir>
+#                       (tools/exp.sh's runners): a run another host has claimed meanwhile
+#                       drops its booking and fails, and so does one still waiting (within its
+#                       poll), so a point waits for memory on one host only until another takes it
 simmem_mib() {   # <total|free>: the host's physical or available memory, MiB
    if [ -r /proc/meminfo ]; then
       awk -v k="$([ "$1" = total ] && echo MemTotal || echo MemAvailable):" '$1 == k {print int($2 / 1024)}' /proc/meminfo
@@ -28,6 +32,9 @@ simmem_book() {
    [ "$need" -le "$room" ] || { echo "simmem: $need MiB never fits this host ($room MiB to book)"; return 1; }
    mkdir -p "$d"
    while :; do
+      if [ -n "${SIMMEM_CLAIM:-}" ] && { [ -e "$SIMMEM_CLAIM" ] || [ ! -d "${SIMMEM_CLAIM%/*}" ]; }; then
+         echo "simmem: $SIMMEM_CLAIM is claimed: another host runs it"; return 1
+      fi
       exec 7>"$d/.lock"; flock -x 7
       used=0
       for f in "$d"/[0-9]*; do
@@ -36,6 +43,9 @@ simmem_book() {
       done
       if [ $((used + need)) -le "$room" ] && [ "$need" -le "$(simmem_mib free)" ]; then
          echo "$need" > "$d/$$"; exec 7>&-
+         if [ -n "${SIMMEM_CLAIM:-}" ] && ! mkdir "$SIMMEM_CLAIM" 2>/dev/null; then
+            rm -f "$d/$$"; echo "simmem: $SIMMEM_CLAIM is claimed: another host runs it"; return 1
+         fi
          echo "simmem: booked $need MiB (with $used MiB booked before, of $room)"
          return 0
       fi
