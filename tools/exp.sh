@@ -211,7 +211,7 @@ echo "exp $tag: running on${hosts} ($(date +%H:%M))"
 # runs; a host whose own runs have all started and that runs fewer than its J at a time takes the
 # SimPoints another host has not started (coffee not while it builds), each point moving once. A
 # host that fails 5 probes running ends the wait, and so do 12 hours in which no run finished: one
-# GB7 SimPoint runs up to 5.3 hours (12-20), and several experiments sharing the hosts take far
+# GB7 SimPoint runs up to 7.9 hours (coffee, 12-20), and several experiments sharing the hosts take far
 # longer than one alone.
 declare -A SPEC MOVED HAS FAILS; total=0
 for h in $hosts; do
