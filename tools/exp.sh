@@ -210,8 +210,9 @@ echo "exp $tag: running on${hosts} ($(date +%H:%M))"
 # Wait for every run, never silently. Every 2 minutes each host lists its claims and finished
 # runs; a host whose own runs have all started and that runs fewer than its J at a time takes the
 # SimPoints another host has not started (coffee not while it builds), each point moving once. A
-# host that fails 5 probes running ends the wait, and so do 3 hours in which no run finished:
-# several experiments sharing the hosts take far longer than one alone.
+# host that fails 5 probes running ends the wait, and so do 12 hours in which no run finished: one
+# GB7 SimPoint runs up to 5.3 hours (12-20), and several experiments sharing the hosts take far
+# longer than one alone.
 declare -A SPEC MOVED HAS FAILS; total=0
 for h in $hosts; do
    HAS[$h]=" "
@@ -239,9 +240,9 @@ while :; do
    done
    [ $all = 1 ] && [ $fin -ge $total ] && break
    if [ $fin != $ndone ]; then
-      ndone=$fin; end=$(( $(date +%s) + 10800 )); echo "exp $tag: $fin of $total runs done ($(date +%H:%M))"
+      ndone=$fin; end=$(( $(date +%s) + 43200 )); echo "exp $tag: $fin of $total runs done ($(date +%H:%M))"
    fi
-   [ $(date +%s) -gt $end ] && { echo "exp $tag: no run finished in 3 hours"; exit 1; }
+   [ $(date +%s) -gt $end ] && { echo "exp $tag: no run finished in 12 hours"; exit 1; }
    if [ -n "${SET:-}" ]; then
       for t in $hosts; do
          [ -n "${RUN[$t]:-}" ] && [ -z "${PEND[$t]// /}" ] || continue
