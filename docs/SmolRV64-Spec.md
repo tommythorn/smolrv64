@@ -356,7 +356,7 @@ key the core trains by:
 
 | last instruction | predicted by |
 |---|---|
-| conditional branch | bimodal counters (4 K x 2, untagged, LUTRAM), unless the YAGS corrector (2 K, 8-bit tags, indexed by the address and the path history) holds the branch |
+| conditional branch | bimodal counters (4 K x 2, untagged), unless the YAGS corrector (2 K, 8-bit tags, indexed by the address and the path history) holds the branch |
 | return | the RAS (8 deep); a call pushes its fall-through |
 | other `jalr` | the indirect-target table (512, trained by resolves) |
 | JAL, no CTI | nothing: the row gives the successor |
@@ -2470,7 +2470,8 @@ load or FP result.
 | `pt`, `pn`, `rret` | `ts_store` | 3 x 16 K | 15 | 737 280 | block RAM, {valid, row}: the taken and not-taken successors and a call row's row after its return, read at the next-row loop's D input |
 | `dc`, `rk` | `ts_store` | 2 x 16 K | 2 | 65 536 | block RAM, read beside `pt`: the direction counter (written at a row's arrival) and the row's end |
 | `fifo` | `ts_store` | 8 | 710 | 5 680 | distributed RAM, the delivery FIFO: {row, eight uops' histories, A, taken, target, the details, n - 1, the uops} |
-| `bim` | `ts_pred` | 4 K | 2 | 8 192 | distributed RAM, read at P, by the fill and by training |
+| `bim` | `ts_pred` | 4 K | 2 | 8 192 | distributed RAM, the bimodal counters, read by the fill and by training's read-modify-write |
+| `bimp` | `ts_pred` | 4 K | 2 | 8 192 | block RAM, `bim`'s copy, read at P |
 | `yc` | `ts_pred` | 2 K | 10 | 20 480 | block RAM, the corrector {tag 8, counter 2}, read at P |
 | `ycr` | `ts_pred` | 2 K | 10 | 20 480 | distributed RAM, `yc`'s copy: training's read-modify-write reads it at the index it writes |
 | `it` | `ts_pred` | 512 | 38 | 19 456 | block RAM, the indirect targets |

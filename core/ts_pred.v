@@ -89,14 +89,15 @@ module ts_pred #(
    initial if (GHL > 11) $fatal(1, "ts_pred: the history folds page offsets (11 bits); GHL=%0d", GHL);
 
    // ---- the tables ----
-   (* ram_style = "distributed" *) reg [1:0] bim [0:(1 << BB) - 1];
+   (* ram_style = "distributed" *) reg [1:0] bim [0:(1 << BB) - 1];    // read by the fill and by training
+   (* ram_style = "block" *)       reg [1:0] bimp [0:(1 << BB) - 1];   // bim's copy, for P's read
    (* ram_style = "block" *)       reg [YEW-1:0] yc [0:(1 << YB) - 1];
    (* ram_style = "distributed" *) reg [YEW-1:0] ycr [0:(1 << YB) - 1];   // yc's copy, for training's read
    (* ram_style = "block" *)       reg [VW-1:0] it [0:(1 << IB) - 1];
    reg  [VW-1:0]   ras [0:(1 << RASB) - 1];
    integer z;
    initial begin
-      for (z = 0; z < (1 << BB); z = z + 1) bim[z] = 2'b00;
+      for (z = 0; z < (1 << BB); z = z + 1) begin bim[z] = 2'b00; bimp[z] = 2'b00; end
       for (z = 0; z < (1 << YB); z = z + 1) begin yc[z] = {YEW{1'b0}}; ycr[z] = {YEW{1'b0}}; end
       for (z = 0; z < (1 << IB); z = z + 1) it[z] = {VW{1'b0}};
       for (z = 0; z < (1 << RASB); z = z + 1) ras[z] = {VW{1'b0}};
@@ -142,7 +143,7 @@ module ts_pred #(
    always @(posedge clk) begin
       a_last <= p_last;
       ghr_f  <= p_gf;
-      a_bim  <= bim[p_last[BB-1:0]];
+      a_bim  <= bimp[p_last[BB-1:0]];
       a_ye   <= yc[p_yi];
       a_yi   <= p_yi;
       a_it   <= it[p_last[IB-1:0]];
@@ -175,6 +176,7 @@ module ts_pred #(
    wire            r_yw  = res_v && res_cbr && r_hit && (r_yh || res_pdet[1] != res_taken);
    always @(posedge clk) begin
       if (res_v && res_cbr) bim[r_h[BB-1:0]] <= r_bn;
+      if (res_v && res_cbr) bimp[r_h[BB-1:0]] <= r_bn;
       if (r_yw) yc[r_yi] <= {ytag(r_h), r_ycn};
       if (r_yw) ycr[r_yi] <= {ytag(r_h), r_ycn};
       if (res_v && !res_cbr && !res_ret) it[r_h[IB-1:0]] <= res_tgt[VW:1];
