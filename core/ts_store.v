@@ -340,7 +340,11 @@ module ts_store #(
    reg  [RB-1:0] rs_call [0:NR-1];                        // ...and the call row that pushed it
    reg  [RASB-1:0] rsp;
    reg  [RB:0]   rrq;
-   reg  [1:0]    ck;
+   // The row's end: the array's read on its own, so it maps to block RAM like pt, pn, dc and rret,
+   // or the filled row's, as it is written.
+   reg  [1:0]    rk_q, ck_f;
+   reg           ck_fr;
+   wire [1:0]    ck     = ck_fr ? ck_f : rk_q;
    wire          rs_hit = ck == C_RET && rs_ret[rsp][RB];
    wire [RB:0]   nsel   = rs_hit ? rs_ret[rsp] : nc[1] ? nxt : nxn;
    reg  [FB:0]   f_cnt;
@@ -360,7 +364,9 @@ module ts_store #(
       nxn      <= pn[cur_d];
       nc       <= dc[cur_d];
       rrq      <= rret[cur_d];
-      ck       <= frs ? cls(fw_lu[45:43]) : rk[cur_d];    // the filled row's end, as it is written
+      rk_q     <= rk[cur_d];
+      ck_f     <= cls(fw_lu[45:43]);
+      ck_fr    <= frs;
       if (frs || rs_ld || ers || g_new) rsp <= ras_sp;
       else if (iss && ck == C_CALL) begin
          rs_ret[rsp + 1'b1] <= rrq;  rs_call[rsp + 1'b1] <= cur;  rsp <= rsp + 1'b1;
