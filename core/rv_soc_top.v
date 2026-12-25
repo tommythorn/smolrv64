@@ -926,9 +926,12 @@ module rv_soc_top #(
    // store taken before it). The data is used only if the D$ has answered by then that the line
    // was clean (~dc_ic_dty); otherwise -- a write-back, or data faster than the answer -- the data
    // is dropped and the line read again once the D$ has answered, when memory is current.
+   // A write-back can also be done before the D$ looks, which then answers clean. The read may have
+   // passed it (the arbiter sends reads first), so ic_wb makes this answer count as dirty.
    reg  ic_p, ic_ak, ic_cl, ic_rd;                // a read owed; the D$ answered; answered clean; a read in flight
+   reg  ic_wb;                                    // a write-back of the line left since the read was asked for
    wire ic_mack;                                  // the memory's answer to the read in flight
-   wire ic_ok   = (ic_ak & ic_cl) | (dc_ic_ack & ~dc_ic_dty);
+   wire ic_ok   = (ic_ak & ic_cl) | (dc_ic_ack & ~dc_ic_dty & ~ic_wb);
    wire ic_use  = ic_mack & ic_ok;                // the data is current: the I$'s l2_ack
    // read again when the data was dropped and the answer is in -- a cycle after the dropped read's
    // answer at the earliest: the line client's l2_ack ends the last read at that edge
@@ -938,7 +941,7 @@ module rv_soc_top #(
       else begin
          if (ic_l2_req) begin ic_p <= 1'b1;  ic_ak <= 1'b0;  ic_rd <= 1'b1; end
          else begin
-            if (dc_ic_ack) begin ic_ak <= 1'b1;  ic_cl <= ~dc_ic_dty; end
+            if (dc_ic_ack) begin ic_ak <= 1'b1;  ic_cl <= ~dc_ic_dty & ~ic_wb; end
             if (ic_use) ic_p <= 1'b0;
             if (ic_mack) ic_rd <= 1'b0;
             if (ic_rr) begin ic_rd <= 1'b1;  ic_cl <= 1'b1; end   // after the answer memory is current
@@ -999,6 +1002,9 @@ module rv_soc_top #(
       .mr_valid(m_r_valid), .mr_ready(m_r_ready), .mr_id(m_r_id), .mr_beat(m_r_beat),
       .mr_last(m_r_last), .mr_data(m_r_data),
       .mw_valid(m_w_valid), .mw_ready(m_w_ready), .mw_id(m_w_id));
+   always @(posedge clk)
+      if (reset | ic_l2_req) ic_wb <= 1'b0;
+      else if (m_q_valid & m_q_we & (m_q_addr == ic_l2_addr)) ic_wb <= 1'b1;
 
    // ---------------- memory: internal local SRAM (BRAM) + the L2 and the EXTERNAL DDR port ----------------
    // Each request is region-decoded: the on-chip local SRAM at LBASE (boot/monitor; FPGA = BRAM

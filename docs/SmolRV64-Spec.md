@@ -2015,7 +2015,9 @@ and `vlseg8e8.v` 145.1 (`vle8.v` 7.1).
   room (`wr_room`) off until it is in, so a store stream delays it at most four cycles.
   - The I$: every I$ line read goes to memory at once, and beside it the I$ asks for that line
     cleaned (`ox_dty` with the answer unless the clean found the line clean on its first look).
-    `rv_soc_top` uses the memory's data only if the D$ has answered clean by then; otherwise it
+    `rv_soc_top` uses the memory's data only if the D$ has answered clean by then and no
+    write-back of the line left after the read was asked for (`ic_wb`: the read can pass a
+    write-back that is done before the D$ looks); otherwise it
     drops the data and reads the line again after the answer, when memory is current. So
     `fence.i` never cleans the D$: it drains the core and invalidates the I$. (The whole-D$
     clean `inv_req` remains for a requester that wants one.)
