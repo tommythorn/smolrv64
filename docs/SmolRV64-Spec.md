@@ -313,7 +313,10 @@ ideal-frontend study (`make ideal`) uses.
   register included: the URAMs' data goes to the row predictor's index unregistered; against a
   3-cycle read, GB7's single-core SimPoints, 19 points of five subtests, simulated: -0.84% cycles,
   geomean, Clang -1.66%, Navigation -1.16%, File Compression -0.67%, HTML5 -0.41%, Text Processing
-  -0.31%: every redirect, early restart and restart after a fill has a row a cycle sooner). Block RAMs whose address register is the loop's own D input give the row's
+  -0.31%; GB5's single-core SimPoints, 77 points, simulated: -0.33% cycles, Clang -1.48%, Text
+  Compression -1.45%, Text Rendering -1.40%, SQLite -1.12%, Navigation -1.08%, FP -0.03 to -0.33%:
+  every redirect, early restart and restart after a fill has a row a cycle sooner). Block RAMs
+  whose address register is the loop's own D input give the row's
   two successors (taken `pt`, not taken `pn`), a 2-bit direction counter `dc` that learns every
   choice the row predictor makes, and the row's end (call, return, other); a call row pushes the
   row after its return on a row stack whose pointer is the RAS's. A row's last instruction reaches
