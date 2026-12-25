@@ -133,8 +133,11 @@ proc ensure_ip_products {} {
             upgrade_ip $ip
         }
         set dcp [file join [get_property IP_OUTPUT_DIR $ip] $ip.dcp]
-        if {[file exists $dcp]} continue
-        puts "  IP $ip: output products missing ($dcp) -- regenerating."
+        # ddr4_0's checkpoint is synthesized without the calibration XSDB slave (below): the mark
+        # beside it says so, and a checkpoint without the mark is synthesized again
+        set mark [file join [get_property IP_OUTPUT_DIR $ip] $ip.xsdb_slv_dis]
+        if {[file exists $dcp] && ($ip ne "ddr4_0" || [file exists $mark])} continue
+        puts "  IP $ip: output products missing or stale ($dcp) -- regenerating."
         # THE DDR4 IP IS ITS PHY ONLY (PG150's Physical Layer Only): src/ddr4_mem.v is the
         # controller, on the IP's mc_*/rdData/wrData port (smolrv64_shell.v). Loading the custom part
         # from ddr4_part.csv once reset the AXI data width the .xci named, so the mode is set,
@@ -145,9 +148,30 @@ proc ensure_ip_products {} {
             if {$m ne "Phy_Only_Single"} { error "IP $ip: Phy_Only is $m after setting it to Phy_Only_Single" }
         }
         generate_target {instantiation_template synthesis} $ip
-        synth_ip $ip
+        if {$ip eq "ddr4_0"} {
+            # The calibration XSDB slave serves only the Hardware Manager's calibration window, and as
+            # the design's one debug core it brings in the JTAG debug hub: XSDB_SLV_DIS
+            # (ddr4_v2_2_cal.sv) leaves both out. synth_ip takes no defines, so the IP's own run
+            # synthesizes it, with the IP cache off: a cached checkpoint keeps the slave.
+            config_ip_cache -disable_cache
+            if {![llength [get_runs -quiet ${ip}_synth_1]]} { create_ip_run $ip }
+            set_property -name {STEPS.SYNTH_DESIGN.ARGS.MORE OPTIONS} -value {-verilog_define XSDB_SLV_DIS} \
+                -objects [get_runs ${ip}_synth_1]
+            reset_run ${ip}_synth_1
+            launch_runs ${ip}_synth_1 -jobs 4
+            wait_on_run ${ip}_synth_1
+        } else {
+            synth_ip $ip
+        }
         if {![file exists $dcp]} {
             error "IP $ip: synth_ip did not produce $dcp"
+        }
+        if {$ip eq "ddr4_0"} {
+            open_checkpoint $dcp
+            set n [llength [get_cells -hier -quiet -filter {REF_NAME =~ *chipscope_xsdb_slave*}]]
+            close_design
+            if {$n} { error "IP $ip: $dcp still has its calibration XSDB slave ($n cells)" }
+            close [open $mark w]
         }
     }
 }
