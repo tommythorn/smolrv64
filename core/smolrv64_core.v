@@ -4515,7 +4515,7 @@ module smolrv64_core
       // m_done -> upd_valid -> mepc/priv -> the vectored trap-target adder -> fe_red_tgt_q.
       .upd_valid(sy_fire & sy_sop), .upd_is_csr(sy_is_csr), .upd_func(sy_func),   // the SYSQ's flops (C3 step 3)
       .upd_addr(sy_addr),
-      .upd_src(sy_src),
+      .upd_src(sy_src), .upd_rs1z(sy_insn[19:15] == 5'd0),
       .upd_pc(sy_pc));
 
    // ---- NON-BLOCKING LOADS ------------------------------------------------------------

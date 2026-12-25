@@ -1236,7 +1236,9 @@ before it has fired (`csr_infl`), so the SYSQ is free when lane A hands one over
 load's or store's fault or replay, which the SYSQ takes at the ROB head with no credit: the system
 op is younger, dies at that record's redirect, and is not loaded over it. The SYSQ is one
 register `{rob, prd, rd_v, is_csr, func,
-addr, src (rs1 from lane A, or zimm), pc, seq, insn}` and its fire is from
+addr, src (rs1 from lane A, or zimm), pc, seq, insn}` (a CSRRS/CSRRC writes unless its rs1
+field, the zimm of the immediate forms, is 0: `insn[19:15]`, never src's value, which would put a
+64-bit compare in front of the redirect) and its fire is from
 flops: `sy_fire = sy_at_head & sy_lane_ok & (~sy_instret | sy_head_q)`, where `sy_at_head` is
 computed a cycle ahead from the SYSQ's and the ROB's next state, `sy_at_head <= sy_v_n &
 (sy_rob_n == rob_head_n_idx)`, so it is set in the cycle the op is the head, as a live compare
