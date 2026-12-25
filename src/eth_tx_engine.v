@@ -7,9 +7,8 @@
 // engine hands the frame to eth_mac_tx in the gmii domain and reports `busy`
 // back in ui_clk until transmission completes.
 //
-// The frame buffer is an async-read RAM (so eth_mac_tx's combinational rd_data
-// contract holds) written in ui_clk and read in gmii_clk; it is the CDC for
-// the payload.  The backend writes it only while busy is low, and send_len is
+// The frame buffer is a block RAM written in ui_clk and read, registered, in
+// gmii_clk; it is the CDC for the payload.  The backend writes it only while busy is low, and send_len is
 // held in len_latch until the frame is done.
 //
 // send and done cross as toggles: a frame is pending while send_tgl and done_tgl
@@ -38,14 +37,16 @@ module eth_tx_engine #(
     output wire [ 7:0] gmii_txd
     );
 
-   // ---- async-read frame buffer (ui write / gmii read) -------------------
-   (* ram_style = "distributed" *)
+   // ---- frame buffer (ui write / gmii registered read) -------------------
+   (* ram_style = "block" *)
    reg [7:0] frame_buf [0:BUF_BYTES-1];
    wire [10:0] rd_index;
+   reg  [7:0]  rd_data;
    /* verilator lint_off WIDTHEXPAND */
-   wire [7:0]  rd_data = frame_buf[rd_index];
    always @(posedge ui_clk)
       if (wr_en) frame_buf[wr_addr] <= wr_data;
+   always @(posedge gmii_clk)
+      rd_data <= frame_buf[rd_index];
    /* verilator lint_on WIDTHEXPAND */
 
    // ---- length latch + send/done toggles ---------------------------------

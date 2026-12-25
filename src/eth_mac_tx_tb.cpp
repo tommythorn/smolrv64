@@ -40,9 +40,10 @@ int main(int argc, char** argv) {
     auto eval = [&]() { dut->eval(); };
     auto tick = [&]() {
         dut->clk = 0; eval();
-        dut->rd_data = buf[dut->rd_index & 0x7ff];  // combinational buffer read
-        eval();
+        int idx = dut->rd_index & 0x7ff;            // registered buffer read
         dut->clk = 1; eval();
+        dut->rd_data = buf[idx];
+        eval();
     };
 
     // Reset

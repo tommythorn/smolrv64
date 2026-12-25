@@ -25,9 +25,10 @@ int main(int argc, char** argv) {
 
     auto tick = [&]() {
         dut->clk = 0; dut->eval();
-        dut->rd_data = buf[dut->rd_index & 0x7ff];
-        dut->eval();
+        int idx = dut->rd_index & 0x7ff;            // registered buffer read
         dut->clk = 1; dut->eval();
+        dut->rd_data = buf[idx];
+        dut->eval();
     };
 
     dut->corrupt = 0;

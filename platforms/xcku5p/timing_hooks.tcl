@@ -5,8 +5,8 @@
 # eth_rxc (BUFG -> gmii_rx_clk, BUFIO for the IDDRE1s) is fully asynchronous to
 # the DDR ui_clk / core_clk tree.  The only crossing is eth_tx_engine,
 # which uses 2-FF (async_reg) synchronizers for the send/done handshake and an
-# async-read distributed-RAM frame buffer (written in ui_clk, read in
-# gmii_rx_clk while stable).  Declaring eth_rxc async to all other clocks keeps
+# block-RAM frame buffer (written in ui_clk, read in gmii_rx_clk while
+# stable).  Declaring eth_rxc async to all other clocks keeps
 # the tool from timing those CDC paths as if related.  A single -group makes it
 # asynchronous to every other clock in the design.
 set eth_clk [get_clocks -quiet -include_generated_clocks eth_rxc]

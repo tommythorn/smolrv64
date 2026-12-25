@@ -8,17 +8,15 @@
 // first FCS byte) is replicated bit-for-bit from the board's 12_UDP_TEST design
 // so frames are accepted by real hosts.
 //
-// Buffer read is combinational: rd_data must equal frame_buf[rd_index] in the
-// same cycle.  (For a registered/BRAM source, drive the address one cycle
-// ahead; the virtio integration will use a dual-port BRAM as the ui_clk->gmii
-// CDC and adapt accordingly.)
+// Buffer read is registered: rd_data is frame_buf[rd_index] a cycle late, as a
+// block RAM's read port gives it.
 module eth_mac_tx(
     input  wire        clk,
     input  wire        rst_n,
     input  wire        send,        // 1-cycle pulse: transmit frame_len bytes
     input  wire [10:0] frame_len,   // L2 length, no preamble/FCS (14..1514)
     output wire [10:0] rd_index,    // byte index into the frame buffer
-    input  wire [ 7:0] rd_data,     // frame_buf[rd_index], combinational
+    input  wire [ 7:0] rd_data,     // frame_buf[rd_index] of the cycle before
     output reg         busy,
     output reg         gmii_tx_en,
     output reg  [ 7:0] gmii_txd
@@ -55,8 +53,9 @@ module eth_mac_tx(
       .crc_next (crc_next)
    );
 
-   // Read the byte we are about to register into gmii_txd next cycle.
-   assign rd_index = data_cnt;
+   // data_byte reads frame_buf[data_cnt], so rd_index is data_cnt's next value: 0 through the
+   // preamble, one ahead through the data (the last data cycle's read goes unused).
+   assign rd_index = (state == ST_DATA) ? data_cnt + 11'd1 : 11'd0;
    wire [7:0] data_byte = (data_cnt < frame_len) ? rd_data : 8'h00; // zero pad
 
    always @(posedge clk or negedge rst_n) begin

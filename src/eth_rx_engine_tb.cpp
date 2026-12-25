@@ -33,10 +33,11 @@ static void tick() {
     t++;
     if (g_run) gcnt++;
     int ui = (t / 5) % 2, g = (gcnt / 3) % 2;
+    int idx = dut->tx_rd_index & 0x7ff;
     dut->gmii_clk = g; dut->ui_clk = ui;
-    dut->tx_rd_data = txbuf[dut->tx_rd_index & 0x7ff];
     dut->eval();
     g_rise = (g && !g_prev); ui_rise = (ui && !ui_prev);
+    if (g_rise) { dut->tx_rd_data = txbuf[idx]; dut->eval(); }   // registered buffer read
     g_prev = g; ui_prev = ui;
 }
 static void ticks(int n) { while (n--) tick(); }
