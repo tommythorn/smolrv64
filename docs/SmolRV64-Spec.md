@@ -250,11 +250,12 @@ does not drain, so a loop that raises a global enable for a few instructions and
 (a kernel's idle loop: `wfi` does not wait in this core) would have every pseudo-op arrive behind
 the next clearing write, forever, once the loop predicts perfectly. Hence the `do_irqen`
 redirect: the write refetches its fall-through, and `irq_inject` is scheduled in the cycle behind
-any redirect in which an interrupt is deliverable, when the frontend is empty and fetch has not
-fired, so the pseudo-op is the first thing of the new stream and `xepc` is the instruction after
-the write (as it is after an `xret`, which redirects anyway). `core/directed/irqwin.S` checks
-`mepc` for enabled windows of 0 to 40 instructions; `irqwarm.S` raises the interrupt in the
-middle of the warm loop.
+any frontend flush (`fe_red_q`: a redirect or an early restart) in which an interrupt is
+deliverable, when the frontend is empty and fetch has not fired, so the pseudo-op is the first
+thing of the new stream and `xepc` is the instruction after the write (as it is after an `xret`,
+which redirects anyway). `core/directed/irqwin.S` checks `mepc` for enabled windows of 0 to 40
+instructions; `irqwarm.S` raises the interrupt in the middle of the warm loop; `irqdiv.S` has a
+loop whose jump mispredicts in every iteration while a divide runs.
 
 **Measured mispredict cost (`workloads/brbench`, the lanes core at IW=3 with restart at
 resolve, 5.4e-3, 2026-10-05, L1-resident).** A loop with one random-direction branch per
