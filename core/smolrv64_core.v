@@ -3076,7 +3076,8 @@ module smolrv64_core
       if (dead(sy_rob)) sy_v <= 1'b0;                   // the kill, before the load arms: a new op wins
       if (sy_ld) begin
          sy_v <= 1'b1; sy_rob <= l_rob[0]; sy_prd <= ya_prd; sy_rd_v <= ya_rd_v;
-         sy_is_csr <= ya_is_csr; sy_func <= ya_csr_func; sy_addr <= ya_imm[11:0];
+         sy_is_csr <= ya_is_csr; sy_addr <= ya_imm[11:0];
+         sy_func <= (ya_csr_func[1] & (ya_insn[19:15] == 5'd0)) ? 3'b000 : ya_csr_func;   // csrrs/csrrc of x0 or 0: a read
          sy_instret <= ya_is_csr & ((ya_imm[11:0] == 12'hC02) | (ya_imm[11:0] == 12'hB02));
          sy_src <= ya_csr_func[2] ? {59'b0, ya_imm[16:12]} : l_xs1[0];
          sy_pc <= ya_pc; sy_seq <= ya_seq; sy_insn <= ya_insn;

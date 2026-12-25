@@ -110,7 +110,7 @@ module csr_file
     // single update (driven at EX by the oldest system op -> non-speculative)
     input  wire        upd_valid,
     input  wire        upd_is_csr,
-    input  wire [2:0]  upd_func,     // CSR funct3 (csrrw/s/c + imm forms)
+    input  wire [2:0]  upd_func,     // CSR funct3 (csrrw/s/c + imm forms); 000: a read (csrrs/csrrc, rs1 = x0 or uimm = 0)
     input  wire [11:0] upd_addr,     // CSR addr (is_csr) OR system-op selector (imm[11:0])
     input  wire [63:0] upd_src,      // rs1 value or zimm
     input  wire [39:0] upd_pc);      // the system op's PC, 40-bit form
@@ -647,7 +647,9 @@ module csr_file
    // accessing a CSR that needs higher privilege than current (addr[9:8] > priv), or a
    // satp access while priv==S & TVM.
    wire csr_writes  = upd_is_csr & ((upd_func[1:0]==2'b01) | (upd_src != 64'd0));
-   wire csr_ro      = (upd_addr[11:10]==2'b11) & csr_writes;
+   // csrrs/csrrc from a register that holds 0 changes nothing, but it is a write: only rs1 = x0 (or
+   // uimm = 0) reads, which the caller gives as func 00.
+   wire csr_ro      = (upd_addr[11:10]==2'b11) & upd_is_csr & (upd_func[1:0] != 2'b00);
    wire csr_nopriv  = upd_is_csr & (priv < upd_addr[9:8]);
    wire satp_tvm    = upd_is_csr & (upd_addr == SATP) & (priv == S) & tvm;
    // Unimplemented CSR -> illegal (must trap, not silently read 0). OpenSBI probes optional
@@ -675,20 +677,27 @@ module csr_file
 `endif
    wire csr_unimpl  = upd_is_csr & ((upd_addr == MTOPI) | csr_stateen
                                     | (SSTC_HIDDEN & (upd_addr == STIMECMP)));
-   // Sstc: stimecmp access in S-mode requires menvcfg.STCE (else illegal). M-mode always
-   // allowed; U-mode already blocked by csr_nopriv. (Matches simmerv cpu.rs:1384.)
-   wire stce_ill    = upd_is_csr & (upd_addr == STIMECMP) & (priv == S) & ~menvcfg[63];
+   // Sstc: stimecmp access in S-mode requires menvcfg.STCE and mcounteren.TM (else illegal). M-mode
+   // always allowed; U-mode already blocked by csr_nopriv. (simmerv checks STCE alone.)
+   wire stce_ill    = upd_is_csr & (upd_addr == STIMECMP) & (priv == S) & ~(menvcfg[63] & mcounteren[1]);
+   // cycle, time, instret and hpmcounterN (0xC00-0xC1F) below M-mode require the counter's bit in
+   // mcounteren, and in U-mode the one in scounteren too.
+   wire [31:0] ctr_en = mcounteren[31:0] & (scounteren[31:0] | {32{priv != U}});
+   wire ctr_ill     = upd_is_csr & (upd_addr[11:5] == 7'h60) & (priv != M) & ~ctr_en[upd_addr[4:0]];
+   // The FP CSRs while FS is Off, as every FP instruction then.
+   wire fs_ill      = upd_is_csr & ((upd_addr == FFLAGS) | (upd_addr == FRM) | (upd_addr == FCSR)) & o_fs_off;
    // The vector CSRs while VS is Off, as every vector instruction then.
    wire csr_vec     = (upd_addr == VSTART) | (upd_addr == VXSAT) | (upd_addr == VXRM) | (upd_addr == VCSR)
                     | (upd_addr == VL) | (upd_addr == VTYPE) | (upd_addr == VLENB);
    wire vs_ill      = upd_is_csr & csr_vec & o_vs_off;
    assign csr_illegal = upd_valid & (csr_ro | csr_nopriv | satp_tvm | csr_unimpl | stce_ill
-                                     | stateen_ill | vs_ill);
+                                     | stateen_ill | vs_ill | ctr_ill | fs_ill);
 
-   // sfence.vma is illegal in U, or in S with TVM; sret is illegal in U, or in S with TSR.
+   // sfence.vma is illegal in U, or in S with TVM; sret is illegal in U, or in S with TSR; mret below M.
    wire sfence_illegal = is_sfence & ((priv == U) | ((priv == S) & tvm));
    wire sret_illegal   = is_sret   & ((priv == U) | ((priv == S) & tsr));
-   wire sys_illegal    = sfence_illegal | sret_illegal;
+   wire mret_illegal   = is_mret   & (priv != M);
+   wire sys_illegal    = sfence_illegal | sret_illegal | mret_illegal;
 
    assign o_tlb_flush = upd_valid & ~csr_illegal & ~sfence_illegal
                         & (is_sfence | (upd_is_csr & (upd_addr == SATP)));
