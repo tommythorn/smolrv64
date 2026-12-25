@@ -168,6 +168,8 @@ module csr_file
    localparam [63:0] SSTATUS_WMASK = 64'h0000_0000_000C_6722;
    // interrupt-enable/pending S-visible bits (SSIE/STIE/SEIE = 1,5,9, Sscofpmf's LCOFIE = 13)
    localparam [63:0] S_INT_MASK = 64'h0000_0000_0000_2222;
+   // ...of which S writes SSIP and LCOFIP in sip: STIP and SEIP are read-only there
+   localparam [63:0] SIP_WMASK  = 64'h0000_0000_0000_2002;
    localparam        LCOFIP_B = 13;   // Sscofpmf local counter-overflow interrupt
    // mip bits owned read-only by hardware (MEIP/MTIP/MSIP = 11,7,3): software MIP
    // writes can't touch them (they reflect the device lines, cleared at the device).
@@ -531,6 +533,9 @@ module csr_file
    wire [63:0] hpm_rdata = (hpm_ri >= HPMN) ? 64'd0                    // counters past HPMN hardwired 0
                          : is_ev            ? mhpmevent[hpm_rix] : hpm_ctr_r;
 
+   // sie and sip hold the interrupts mideleg delegates; the other bits are read-only zero
+   wire [63:0] s_int = S_INT_MASK & mideleg;
+
    // ---- combinational read ----
    always @* begin
       case (raddr)
@@ -544,8 +549,8 @@ module csr_file
         MSCRATCH:   rdata = mscratch;
         MIE:        rdata = mie;
         MIP:        rdata = eff_mip;
-        SIE:        rdata = mie & S_INT_MASK;
-        SIP:        rdata = eff_mip & S_INT_MASK;
+        SIE:        rdata = mie & s_int;
+        SIP:        rdata = eff_mip & s_int;
         MEDELEG:    rdata = medeleg;
         MIDELEG:    rdata = mideleg;
         MCOUNTEREN: rdata = mcounteren;
@@ -838,7 +843,7 @@ module csr_file
       else                      redir_target = trap_tgt;
    end
 
-   localparam MIE_B=3, SIE_B=1, MPIE_B=7, SPIE_B=5, SPP_B=8;  // [12:11]=MPP
+   localparam MIE_B=3, SIE_B=1, MPIE_B=7, SPIE_B=5, SPP_B=8, MPRV_B=17;  // [12:11]=MPP
 
    // ---- Zihpm/Sscofpmf per-counter terms ----
    // A counter-CSR write is an op that writes (a csrr of mhpmeventN rewrites nothing, so it
@@ -953,8 +958,10 @@ module csr_file
                      : trap_v ? (trap_to_s ? S : M)
                      : (upd_valid & ~upd_is_csr & is_mret) ? mstatus[12:11]
                      : (upd_valid & ~upd_is_csr & is_sret) ? {1'b0, mstatus[SPP_B]} : priv;
+   // satp takes the MODEs the MMU has, Bare (0) and Sv39 (8): a write with another one has no effect
+   wire       satp_ok     = (newv[62:60] == 3'd0);
    wire [3:0] satp_mode_d = reset ? 4'd0
-                          : (~trap_v & upd_valid & upd_is_csr & (upd_addr == SATP)) ? newv[63:60] : satp[63:60];
+                          : (~trap_v & upd_valid & upd_is_csr & (upd_addr == SATP) & satp_ok) ? newv[63:60] : satp[63:60];
    assign o_ifx_d = (priv_d != M) & (satp_mode_d == 4'd8);
    always @(posedge clk) priv <= priv_d;
    reg [3:0] satp_mode_q;
@@ -994,10 +1001,11 @@ module csr_file
       end else if (upd_valid) begin
          if (upd_is_csr) begin
             case (upd_addr)
-              MSTATUS:    mstatus <= (mstatus & ~MSTATUS_WMASK) | (newv & MSTATUS_WMASK);
+              // MPP is WARL: 2 is no privilege mode and reads back as U
+              MSTATUS:    mstatus <= (mstatus & ~MSTATUS_WMASK) | ({newv[63:13], newv[12] & newv[11], newv[11:0]} & MSTATUS_WMASK);
               SSTATUS:    mstatus <= (mstatus & ~SSTATUS_WMASK) | (newv & SSTATUS_WMASK);
-              MTVEC:      mtvec   <= `VA_PACK40(newv);
-              MEPC:       mepc    <= `VA_PACK40(newv);
+              MTVEC:      mtvec   <= `VA_PACK40(newv) & ~40'd2;   // MODE is WARL: 2 and 3 are reserved
+              MEPC:       mepc    <= `VA_PACK40(newv) & ~40'd1;   // a PC is even
               MCAUSE:     mcause  <= newv;
               MTVAL:      mtval   <= `VA_PACK40(newv);
               MSCRATCH:   begin
@@ -1016,21 +1024,21 @@ module csr_file
               end
               MIE:        mie     <= newv;
               MIP:        mip     <= newv & ~HW_RO_MASK;  // MEIP/MTIP/MSIP read-only (device-owned)
-              SIE:        mie     <= (mie & ~S_INT_MASK) | (newv & S_INT_MASK);
-              SIP:        mip     <= (mip & ~S_INT_MASK) | (newv & S_INT_MASK);
+              SIE:        mie     <= (mie & ~s_int) | (newv & s_int);
+              SIP:        mip     <= (mip & ~(s_int & SIP_WMASK)) | (newv & s_int & SIP_WMASK);
               MEDELEG:    medeleg <= newv;
               MIDELEG:    mideleg <= newv;
               MCOUNTEREN: mcounteren <= newv;
               SCOUNTEREN: scounteren <= newv;
-              STVEC:      stvec   <= `VA_PACK40(newv);
-              SEPC:       sepc    <= `VA_PACK40(newv);
+              STVEC:      stvec   <= `VA_PACK40(newv) & ~40'd2;
+              SEPC:       sepc    <= `VA_PACK40(newv) & ~40'd1;
               SCAUSE:     scause  <= newv;
               STVAL:      stval   <= `VA_PACK40(newv);
               SSCRATCH:   sscratch<= newv;
               // satp.ASID is 10-bit WARL (matches SmolRV64 TLB_ASID_BITS=10 + simmerv):
               // zero the unimplemented high ASID bits [59:54] so a read-back matches the
               // reference (Linux probes ASID width by writing all-ones and reading back).
-              SATP:       satp    <= newv & ~64'h0FC0_0000_0000_0000;
+              SATP:       if (satp_ok) satp <= newv & ~64'h0FC0_0000_0000_0000;
               MNSTATUS:   mnstatus<= newv;
               STIMECMP:   begin
                  stimecmp<= newv;       // Sstc (stored verbatim, like simmerv)
@@ -1057,9 +1065,11 @@ module csr_file
          end else if (is_mret) begin
             mstatus[MIE_B]  <= mstatus[MPIE_B]; mstatus[MPIE_B] <= 1'b1;
             mstatus[12:11]  <= U;
+            if (mstatus[12:11] != M) mstatus[MPRV_B] <= 1'b0;   // a return below M clears MPRV...
          end else if (is_sret) begin
             mstatus[SIE_B]  <= mstatus[SPIE_B]; mstatus[SPIE_B] <= 1'b1;
             mstatus[SPP_B]  <= 1'b0;
+            mstatus[MPRV_B] <= 1'b0;                            // ...and sret always goes below M
          end
       end
       // FP exception flags accumulate as their ops retire (the caller ORs the retiring ops'
