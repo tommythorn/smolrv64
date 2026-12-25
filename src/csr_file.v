@@ -110,9 +110,10 @@ module csr_file
     // single update (driven at EX by the oldest system op -> non-speculative)
     input  wire        upd_valid,
     input  wire        upd_is_csr,
-    input  wire [2:0]  upd_func,     // CSR funct3 (csrrw/s/c + imm forms); 000: a read (csrrs/csrrc, rs1 = x0 or uimm = 0)
+    input  wire [2:0]  upd_func,     // CSR funct3 (csrrw/s/c + imm forms)
     input  wire [11:0] upd_addr,     // CSR addr (is_csr) OR system-op selector (imm[11:0])
     input  wire [63:0] upd_src,      // rs1 value or zimm
+    input  wire        upd_rs1z,     // the rs1 field (the zimm) is 0: a CSRRS/CSRRC then writes nothing
     input  wire [39:0] upd_pc);      // the system op's PC, 40-bit form
 
    localparam [1:0] M=2'd3, S=2'd1, U=2'd0;
@@ -646,10 +647,12 @@ module csr_file
    // illegal CSR access: writing a read-only CSR (addr[11:10]==11 & the op writes),
    // accessing a CSR that needs higher privilege than current (addr[9:8] > priv), or a
    // satp access while priv==S & TVM.
-   wire csr_writes  = upd_is_csr & ((upd_func[1:0]==2'b01) | (upd_src != 64'd0));
-   // csrrs/csrrc from a register that holds 0 changes nothing, but it is a write: only rs1 = x0 (or
-   // uimm = 0) reads, which the caller gives as func 00.
-   wire csr_ro      = (upd_addr[11:10]==2'b11) & upd_is_csr & (upd_func[1:0] != 2'b00);
+   // The op writes unless it is a CSRRS/CSRRC whose rs1 field is x0 (CSRRSI/CSRRCI: whose zimm
+   // is 0), as the privileged spec has it: the field, not the register's value, so a set or
+   // clear from a register holding 0 writes (and traps at a read-only CSR). The field is a
+   // flop's five bits; the value would put a 64-bit compare in front of the redirect.
+   wire csr_writes  = upd_is_csr & ((upd_func[1:0]==2'b01) | ~upd_rs1z);
+   wire csr_ro      = (upd_addr[11:10]==2'b11) & csr_writes;
    wire csr_nopriv  = upd_is_csr & (priv < upd_addr[9:8]);
    wire satp_tvm    = upd_is_csr & (upd_addr == SATP) & (priv == S) & tvm;
    // Unimplemented CSR -> illegal (must trap, not silently read 0). OpenSBI probes optional
