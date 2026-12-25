@@ -572,7 +572,8 @@ module smolrv64_frontend
 `else
         (.pdet(pdet), .pc(pc), .inst(inst), .seq_in(seq), .pk(pk), .tgt(pb_tgt), .fault_op(fault_op),
 `endif
-         .cause(pb_cause), .fault_hi(pb_fhi), .fs_off(fs_off), .vs_off(vs_off), .ux(ju), .ul(ul), .vst(pb_vst[js]),
+         .cause(pb_cause), .fault_hi(pb_fhi), .fs_off(fs_off), .vs_off(vs_off), .vstart_nz(|vstart),
+         .ux(ju), .ul(ul), .vst(pb_vst[js]),
          .q_rvc(1'b0), .q_pnpc({PCW{1'b0}}), .q_illegal(1'b0), .q_mis_taken(1'b0), .q_mis_nt(1'b0), .q_gc(16'd0),
          .qrec(q_wd[gk*QRW +: QRW]), .rec(q_fwd[gk*IRW +: IRW]), .imm_wide(imm_wide));
       assign q_bv[gk] = q_push & pv[j];
@@ -629,7 +630,7 @@ module smolrv64_frontend
       smolrv64_dslot #(.PCW(PCW), .SEQW(SEQW), .PDW(PDW), .DCR_HIT(DCR_HIT), .DCR_BACK(DCR_BACK), .QHEAD(1)) u_hd
         (.pdet(r_pdet), .pc(r_pc), .inst(r_inst), .seq_in(r_seq), .pk(2'd0), .tgt({PCW{1'b0}}),
          .fault_op(r_fault), .cause(r_fault_cause), .fault_hi(r_fault_hi), .fs_off(1'b0),
-         .vs_off(1'b0), .ux(r_ux), .ul(r_ul), .vst(r_vsb),
+         .vs_off(1'b0), .vstart_nz(1'b0), .ux(r_ux), .ul(r_ul), .vst(r_vsb),
          .q_rvc(r_rvc), .q_pnpc(r_pred_npc), .q_illegal(r_illegal), .q_mis_taken(r_mis_taken),
          .q_mis_nt(r_mis_nt), .q_gc(r_gc), .qrec(), .rec(ql[gk]), .imm_wide());
    end endgenerate
@@ -645,7 +646,7 @@ module smolrv64_frontend
    smolrv64_dslot #(.PCW(PCW), .SEQW(SEQW), .PDW(PDW), .DCR_HIT(DCR_HIT), .DCR_BACK(DCR_BACK), .QHEAD(1)) u_hh
      (.pdet(hq_pdet), .pc(hq_pc), .inst(hq_inst), .seq_in(hq_seq), .pk(2'd0), .tgt({PCW{1'b0}}),
       .fault_op(hq_fault), .cause(hq_fault_cause), .fault_hi(hq_fault_hi), .fs_off(1'b0),
-      .vs_off(1'b0), .ux(hq_ux), .ul(hq_ul), .vst(hq_vsb),
+      .vs_off(1'b0), .vstart_nz(1'b0), .ux(hq_ux), .ul(hq_ul), .vst(hq_vsb),
       .q_rvc(hq_rvc), .q_pnpc(hq_pred_npc), .q_illegal(hq_illegal), .q_mis_taken(hq_mis_taken),
       .q_mis_nt(hq_mis_nt), .q_gc(hq_gc), .qrec(), .rec(h_rec), .imm_wide());
    `IR_DECL(h_)

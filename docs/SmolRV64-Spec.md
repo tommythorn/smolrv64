@@ -1323,9 +1323,12 @@ instruction.
 entry keeps the state after its instruction in a table beside the ROB (a LUTRAM a column). vz says
 a vector instruction has been predecoded since the last refetch: vstart is 0 then, else it is the
 CSR's, which changes only by a write (which refetches), a trap and a vector instruction's
-retirement (which clears it). A branch's restart restores the frontend's state from its entry, a
-decode redirect from its record, and a squash at the head from the committed state, which commit
-takes from the same table on every port (a `vsetvl` commits the state it fired with), with vz 0.
+retirement (which clears it). The instructions that need vstart 0 (`vop_vs0`: the reductions,
+`vcpop.m`, `vfirst.m`, `vmsbf.m`, `vmsif.m`, `vmsof.m`, `viota.m` and `vcompress.vm`) are illegal at
+decode while it is not 0 (`core/directed/vstart.S`). A branch's restart restores the frontend's state
+from its entry, a decode redirect from its record, and a squash at the head from the committed state,
+which commit takes from the same table on every port (a `vsetvl` commits the state it fired with),
+with vz 0.
 
 **vl is versioned at decode.** A `vset` that sets vl allocates the next version, an entry of the
 VL file (16 of 8 bits, VLMAX is at most 128), in ring order: the predecode holds a bundle while
