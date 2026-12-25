@@ -1374,9 +1374,11 @@ Its bounds are a few adders a uop, relative to register r's first element (the b
 distance between r's elements and q's, the slide up's kept and the slide down's past-VLMAX
 elements), each element comparing them with its own index. Uop (r, q) writes each active element of register r whose source element (its index
 gi: the slide's offset from it, or the gather's index, vs1's element, past 255 as 0x1ff) is in vs2's
-register q, a select among q's elements; the q = 0 uop also those that take the scalar (a
-`vslide1`'s, an f-register one not NaN-boxed to SEW as the canonical NaN) or zero (a source past
-VLMAX, but a slide up's). `vcompress.vm` stays `smolrv64_vu`'s (LMUL² uops): its walk carries the
+register q, a select among q's elements. The elements that take the scalar (a `vslide1`'s, an
+f-register one not NaN-boxed to SEW as the canonical NaN) or zero (a source past VLMAX, but a slide
+up's) are a gather's q = 0 uop's and a slide's q = r one's: a slide down may be in place (vd = vs2),
+and no uop after (r, r) takes an element from vs2's register r (`core/directed/vslide.S`).
+`vcompress.vm` stays `smolrv64_vu`'s (LMUL² uops): its walk carries the
 count of vs1's set bits, which in one cycle is a 128-bit count before every element's place.
 **The mask operations** are the F stage's, one uop in one cycle: the mask-logical ones (`vmandn` ..
 `vmxnor`) write vd's body bits (at or past vstart, below vl) and keep the rest; `vcpop.m` and

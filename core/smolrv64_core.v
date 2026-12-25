@@ -3597,9 +3597,11 @@ module smolrv64_core
    // THE PERMUTATIONS (vop_cls 7 and 8 but the quick gathers and vcompress, smolrv64_vu's: the slides,
    // vslide1up/down and vfslide1up/down, vrgather.vv, vrgatherei16, a masked vrgather.vx/.vi), in one
    // cycle a uop. Uop (r, q) writes each active element of register r of the destination whose source
-   // is element gi of the group when register q of vs2 (vb) holds it; the q = 0 uop also those that
-   // take the scalar (vslide1's) or zero (a source past VLMAX, but a slide up's). A gather's index is
-   // vs1's element (va), vrgatherei16's at 16 bits, past 255 as 0x1ff.
+   // is element gi of the group when register q of vs2 (vb) holds it. The elements that take the
+   // scalar (vslide1's) or zero (a source past VLMAX, but a slide up's) are a gather's q = 0 uop's and
+   // a slide's q = r one's: a slide down may be in place (vd = vs2), and no uop after (r, r) takes an
+   // element from vs2's register r. A gather's index is vs1's element (va), vrgatherei16's at 16
+   // bits, past 255 as 0x1ff.
    wire         fv_p   = fv_v & ~fv_q & ((vop_cls(f_insn) == 4'd7) | (vop_cls(f_insn) == 4'd8)) & (fv_op6 != 6'b010111);
    wire         vp_vv  = (fv_f3 == 3'b000) | (fv_f3 == 3'b010);
    wire         vp_one = (fv_f3 == 3'b110) | (fv_f3 == 3'b101);      // vslide1, vfslide1: the scalar
@@ -3658,9 +3660,9 @@ module smolrv64_core
             if (~vp_act | (vp_up & ~vp_one & (vp_ee < vp_u))) begin
                vp_w[vpe] = 1'b0;                                     // inactive, or below a slide up's offset
             end else if ((vp_up & vp_one & (vp_rb == 8'd0) & (vpe == 0)) | (vp_dn & vp_one & (vp_ee == vp_hi - 11'sd1))) begin
-               vp_w[vpe] = (vp_qq == 3'd0);  vp_sc[vpe] = 1'b1;
+               vp_w[vpe] = (vp_qq == vp_r);  vp_sc[vpe] = 1'b1;
             end else if (vp_dn & (vp_ee >= vp_p)) begin
-               vp_w[vpe] = (vp_qq == 3'd0);  vp_z[vpe] = 1'b1;
+               vp_w[vpe] = (vp_qq == vp_r);  vp_z[vpe] = 1'b1;
             end else begin
                vp_w[vpe] = (vp_d >= -vp_ee) & (vp_d < vp_n - vp_ee);
             end
