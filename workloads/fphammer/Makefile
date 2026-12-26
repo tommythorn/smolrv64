@@ -73,3 +73,10 @@ cbozero.bin: cbozero.elf
 cbozero.elf: cbozero.c crt0.s fphammer.ld
 	$(RV)gcc -mabi=lp64d -mcmodel=medany -march=rv64gc_zicsr_zicboz -fno-builtin -nostdlib \
 		-Wl,-Tfphammer.ld -O2 crt0.s cbozero.c -o cbozero.elf
+
+mmio.bin: mmio.elf
+	$(RV)objcopy -O binary mmio.elf mmio.bin
+
+mmio.elf: mmio.c crt0.s fphammer.ld
+	$(RV)gcc -mabi=lp64d -mcmodel=medany -march=rv64gc_zicsr_zicboz -fno-builtin -nostdlib \
+		-Wl,-Tfphammer.ld -O2 crt0.s mmio.c -o mmio.elf
