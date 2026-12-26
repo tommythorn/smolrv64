@@ -4360,7 +4360,7 @@ module smolrv64_core
                          // was the worst family of the C0 IW=3 census (m_addr_reg -> hpm_ev_q_reg).
                          // A load completes when it lands; a store when the LSU takes it from the
                          // senior queue -- which is what "completion" means since the queues.
-                         redirect | fr_rel, lsu_pt_ack & pt_store, ld_land};   // REDIR: a restart ends
+                         redirect | fr_rel, sq_c_take, ld_land};   // REDIR: a restart ends
 
    // THE COUNTERS' CLASSIFIER RUNS A CYCLE BEHIND, FROM REGISTERS. td_k above reads the cycle's
    // latest signals (the dispatch take, the queue head's credits, M, the redirect), and its depth
