@@ -67,6 +67,13 @@ csrreplay.elf: csrreplay.c crt0.s fphammer.ld
 	$(RV)gcc -mabi=lp64d -mcmodel=medany -march=rv64gc_zicsr -fno-builtin -nostdlib \
 		-Wl,-Tfphammer.ld -O2 crt0.s csrreplay.c -o csrreplay.elf
 
+remap.bin: remap.elf
+	$(RV)objcopy -O binary remap.elf remap.bin
+
+remap.elf: remap.c crt0.s fphammer.ld
+	$(RV)gcc -mabi=lp64d -mcmodel=medany -march=rv64gc_zicsr -fno-builtin -nostdlib \
+		-Wl,-Tfphammer.ld -O2 crt0.s remap.c -o remap.elf
+
 cbozero.bin: cbozero.elf
 	$(RV)objcopy -O binary cbozero.elf cbozero.bin
 
