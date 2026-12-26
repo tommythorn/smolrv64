@@ -349,7 +349,7 @@ empty ROB no longer means its stores have reached memory, and "at the ROB head"
 no longer means "every older store has drained". Every precondition that used
 either as a proxy for visibility names the queue explicitly, at one site each:
 the serialization drain (`drained = rob_empty & sq_occ == 0`, which every fence,
-fence.i, sfence.vma, AMO/LR/SC, CSR and trap op waits on -- sound there because a
+fence.i, sfence.vma, satp access, AMO/LR/SC and trap op waits on -- sound there because a
 serializing op dispatches only once nothing older is in flight, so the queue holds
 nothing younger either), the CBO start in M (`m_cbo_wait = sq_av_any`: an entry
 WITH AN ADDRESS, because M translates in program order so every older store has

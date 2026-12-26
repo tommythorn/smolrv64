@@ -207,7 +207,7 @@ held a group until its room appeared and dispatched it in that cycle.
 | `~cr_rob` | no free ROB row within the 58 the ROB fills at IW=4 (`ROB_CAP`, §6) beyond the IR group's (`st_rob`) |
 | `~cr_i/l/f` | the member's scheduler (its lane's, rotated by `lc`) has no entry beyond its dispatch-stage register and the IR's op — integer 10 each; the head-op register holds one (`cr_l`: none in flight, none in the IR); for FP (`cr_f`), the F FIFO (8) and the FP scheduler (8, §6.1) have no room beyond the FIFO's ops and the IR's; `~cr_ld`/`~cr_st`, no LQ or SQ entry beyond the IR's (`st_iq`, `st_lq`, `st_sq`) |
 | `rn_stall` | any rename shard below its low-water mark (4 free registers for a lane's, 2 x `IW` for an FP shard) (`st_rn`), or the map's sweep after a squash (bad speculation's `bs:recover`, not a dispatch stall) |
-| `cr_ser`, `cr_csr` | a serializing op -- a fence, `fence.i`, an AMO, an xret, `ecall`/`ebreak`/`wfi`/`sfence.vma`, a trap from dispatch -- is **alone in flight**: it pops only when the ROB AND the store queue have drained (`drained`, rule C5) and the IR is empty, and nothing pops behind it until it commits. A CSR op does not drain: it waits only for the CSR op before it (`csr_infl`, or one in the IR) (`st_srz`) |
+| `cr_ser`, `cr_csr` | a serializing op -- a fence, `fence.i`, an AMO, an xret, `ecall`/`ebreak`/`wfi`/`sfence.vma`, a trap from dispatch -- is **alone in flight**: it pops only when the ROB AND the store queue have drained (`drained`, rule C5) and the IR is empty, and nothing pops behind it until it commits. A CSR op does not drain: it waits only for the CSR op before it (`csr_infl`, or one in the IR) (`st_srz`). One on `satp` does drain, as `sfence.vma` does: the store queue forwards on the virtual page (§8), and a committed store outlives the redirect |
 
 ### 3.3 M stalls — `m_done` low
 
@@ -1237,7 +1237,7 @@ that does nothing else (no multiply, divide, address or branch resolution, whate
 look like: a fetch fault's instruction is 0, which reads as a load), and its FP sources (an FP op
 trapping at FS off) are no sources to the lane. At most one is in flight: every one but a CSR op
 is serialising at dispatch (`ser_block` drains the ROB and the store queue before it and lets
-nothing dispatch behind it), and a CSR op dispatches without draining but only once the CSR op
+nothing dispatch behind it), and a CSR op dispatches without draining (`satp`'s drains) but only once the CSR op
 before it has fired (`csr_infl`), so the SYSQ is free when lane A hands one over -- or holds a
 load's or store's fault or replay, which the SYSQ takes at the ROB head with no credit: the system
 op is younger, dies at that record's redirect, and is not loaded over it. The SYSQ is one
@@ -2967,6 +2967,7 @@ from the checkpoint's first instruction.
 | the D$ | `core/run-dcache-tb.sh` | `DCACHE-TB: 48 of 48 runs pass` (6 seeds × in-order/reordering memory × default, slow, fast-with-stores, remap-heavy; every outcome occurs; memory equals gold after every clean) |
 | load/store queues | `core/run-lqsq-tb.sh` | `LQSQ-TB PASS` (85 directed checks) |
 | load/store queues, random | `core/run-lqsq-rand-tb.sh` | `LQSQ-RAND PASS` |
+| store forwarding across a `satp` write | `core/run-satpfwd-tb.sh` | `SATPFWD-TB PASS` |
 | virtio-net DMA, both directions | `src/run-tb.sh` (`tb_virtio_net.v`) | `VNET-TB PASS` (8 TX + 8 RX frames at every alignment, 4 TX descriptor chains, cycles per frame printed) |
 | Ethernet RX engine (MACs + the slot ring, two clocks) | `core/run-ethrx-tb.sh` | `eth_rx_engine: PASS` (a burst, a full ring, an ack landing mid-frame, FCS-bad, over-long, a GMII reset with its clock stopped while frames are held, one arrives and one is released) |
 | Ethernet TX engine (the engine and both MACs, two clocks) | `src/run-tb.sh` (`eth_tx_engine_tb.cpp`) | `eth_tx_engine_loop_top: PASS` (a GMII reset with its clock stopped at each of 140 points of a frame's life: the frame arrives whole, busy clears) |

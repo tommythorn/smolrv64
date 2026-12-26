@@ -69,10 +69,11 @@ module smolrv64_gclass
 
    // the memory queue it allocates in (rule C1: a plain load or store, not an AMO or a CBO), and
    // how it serialises: a CSR op waits only for the CSR op before it; a trap at dispatch or any
-   // other serialising op drains the machine first and is alone in flight
+   // other serialising op drains the machine first and is alone in flight. A CSR op on satp drains
+   // too: the store queue forwards on the virtual page, so its stores must share an address space
    wire ld_nb  = is_mem & ~is_store & ~is_amo & ~is_cbo;
    wire st_nb  = is_store & ~is_amo & ~is_cbo;
-   wire csr_op = is_csr & ~illegal & ~fault;
+   wire csr_op = is_csr & (insn[31:20] != 12'h180) & ~illegal & ~fault;
    wire ser    = (is_serialize & ~csr_op) | illegal | fault;
 
    assign gc = {ser, csr_op, st_nb, ld_nb, dcr, fp_valid, ord, irqop, plain, cls_fc, cls_i, cls_l, cls_s, cls_m, cls_c, cls_f};
