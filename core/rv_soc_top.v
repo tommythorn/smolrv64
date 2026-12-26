@@ -234,12 +234,17 @@ module rv_soc_top #(
    wire is_buildid_r = (dmem_raddr & ~64'hff)     == BUILDID_BASE;  // 256 B window (read-only)
    wire is_fbdiag_r  = (dmem_raddr & ~64'hff)     == FBDIAG_BASE;   // 256 B window (read-only)
    wire [63:0] fbdiag_rdata;   // driven by the capture block down by the fetch buffer
-   wire is_dev_r   = is_clint_r | is_uart_r | is_plic_r | is_virtio_r | is_buildid_r | is_fbdiag_r;
    wire is_clint_w = (dmem_wabase & ~64'hffff)     == CLINT_BASE;
    wire is_uart_w  = (dmem_wabase & ~64'hf)        == UART_BASE;
    wire is_plic_w  = (dmem_wabase & ~64'h3ff_ffff) == PLIC_BASE;
    wire is_virtio_w = (dmem_wabase & ~64'h7fff)    == VIRTIO_BASE && dmem_wabase[14:13] != 2'b00;
-   wire is_dev_w   = is_clint_w | is_uart_w | is_plic_w | is_virtio_w;
+   // THE DEVICE SIDE IS WHAT IS NOT MEMORY, with or without a device at the address; memory is the
+   // LSU's pa_mem, DRAM and the local SRAM. Where no device is, a read returns 0 and a write is
+   // dropped, both answered as a device's. As ORs of the devices' compares, these left a write to a
+   // hole or to a read-only window without an accept: the store stayed in the store queue for good,
+   // and the hart with it. And a hole's read went to the D$, which answers whole doublewords only.
+   wire is_dev_r   = (dmem_raddr  < BASE) & ((dmem_raddr  >> LRAM_LG2) != (LBASE >> LRAM_LG2));
+   wire is_dev_w   = (dmem_wabase < BASE) & ((dmem_wabase >> LRAM_LG2) != (LBASE >> LRAM_LG2));
    // virtio-mmio register access: 32-bit. The probe LSU bus is byte-addressed and
    // RIGHT-ALIGNED -- it presents/consumes "8 bytes @ mem_*addr" with the addressed
    // bytes in the LOW lane and the byte mask low-aligned (store drain: sb_data=raw,

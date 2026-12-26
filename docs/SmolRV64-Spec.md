@@ -2080,8 +2080,9 @@ while `mstatus.MXR` is set. Translation, the PMA check and a fault's `stval`/`mt
 masked address; instruction fetch and page-table walks are never masked. Directed test:
 `core/directed/supm.S`; on the board, `tools/board/pmtest` enables it through `prctl`.
 
-The MMU also range-checks the resolved PA: anything outside {RAM, CLINT, PLIC, UART, LSRAM,
-virtio} faults rather than being silently dropped.
+The MMU also range-checks the resolved PA: at or above `DRAM_TOP` it faults (§10.3). An access below
+DRAM does not fault: what is not memory (DRAM and the local SRAM) is the device side's, and where
+no device is, a load returns 0 and a write is dropped, as by a read-only window.
 
 Each `mmu` also drives **`t_lvl`** (the resolved leaf level, from the walk or the hit TLB
 entry; Stage 2 increment 1). The iMMU's `t_lvl` (`imem_xlvl` out of the core) gives the
@@ -2971,6 +2972,7 @@ from the checkpoint's first instruction.
 | Ethernet RX engine (MACs + the slot ring, two clocks) | `core/run-ethrx-tb.sh` | `eth_rx_engine: PASS` (a burst, a full ring, an ack landing mid-frame, FCS-bad, over-long, a GMII reset with its clock stopped while frames are held, one arrives and one is released) |
 | Ethernet TX engine (the engine and both MACs, two clocks) | `src/run-tb.sh` (`eth_tx_engine_tb.cpp`) | `eth_tx_engine_loop_top: PASS` (a GMII reset with its clock stopped at each of 140 points of a frame's life: the frame arrives whole, busy clears) |
 | CBO behind and ahead of stores | `make -C workloads/fphammer cbozero.bin && FW=$PWD/workloads/fphammer/cbozero.bin CYC=4000000 core/run-linux.sh` | `cbozero: ok` (the tiny128 boot issues no cbo.zero; the Geekbench image does, at SLUB init) |
+| accesses below DRAM, by address: holes, the read-only windows, the local SRAM | `core/run-mmio-tb.sh` | `MMIO-TB PASS` |
 | long guest (per batch) | `core/run-cosim-gb5.sh` | no divergence through the kernel boot (>400 M cycles) |
 | disk-backed lockstep: virtio-blk, coherent DMA (`dma-coherent`: the testbench's slave snoops each line through `rv_soc_top`'s DMA port first; 1.5 G cycles, ~80 min: userspace starts after ~1.3 G) | `make -C workloads/tiny128 cosim-blk` | no divergence, `BLKCHECK-OK` on the console (the initrd's S99blkcheck mounts the 4 MiB ext4 image, verifies every byte, writes a copy back and re-reads it past the page cache); the runner fails on `BLKCHECK-FAIL` or its absence |
 | memrand: random memory ordering under the lockstep (B4, 2026-09-18) | `make -C workloads/memrand sweep SEEDS="1 2 3 4"` (and `sweep-iw3`) | `MEMRAND seed=N: PASS` for every seed: a 50 k-op random stream of loads/stores/AMOs/LR-SC/FP/cbo/wrong-path cbo.zero and stores behind a late always-taken branch/fences/sfence.vma/pointer chases/megapage remaps over three VA aliases in S-mode, with the testbench's DMA agent (its lines flushed from the D$ first) interrupting through PLIC source 11, whose handler reads the window cached (a stale line diverges: with the agent's flush turned into a clean, seed 1 does); every load and every store byte judged by the lockstep |
