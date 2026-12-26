@@ -487,7 +487,7 @@ module smolrv64_lsu
 
    // ------------------------------------------------------- AMO RMW datapath
    wire        a_isw   = (req_size == 2'd2);
-   wire        a_half  = req_vaddr[2];
+   wire        a_half  = req_vaddr[2] & mem_q;   // a device's word is in the low lane at any address
    wire [31:0] a_old32 = a_half ? mem_rdata[63:32] : mem_rdata[31:0];
    wire [31:0] a_d32   = req_st_data[31:0];
    wire [63:0] a_data  = req_st_data;
@@ -977,8 +977,10 @@ module smolrv64_lsu
                    // picks the .W half). The memory port is byte-address-relative, so
                    // the write must use the ALIGNED address too -- using the raw PA
                    // shifts a .W half-word write 4 bytes past its target.
-                   pa_q      <= eff_pa & PA_DWM;
-                   mem_raddr <= {{(AW-PAW){1'b0}}, eff_pa & PA_DWM};
+                   // A device's atomic keeps its address, as a device's load and store do: the
+                   // containing word names the register below it.
+                   pa_q      <= pa_mem ? (eff_pa & PA_DWM) : eff_pa;
+                   mem_raddr <= {{(AW-PAW){1'b0}}, pa_mem ? (eff_pa & PA_DWM) : eff_pa};
                    mem_ren   <= 1'b1;  rfast_q <= 1'b0;
                    st        <= S_ARD;
                 end else begin

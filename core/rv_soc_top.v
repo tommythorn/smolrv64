@@ -227,6 +227,9 @@ module rv_soc_top #(
    // from the base equivalent. If this ever fires, the decode above is addressing the wrong word.
    always @(posedge clk) if (!reset & dmem_wfsm & is_dev_w & (dmem_waddr != dmem_wabase))
       $fatal(1, "rv_soc_top: device write straddled a word (beat %h base %h)", dmem_waddr, dmem_wabase);
+   // ...and its bytes start in lane 0, at the address it names: a device's port is right-aligned (below).
+   always @(posedge clk) if (!reset & dmem_wfsm & is_dev_w & (|dmem_wmask) & ~dmem_wmask[0])
+      $fatal(1, "rv_soc_top: a device write at %h with byte mask %b, not right-aligned", dmem_wabase, dmem_wmask);
    wire is_clint_r = (dmem_raddr & ~64'hffff)     == CLINT_BASE;
    wire is_uart_r  = (dmem_raddr & ~64'hf)        == UART_BASE;
    wire is_plic_r  = (dmem_raddr & ~64'h3ff_ffff) == PLIC_BASE;   // 64 MiB region

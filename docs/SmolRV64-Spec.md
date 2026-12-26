@@ -1753,8 +1753,10 @@ and `vlseg8e8.v` 145.1 (`vle8.v` 7.1).
   accept travelling back (a combinational accept into M's `done` and the scheduler was
   0.65 ns over at 166 MHz). The LSU knows a store to memory from one to a device by its
   registered `mem_q`: a plain store to a device (bare M-mode has no PBMT, so no NC bit) ends at
-  the device's own accept instead. In the cycle a store is taken the LSU loads the next queued
-  store straight into `S_ST` (`take_next`), so stores stream at one a cycle.
+  the device's own accept instead. An atomic to a device keeps its address, its word in the low
+  lane, like a device's load and store; one to memory names the containing doubleword. In the
+  cycle a store is taken the LSU loads the next queued store straight into `S_ST` (`take_next`),
+  so stores stream at one a cycle.
   The store register takes its store the same way (`wr_room`), one a cycle, and writes only
   when the state machine does not; its writes are only ever memory, so the SoC's device address,
   decode and write strobes follow the state machine's write (`dmem_wfsm`) and its own base. Two
@@ -2972,7 +2974,7 @@ from the checkpoint's first instruction.
 | Ethernet RX engine (MACs + the slot ring, two clocks) | `core/run-ethrx-tb.sh` | `eth_rx_engine: PASS` (a burst, a full ring, an ack landing mid-frame, FCS-bad, over-long, a GMII reset with its clock stopped while frames are held, one arrives and one is released) |
 | Ethernet TX engine (the engine and both MACs, two clocks) | `src/run-tb.sh` (`eth_tx_engine_tb.cpp`) | `eth_tx_engine_loop_top: PASS` (a GMII reset with its clock stopped at each of 140 points of a frame's life: the frame arrives whole, busy clears) |
 | CBO behind and ahead of stores | `make -C workloads/fphammer cbozero.bin && FW=$PWD/workloads/fphammer/cbozero.bin CYC=4000000 core/run-linux.sh` | `cbozero: ok` (the tiny128 boot issues no cbo.zero; the Geekbench image does, at SLUB init) |
-| accesses below DRAM, by address: holes, the read-only windows, the local SRAM | `core/run-mmio-tb.sh` | `MMIO-TB PASS` |
+| accesses below DRAM, by address: holes, the read-only windows, the local SRAM; word atomics on device registers | `core/run-mmio-tb.sh` | `MMIO-TB PASS` |
 | long guest (per batch) | `core/run-cosim-gb5.sh` | no divergence through the kernel boot (>400 M cycles) |
 | disk-backed lockstep: virtio-blk, coherent DMA (`dma-coherent`: the testbench's slave snoops each line through `rv_soc_top`'s DMA port first; 1.5 G cycles, ~80 min: userspace starts after ~1.3 G) | `make -C workloads/tiny128 cosim-blk` | no divergence, `BLKCHECK-OK` on the console (the initrd's S99blkcheck mounts the 4 MiB ext4 image, verifies every byte, writes a copy back and re-reads it past the page cache); the runner fails on `BLKCHECK-FAIL` or its absence |
 | memrand: random memory ordering under the lockstep (B4, 2026-09-18) | `make -C workloads/memrand sweep SEEDS="1 2 3 4"` (and `sweep-iw3`) | `MEMRAND seed=N: PASS` for every seed: a 50 k-op random stream of loads/stores/AMOs/LR-SC/FP/cbo/wrong-path cbo.zero and stores behind a late always-taken branch/fences/sfence.vma/pointer chases/megapage remaps over three VA aliases in S-mode, with the testbench's DMA agent (its lines flushed from the D$ first) interrupting through PLIC source 11, whose handler reads the window cached (a stale line diverges: with the agent's flush turned into a clean, seed 1 does); every load and every store byte judged by the lockstep |
