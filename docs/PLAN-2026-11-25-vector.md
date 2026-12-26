@@ -479,10 +479,11 @@ and each one's destination (vd + an offset, the x-register rd, or VH2), sources 
 after a move-in, or VH2; vs2 + an offset; v0) and place. A uop has the F scheduler's five sources at
 most, so a class that would need six splits: narrowing is two uops a destination register (one a
 wide source register); slides, gathers and vcompress are LMUL² uops, one a destination and source
-register, each writing the destination elements whose source lies in its source register (the q = 0
-one also those past the group); vrgatherei16 at SEW 8 is 2 LMUL². A reduction runs through VH2 (a
-third FP-kind hidden register), LMUL uops then one that writes vd's element 0. The uop index is 7 bits
-(65 uops: an LMUL-8 .vx slide). The place is 16 bits: {vz, SEW, LMUL, h, x, k/q, r}.
+register, each writing the destination elements whose source lies in its source register (a gather's
+q = 0 one and a slide's q = r one also those past the group); vrgatherei16 at SEW 8 is 2 LMUL². A
+reduction runs through VH2 (a third FP-kind hidden register), LMUL uops then one that writes vd's
+element 0. The uop index is 7 bits (65 uops: an LMUL-8 .vx slide). The place is 16 bits: {vz, SEW,
+LMUL, h, x, k/q, r}.
 
 **The units.** `smolrv64_vu` is combinational, a uop a cycle at the F stage; `smolrv64_vmd` holds the
 F stage for a multiply (every element's product at once, a (SEW+1)² signed product a lane, registered
