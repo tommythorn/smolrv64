@@ -319,7 +319,9 @@ module virtio_blk #(
               // the capacity stays 0, so every request with data is out of range and
               // answered IOERR -- the serial number udev reads at boot (GET_ID)
               // included: no request waits on a card that is not there.
-              if (queue_configured && driver_ok && (sd_ready || sd_error) &&
+              // Hold off also while the SD host ends a block of a request that a device reset
+              // cut off: until then it owns the block buffer, and a write's data would be lost.
+              if (queue_configured && driver_ok && (sd_ready && !sd_busy || sd_error) &&
                   (blk_notify || notify_pending)) begin
                  notify_pending <= 1'b0;
                  left_idle_ever <= 1'b1;   // ILA_DEV: backend EVER started servicing a notify

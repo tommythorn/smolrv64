@@ -265,6 +265,41 @@ int main(int argc, char** argv) {
         check(mem_rd_byte(STATUS) == 0, "multi-write: status == S_OK");
     }
 
+    // ---- Test 6: the driver resets the device (status 0, the SD host runs on) at points of a
+    //      4-sector read, then reads or writes other sectors. They must get their own data. -------
+    {
+        std::array<uint8_t,512> a[4], b[4];
+        for (int s = 0; s < 4; s++) for (int i = 0; i < 512; i++) { a[s][i] = (uint8_t)(s*17 + i*11 + 3); b[s][i] = (uint8_t)(0xC0 ^ (s*29) ^ (i*3)); }
+        int rd_bad = 0, wr_bad = 0, n = 0;
+        for (long cut = 500; cut < 200000; cut += 9973, n++) {
+            const bool write = n & 1;
+            for (int s = 0; s < 4; s++) { card.store[80 + s] = a[s]; card.store[90 + s] = write ? a[0] : b[s]; }
+            for (int k = 0; k < 2; k++) {                       // the read that is cut off, then the next request
+                dut->device_status = 0; for (int i = 0; i < 100; i++) tick();
+                mem_wr16(AVAIL + 2, 0); mem_wr16(USED + 2, 0);
+                dut->device_status = 0x0f; tick();
+                const bool w = k == 1 && write;
+                for (int s = 0; s < 4; s++) mem_wr_bytes(DATA + s*512, w ? b[s].data() : std::array<uint8_t,512>{}.data(), 512);
+                set_blk_hdr(w ? 1 /*T_OUT*/ : 0 /*T_IN*/, k == 0 ? 80 : 90);
+                set_desc(0, HDR, 16, F_NEXT, 1); set_desc(1, DATA, 512*4, w ? F_NEXT : F_NEXT | F_WRITE, 2); set_desc(2, STATUS, 1, F_WRITE, 0);
+                mem_wr_bytes(STATUS, (const uint8_t*)"\xff", 1);
+                if (k == 0) {
+                    mem_wr16(AVAIL + 4, 0); mem_wr16(AVAIL + 2, 1);
+                    dut->queue_notify_pulse = 1; tick(); dut->queue_notify_pulse = 0;
+                    for (long i = 0; i < cut; i++) tick();
+                } else run_request(1, 1);
+            }
+            bool ok = mem_rd_byte(STATUS) == 0;
+            for (int s = 0; s < 4; s++)
+                if (write) ok = ok && card.store[90 + s] == b[s];
+                else for (int i = 0; i < 512; i++) ok = ok && mem_rd_byte(DATA + s*512 + i) == b[s][i];
+            if (!ok) (write ? wr_bad : rd_bad)++;
+        }
+        printf("device reset within a read: %d cut off, wrong after it: %d reads, %d writes\n", n, rd_bad, wr_bad);
+        check(rd_bad == 0, "device reset: the next read got other sectors");
+        check(wr_bad == 0, "device reset: the next write did not reach its sectors");
+    }
+
     printf("%s (%d failure(s))\n", fails ? "virtio_blk: FAIL" : "virtio_blk: PASS", fails);
     delete dut;
     return fails ? 1 : 0;
