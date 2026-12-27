@@ -122,13 +122,15 @@ module smolrv64_lq
     input  wire [NENT-1:0]       unk_q,       // smolrv64_sq: an older store's address is still unknown (registered)
     input  wire [NENT-1:0]       viol,        // smolrv64_sq: it went ahead of an older store that overlaps it
     input  wire [NENT-1:0]       e_block,     // per entry: an older store aliases it
+    input  wire [NENT-1:0]       e_older_dev, // per entry: an older store to a device is live in the store queue
     // ...and it can take its bytes from that store instead (smolrv64_sq, registered): the store
     // covers them, has its data, and every older store's address is known. Forwards wait for their
     // landing in the LSU, two deep; fw_busy says both are waiting.
     input  wire [NENT-1:0]       e_fwd,
     input  wire                  fw_busy,
     output wire                  x_block,     // ...and the candidate is one, held right now
-    output wire                  x_devwait,   // the candidate is a device load waiting to be the head (counters only)
+    output wire                  x_devwait,   // the candidate is a device load waiting for the head or for an older
+                                              // device store (counters only)
     // ...and the seqno of the entry being tested, for smolrv64_sq's ld_older. That one is
     // pointer arithmetic against head, with no address and no adder in it.
     output wire [SQIB-1:0]       q_tag,
@@ -382,14 +384,19 @@ module smolrv64_lq
    // THE ACCESS CANDIDATE is the oldest entry that may go to memory now: filled and translated,
    // not faulting, not yet sent, no older store aliasing it (e_block, a register per entry; an
    // older store whose address is unknown counts), and either idempotent memory or, for a device
-   // load, its op at the ROB head. Loads reach memory in the order they become ready, not in
-   // program order: a single hart sees no difference between two loads in either order, a store
-   // never commits ahead of an older load that has not landed (the irrevocable pointer), and
-   // device loads wait for the head, which orders them against everything older.
+   // load, its op at the ROB head and no older store to a device live. Loads reach memory in the
+   // order they become ready, not in program order: a single hart sees no difference between two
+   // loads in either order, a store never commits ahead of an older load that has not landed (the
+   // irrevocable pointer), and device loads wait for the head and for the older device stores. The
+   // head alone does not order them against those: a committed store outlives its op there (rule
+   // C5), and while the LSU's store register holds a store to memory, a device's store behind it
+   // is not at the port yet. Stores to memory do not hold a device load: only a fence orders the
+   // two.
    // ...and NOT already sent: with every entry taken and none landed the ring wraps round to a
    // live, translated entry IN FLIGHT, and `v & av` would offer it a second time.
-   // "ITS OP IS THE ROB HEAD" IS A FLOP PER ENTRY (hd), compared against the head register as
-   // it stands: a device load goes the cycle after the head reaches it, and the flag is never
+   // "ITS OP IS THE ROB HEAD, NO OLDER DEVICE STORE IS LIVE" IS A FLOP PER ENTRY (hd), from the
+   // head register as it stands and e_older_dev, a flop too (at the head older stores only leave):
+   // with none live a device load goes the cycle after the head reaches it, and the flag is never
    // set for an entry that is not the head -- a live entry at the head stays there until it
    // lands, and a slot freed and refilled in one cycle is unfilled (av) for longer than the
    // flag's one-cycle lag. The head register is otherwise in front of the candidate pick, and
@@ -403,9 +410,9 @@ module smolrv64_lq
       assign cand_m[gc] = v[gc] & av[gc] & ~sent[gc] & tv[gc] & ~flt[gc];
       assign head_m[gc] = (rob[gc] == rob_head);
    end endgenerate
-   always @(posedge clk) hd <= reset ? {NENT{1'b0}} : (v & head_m);
-   always @(posedge clk) if (!reset && |(cand_m & hd & ~head_m))
-      $fatal(1, "smolrv64_lq: a candidate's head flag is set while its op is not the head (hd=%b head_m=%b cand=%b)", hd, head_m, cand_m);
+   always @(posedge clk) hd <= reset ? {NENT{1'b0}} : (v & head_m & ~e_older_dev);
+   always @(posedge clk) if (!reset && |(cand_m & hd & (~head_m | (~mem & e_older_dev))))
+      $fatal(1, "smolrv64_lq: a candidate's head flag is set while its op is not the head, or a device load's while an older device store is live (hd=%b head_m=%b older_dev=%b mem=%b cand=%b)", hd, head_m, e_older_dev, mem, cand_m);
    // A held load is ready too when it can forward: idempotent memory only (a device or uncached
    // load reads the device), and while no other forward is in flight.
    wire [NENT-1:0] fwd_m = e_fwd & mem & ~unc & {NENT{~fw_busy}};

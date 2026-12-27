@@ -156,6 +156,7 @@ module smolrv64_sq
                                               // UNKNOWN (the rest of l_block_q is a known overlap). Counters only.
     output wire [LQN-1:0]        l_block,     // per entry: an older store aliases it
     output wire [LQN-1:0]        l_older,     // per entry, REGISTERED: an older store is live (see below)
+    output wire [LQN-1:0]        l_older_dev, // per entry, REGISTERED: ...and it goes to a device
     output wire [LQN-1:0]        l_block_q,   // per entry, REGISTERED: l_block one cycle old, never the less
                                               // conservative -- what smolrv64_lq's candidate select reads (T1 (L) 2)
     // ld_older keeps a query port: it is pointer arithmetic against head, no address and no
@@ -766,6 +767,11 @@ module smolrv64_sq
          reg l_older_q;  initial l_older_q = 1'b0;
          always @(posedge clk) l_older_q <= |oldm;
          assign l_older[gl] = l_older_q;
+         // ...and whether one of them goes to a DEVICE: that holds a device load at the ROB head
+         // (rule C5). By then all older stores have committed, so their translations and `mem` are in.
+         reg l_odev_q;  initial l_odev_q = 1'b0;
+         always @(posedge clk) l_odev_q <= |(oldm & ~mem);
+         assign l_older_dev[gl] = l_odev_q;
          // A load can have at most cnt older live stores: a distance beyond the occupancy
          // is a seqno that wrapped, i.e. the defect above in any new clothing.
          always @(posedge clk) if (!reset & l_av[gl] & (l_dist > cnt))

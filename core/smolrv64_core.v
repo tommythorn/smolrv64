@@ -1934,6 +1934,7 @@ module smolrv64_core
    wire                lsu_sp_busy, lsu_sp_done;   // the LSU's store register: holds a store / the D$ takes it
    wire                sq_ld_block;      // instrumentation: candidate held by an alias
    wire [LQ_N-1:0]     sq_l_older;       // per load, registered: an older store is live
+   wire [LQ_N-1:0]     sq_l_older_dev;   // ...that goes to a device
    wire [LQ_N-1:0]     sq_l_cancel;      // per load, of registers: its start last cycle is void
    wire [LQ_N-1:0]     sq_l_block_live;  // the live alias block, the oracle for the registered copy the queue reads
    wire [SQ_IB:0]      sq_occ;
@@ -2102,7 +2103,7 @@ module smolrv64_core
       .l_fill(m_lq_fill), .l_fill_ix(m_lq_idx), .l_fill_go(m_lq_fill & lsu_xo_early), .l_cancel(sq_l_cancel),
       .l_fill_off(m_qva[11:0]), .l_fill_size(m_mem_size), .l_fill_flt(lsu_xo_flt),
       .l_fill_tv(lsu_xo_tv & ~lsu_xo_flt), .l_fill_pa(lsu_xo_pa),
-      .l_block(sq_l_block_live), .l_block_q(lq_e_block), .l_older(sq_l_older),
+      .l_block(sq_l_block_live), .l_block_q(lq_e_block), .l_older(sq_l_older), .l_older_dev(sq_l_older_dev),
       .ld_tag(lq_q_tag), .ld_older(sq_ld_older),
       .l_block_unk_q(sq_l_block_unk_q),
       .l_vpn(lq_e_vpn), .l_fill_vpn({m_bare, m_addr[38:12]}), .a_bare(m_bare), .l_fwd(sq_l_fwd),
@@ -2212,7 +2213,7 @@ module smolrv64_core
       .a_signed(m_mem_signed), .a_fp(m_is_fp), .a_unc(lsu_xo_unc & ~m_vnull), .a_mem(lsu_xo_mem | m_vnull),
       .e_off(lq_e_off), .e_size(lq_e_size), .e_tag(lq_e_tag), .e_av(lq_e_av),
       .e_wt(lq_e_wt), .e_pch(lq_e_pch), .e_acc(lq_e_acc), .unk_q(sq_l_unk_q), .viol(sq_l_viol),
-      .e_block(lq_e_block), .x_block(sq_ld_block), .q_tag(lq_q_tag),
+      .e_block(lq_e_block), .e_older_dev(sq_l_older_dev), .x_block(sq_ld_block), .q_tag(lq_q_tag),
       .e_vpn(lq_e_vpn), .e_fwd(sq_l_fwd), .fw_busy(lsu_fw_busy), .x_fwd(lq_x_fwd), .a_bare(m_bare),
       .b_idx(m_lq_idx), .b_ok(lq_b_ok),
       .x_v(lq_x_v), .x_idx(lq_x_idx), .x_pa(lq_x_pa), .x_size(lq_x_size),

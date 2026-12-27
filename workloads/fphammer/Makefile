@@ -53,6 +53,13 @@ csrirq.elf: csrirq.c crt0.s fphammer.ld
 	$(RV)gcc -mabi=lp64d -mcmodel=medany -march=rv64gc_zicsr -fno-builtin -nostdlib \
 		-Wl,-Tfphammer.ld -O2 crt0.s csrirq.c -o csrirq.elf
 
+devorder.bin: devorder.elf
+	$(RV)objcopy -O binary devorder.elf devorder.bin
+
+devorder.elf: devorder.c crt0.s fphammer.ld
+	$(RV)gcc -mabi=lp64d -mcmodel=medany -march=rv64gc_zicsr -fno-builtin -nostdlib \
+		-Wl,-Tfphammer.ld -O2 crt0.s devorder.c -o devorder.elf
+
 csrmprv.bin: csrmprv.elf
 	$(RV)objcopy -O binary csrmprv.elf csrmprv.bin
 
