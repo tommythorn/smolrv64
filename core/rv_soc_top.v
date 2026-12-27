@@ -256,9 +256,13 @@ module rv_soc_top #(
    // waits for an older device store to DRAIN" == "waits for it to be DELIVERED", so reads can't
    // overtake writes. One virtio op is outstanding at a time (LSU is single-outstanding + the fence
    // serialises device ops), so the single virtio_rvalid completes whichever of read/write is pending.
+   // A cbo.clean, cbo.flush or cbo.inval reaches no device, since no cache holds a device's registers.
+   // The LSU presents it as a write with no byte enabled, which CLINT, PLIC and the scanout take for a
+   // write of 0. So dev_wr leaves it out, and dev_wack completes it at every device, virtio included.
+   wire dev_wr   = dmem_wfsm & ~(dmem_cbo & ~dmem_cbo_zero);
    reg  vio_pending, vio_wpending;  initial begin vio_pending = 1'b0; vio_wpending = 1'b0; end
    wire vio_req  = dmem_ren & is_virtio_r & ~vio_pending & ~vio_wpending;
-   wire vio_wreq = dmem_wfsm & is_virtio_w & ~vio_wpending & ~vio_pending;
+   wire vio_wreq = dev_wr & is_virtio_w & ~vio_wpending & ~vio_pending;
    always @(posedge clk)
       if (reset) begin vio_pending <= 1'b0; vio_wpending <= 1'b0; end
       else begin
@@ -275,7 +279,7 @@ module rv_soc_top #(
    reg  dev_rvalid, dev_wack;
    always @(posedge clk) if (reset) begin dev_rvalid<=1'b0; dev_wack<=1'b0; end
       else begin dev_rvalid <= dmem_ren & is_dev_r & ~is_virtio_r;
-                 dev_wack <= dmem_wfsm & is_dev_w & ~is_virtio_w & ~dev_wack; end   // virtio: own req/rsp
+                 dev_wack <= dmem_wfsm & is_dev_w & ~(is_virtio_w & dev_wr) & ~dev_wack; end   // virtio: own req/rsp
    wire [63:0] clint_rdata;  wire clint_mtip, clint_msip;  wire [63:0] clint_mtime;
    // SCALE_DIV is DERIVED from the probe clock so it tracks a PROBE_CLK_DIV8 sweep: the DTB
    // declares timebase-frequency = 501253, so the CLINT must tick at that rate at ANY
@@ -289,7 +293,7 @@ module rv_soc_top #(
    // the sweep should PREFER frequencies where this divides cleanly.
    clint #(.SCALE_DIV(`PROBE_CLK_HZ / 501_253)) u_clint
      (.clk(clk), .reset(reset),
-      .we(dmem_wfsm & is_clint_w & ~dev_wack),
+      .we(dev_wr & is_clint_w & ~dev_wack),
       .addr(dev_addr[15:0]),
       .wdata(dmem_wdata), .wmask(dmem_wmask), .rdata(clint_rdata),
       .mtip(clint_mtip), .msip(clint_msip), .o_mtime(clint_mtime));
@@ -301,7 +305,7 @@ module rv_soc_top #(
    wire        uart_irq;
    plic u_plic
      (.clk(clk), .reset(reset),
-      .we(dmem_wfsm & is_plic_w & ~dev_wack), .re(dmem_ren & is_plic_r),
+      .we(dev_wr & is_plic_w & ~dev_wack), .re(dmem_ren & is_plic_r),
       .addr(plic_addr[23:0]), .wdata(dmem_wdata), .wmask(dmem_wmask), .rdata(plic_rdata),
       .src({2'd0, virtio_snd_irq, virtio_net_irq, virtio_irq, uart_irq, 5'd0, virtio_kbd_irq, 4'd0}), .meip(plic_meip), .seip(plic_seip),
       .dbg(plic_dbg));
@@ -657,9 +661,9 @@ module rv_soc_top #(
    //
    // The select carried no information. Each term is already gated by its own device class
    // AT ITS SOURCE, so at most one can ever be asserted:
-   //   dev_wack      <= dmem_wfsm & is_dev_w & ~is_virtio_w & ~dev_wack
+   //   dev_wack      <= dmem_wfsm & is_dev_w & ~(is_virtio_w & dev_wr) & ~dev_wack
    //   cache .wr_req  = dmem_wen & ~dc_wr_cpl & ~(dmem_wfsm & is_dev_w)   (a device store never reaches it)
-   //   vio_wpending  <= set only by dmem_wfsm & is_virtio_w
+   //   vio_wpending  <= set only by dev_wr & is_virtio_w
    // So an OR is equivalent -- and it is an OR of registered signals, with no compare in it.
    // The exclusivity is asserted rather than assumed.
    wire         vio_wack = virtio_rvalid & vio_wpending;

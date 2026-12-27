@@ -39,6 +39,13 @@ csrtest.elf: csrtest.c crt0.s fphammer.ld
 	$(RV)gcc -mabi=lp64d -mcmodel=medany -march=rv64gc_zicsr -fno-builtin -nostdlib \
 		-Wl,-Tfphammer.ld -O2 crt0.s csrtest.c -o csrtest.elf
 
+cbodev.bin: cbodev.elf
+	$(RV)objcopy -O binary cbodev.elf cbodev.bin
+
+cbodev.elf: cbodev.c crt0.s fphammer.ld
+	$(RV)gcc -mabi=lp64d -mcmodel=medany -march=rv64gc_zicsr_zicbom -fno-builtin -nostdlib \
+		-Wl,-Tfphammer.ld -O2 crt0.s cbodev.c -o cbodev.elf
+
 probetrap.bin: probetrap.elf
 	$(RV)objcopy -O binary probetrap.elf probetrap.bin
 
