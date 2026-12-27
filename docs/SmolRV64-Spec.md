@@ -2964,6 +2964,7 @@ from the checkpoint's first instruction.
 | directed tests, for what riscv-tests never does (a misaligned AMO; a counter overflow, Sscofpmf) | `core/run-directed.sh` (after `run-vl.sh`) | `PASS` for every test in `core/directed/` |
 | unit benches of the shared blocks and devices, under Verilator (the C++-driven benches, the SD-SPI host, virtio_blk and the Ethernet TX engine, included) | `src/run-tb.sh` | `tb pass=28 / 28` |
 | Linux lockstep vs simmerv | `CYC=300000000 core/run-cosim-linux.sh` | no assertion, no divergence; the retire count against `cosim-expected.txt`; every plain RAM store byte-exact (below) |
+| uncached stores to the on-chip SRAM | `core/run-sramnc-tb.sh` | `SRAMNC-TB PASS` |
 | the D$ | `core/run-dcache-tb.sh` | `DCACHE-TB: 48 of 48 runs pass` (6 seeds × in-order/reordering memory × default, slow, fast-with-stores, remap-heavy; every outcome occurs; memory equals gold after every clean) |
 | load/store queues | `core/run-lqsq-tb.sh` | `LQSQ-TB PASS` (85 directed checks) |
 | load/store queues, random | `core/run-lqsq-rand-tb.sh` | `LQSQ-RAND PASS` |

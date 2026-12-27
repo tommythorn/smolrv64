@@ -25,6 +25,13 @@ misalign.elf: misalign.c crt0.s fphammer.ld
 	$(RV)gcc -mabi=lp64d -mcmodel=medany -march=rv64gc_zicsr -fno-builtin -nostdlib \
 		-Wl,-Tfphammer.ld -O2 crt0.s misalign.c -o misalign.elf
 
+sramnc.bin: sramnc.elf
+	$(RV)objcopy -O binary sramnc.elf sramnc.bin
+
+sramnc.elf: sramnc.c crt0.s fphammer.ld
+	$(RV)gcc -mabi=lp64d -mcmodel=medany -march=rv64gc_zicsr_zicbom -fno-builtin -nostdlib \
+		-Wl,-Tfphammer.ld -O2 crt0.s sramnc.c -o sramnc.elf
+
 fpseq.bin: fpseq.elf
 	$(RV)objcopy -O binary fpseq.elf fpseq.bin
 

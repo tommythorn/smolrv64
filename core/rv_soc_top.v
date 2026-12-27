@@ -1034,6 +1034,20 @@ module rv_soc_top #(
    reg  [1:0]     l_beat;
    reg  [511:0]   l_q, l_q2;                     // the line, and the block RAM's output register
    wire           l_take   = m_q_valid & m_is_local & ~l_busy;
+   // A partial write (an uncached store, Svpbmt NC or IO) = read-modify-write: the request waits at
+   // the port until l_q2 holds its line, then the merged line is written. lmem keeps its single
+   // read site and single write site.
+   reg            l_old, l_old2;                 // l_q / l_q2 holds the line of the waiting write
+   wire           l_part   = m_q_we & ~&m_q_wmask & ~l_old2;
+   always @(posedge clk) begin
+      l_old  <= l_take & l_part & ~reset;
+      l_old2 <= l_take & l_part & ~reset & l_old;
+   end
+   wire [511:0]   l_merged;
+   genvar lb;
+   generate for (lb = 0; lb < 64; lb = lb + 1) begin : lmrg
+      assign l_merged[8*lb +: 8] = m_q_wmask[lb] ? m_q_wdata[8*lb +: 8] : l_q2[8*lb +: 8];
+   end endgenerate
    wire           l2_r_valid, l2_r_last, l2_w_valid;
    wire [MIDW-1:0] l2_r_id, l2_w_id;  wire [1:0] l2_r_beat;  wire [127:0] l2_r_data;
    wire           l_r_go   = l_rd & ~l2_r_valid;                // a beat leaves this cycle
@@ -1045,10 +1059,8 @@ module rv_soc_top #(
          // l_line, so narrow explicitly and assert the precondition rather than trust it.
          if (|l_line[LAW-1:LLW])
             $fatal(1, "rv_soc_top: local SRAM line %h out of range (NLLINE=%0d)", l_line, NLLINE);
-         if (m_q_we && m_q_wmask != {64{1'b1}})
-            $fatal(1, "rv_soc_top: a partial-line write to the local SRAM (mask %h)", m_q_wmask);
-         if (m_q_we) lmem[l_line[LLW-1:0]] <= m_q_wdata;
-         else        l_q <= lmem[l_line[LLW-1:0]];
+         if (m_q_we & ~l_part) lmem[l_line[LLW-1:0]] <= l_merged;
+         else                  l_q <= lmem[l_line[LLW-1:0]];
          l_id <= m_q_id;
       end
       l_q2 <= l_q;
@@ -1056,7 +1068,7 @@ module rv_soc_top #(
       else begin
          l_ld <= l_take & ~m_q_we;
          l_ld2 <= l_ld;
-         if (l_take) begin l_busy <= 1'b1; l_beat <= 2'd0; l_wd <= m_q_we; end
+         if (l_take & ~l_part) begin l_busy <= 1'b1; l_beat <= 2'd0; l_wd <= m_q_we; end
          if (l_ld2) l_rd <= 1'b1;
          if (l_r_go) begin
             l_beat <= l_beat + 2'd1;
@@ -1068,7 +1080,7 @@ module rv_soc_top #(
 
    // the L2: requests outside the SRAM; its own below, on the external DDR port
    wire           l2_q_ready;
-   assign m_q_ready = m_is_local ? ~l_busy : l2_q_ready;
+   assign m_q_ready = m_is_local ? ~l_busy & ~l_part : l2_q_ready;
    // with the trace store the L2 is 1 MiB: the store's rows take the other half of the URAM column
 `ifndef SMOLRV64_FRING
    localparam integer L2SB = 11;
