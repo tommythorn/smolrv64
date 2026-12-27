@@ -46,6 +46,7 @@ module virtio_snd #(
     output reg  [31:0] dma_cmd_addr,
     output reg  [63:0] dma_cmd_wdata,
     output reg  [ 7:0] dma_cmd_wstrb,
+    output wire        dma_cmd_reset,       // the device is in reset: its command there is void
     input  wire        dma_rsp_valid,
     input  wire [63:0] dma_rsp_rdata,
     input  wire        dma_rsp_error
@@ -82,6 +83,7 @@ module virtio_snd #(
       .queues_driver(qs_driver), .queues_device(qs_device),
       .device_status(dev_status));
    wire driver_ok = dev_status[2];
+   assign dma_cmd_reset = dev_status == 8'd0;
 
    // counters (0xF00, read-only): frames played, frames of silence while running (underruns),
    // txq buffers returned, control requests answered; and the stream's parameters

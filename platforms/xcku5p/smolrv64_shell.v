@@ -372,7 +372,7 @@ module smolrv64_shell #(
    wire [31:0] virtio_net_debug_dma_error_count;
    // the devices' DMA commands, port k's field of each: 0 virtio-blk, 1 virtio-net, 2 sound,
    // 3 the keyboard; one dma_master serves them (u_dma), an answer's data to all
-   wire [3:0]   dv_valid, dv_ready, dv_write, dv_stream, dv_rsp;
+   wire [3:0]   dv_valid, dv_ready, dv_write, dv_stream, dv_reset, dv_rsp;
    wire [127:0] dv_addr;  wire [255:0] dv_wdata;  wire [31:0] dv_wstrb;
    wire [63:0]  dv_rdata;  wire dv_error;
    // ...and its AXI master
@@ -690,7 +690,7 @@ module smolrv64_shell #(
       .sd_miso                 (blk_miso),
       .sd_cs_n                 (blk_cs_n),
       .dma_cmd_valid(dv_valid[0]), .dma_cmd_ready(dv_ready[0]), .dma_cmd_write(dv_write[0]), .dma_cmd_stream(dv_stream[0]),
-      .dma_cmd_addr(dv_addr[0*32 +: 32]), .dma_cmd_wdata(dv_wdata[0*64 +: 64]), .dma_cmd_wstrb(dv_wstrb[0*8 +: 8]),
+      .dma_cmd_addr(dv_addr[0*32 +: 32]), .dma_cmd_wdata(dv_wdata[0*64 +: 64]), .dma_cmd_wstrb(dv_wstrb[0*8 +: 8]), .dma_cmd_reset(dv_reset[0]),
       .dma_rsp_valid(dv_rsp[0]), .dma_rsp_rdata(dv_rdata), .dma_rsp_error(dv_error)
    );
 
@@ -813,7 +813,7 @@ module smolrv64_shell #(
       .rx_frame_ack            (eth_rx_frame_ack),
       .debug_rx_nobuf_count    (virtio_net_debug_rx_nobuf_count),
       .dma_cmd_valid(dv_valid[1]), .dma_cmd_ready(dv_ready[1]), .dma_cmd_write(dv_write[1]), .dma_cmd_stream(dv_stream[1]),
-      .dma_cmd_addr(dv_addr[1*32 +: 32]), .dma_cmd_wdata(dv_wdata[1*64 +: 64]), .dma_cmd_wstrb(dv_wstrb[1*8 +: 8]),
+      .dma_cmd_addr(dv_addr[1*32 +: 32]), .dma_cmd_wdata(dv_wdata[1*64 +: 64]), .dma_cmd_wstrb(dv_wstrb[1*8 +: 8]), .dma_cmd_reset(dv_reset[1]),
       .dma_rsp_valid(dv_rsp[1]), .dma_rsp_rdata(dv_rdata), .dma_rsp_error(dv_error)
    );
 
@@ -922,7 +922,7 @@ module smolrv64_shell #(
    assign virtio_net_irq      = 1'b0;
    always @(*) virtio_net_debug_word = 32'd0;
    assign gmii_tx_en = 1'b0;  assign gmii_txd = 8'd0;
-   assign dv_valid[1] = 1'b0;  assign dv_write[1] = 1'b0;  assign dv_stream[1] = 1'b0;
+   assign dv_valid[1] = 1'b0;  assign dv_write[1] = 1'b0;  assign dv_stream[1] = 1'b0;  assign dv_reset[1] = 1'b1;
    assign dv_addr[32 +: 32] = 32'd0;  assign dv_wdata[64 +: 64] = 64'd0;  assign dv_wstrb[8 +: 8] = 8'd0;
 `endif
 
@@ -1044,7 +1044,7 @@ module smolrv64_shell #(
       .write(ui_mmio_write && kbd_sel), .write_data(ui_mmio_writedata), .byteenable(ui_mmio_byteenable),
       .irq(kbd_irq), .key_valid(kbd_byte_valid), .key_byte(kbd_byte), .hid_rxd(hid_rxd),
       .dma_cmd_valid(dv_valid[3]), .dma_cmd_ready(dv_ready[3]), .dma_cmd_write(dv_write[3]), .dma_cmd_stream(dv_stream[3]),
-      .dma_cmd_addr(dv_addr[3*32 +: 32]), .dma_cmd_wdata(dv_wdata[3*64 +: 64]), .dma_cmd_wstrb(dv_wstrb[3*8 +: 8]),
+      .dma_cmd_addr(dv_addr[3*32 +: 32]), .dma_cmd_wdata(dv_wdata[3*64 +: 64]), .dma_cmd_wstrb(dv_wstrb[3*8 +: 8]), .dma_cmd_reset(dv_reset[3]),
       .dma_rsp_valid(dv_rsp[3]), .dma_rsp_rdata(dv_rdata), .dma_rsp_error(dv_error)
    );
 
@@ -1056,7 +1056,7 @@ module smolrv64_shell #(
       .write(ui_mmio_write && snd_sel), .write_data(ui_mmio_writedata), .byteenable(ui_mmio_byteenable),
       .irq(snd_irq), .frame_valid(aud_valid), .frame(aud_frame),
       .dma_cmd_valid(dv_valid[2]), .dma_cmd_ready(dv_ready[2]), .dma_cmd_write(dv_write[2]), .dma_cmd_stream(dv_stream[2]),
-      .dma_cmd_addr(dv_addr[2*32 +: 32]), .dma_cmd_wdata(dv_wdata[2*64 +: 64]), .dma_cmd_wstrb(dv_wstrb[2*8 +: 8]),
+      .dma_cmd_addr(dv_addr[2*32 +: 32]), .dma_cmd_wdata(dv_wdata[2*64 +: 64]), .dma_cmd_wstrb(dv_wstrb[2*8 +: 8]), .dma_cmd_reset(dv_reset[2]),
       .dma_rsp_valid(dv_rsp[2]), .dma_rsp_rdata(dv_rdata), .dma_rsp_error(dv_error)
    );
 
@@ -1065,7 +1065,7 @@ module smolrv64_shell #(
    dma_master #(.N(4)) u_dma (
       .clock(ui_clk), .reset(ui_cpu_reset),
       .cmd_valid(dv_valid), .cmd_ready(dv_ready), .cmd_write(dv_write), .cmd_stream(dv_stream),
-      .cmd_addr(dv_addr), .cmd_wdata(dv_wdata), .cmd_wstrb(dv_wstrb),
+      .cmd_addr(dv_addr), .cmd_wdata(dv_wdata), .cmd_wstrb(dv_wstrb), .cmd_reset(dv_reset),
       .rsp_valid(dv_rsp), .rsp_rdata(dv_rdata), .rsp_error(dv_error),
       .m_axi_awid(dma_axi_awid), .m_axi_awaddr(dma_axi_awaddr), .m_axi_awlen(dma_axi_awlen),
       .m_axi_awsize(dma_axi_awsize), .m_axi_awburst(dma_axi_awburst), .m_axi_awlock(dma_axi_awlock),

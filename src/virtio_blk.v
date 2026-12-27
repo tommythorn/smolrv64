@@ -58,6 +58,7 @@ module virtio_blk #(
     output reg  [31:0] dma_cmd_addr,
     output reg  [63:0] dma_cmd_wdata,
     output reg  [ 7:0] dma_cmd_wstrb,
+    output wire        dma_cmd_reset,       // the device is in reset: its command there is void
     input  wire        dma_rsp_valid,
     input  wire [63:0] dma_rsp_rdata,
     input  wire        dma_rsp_error,
@@ -233,6 +234,7 @@ module virtio_blk #(
 
 `include "dram_window.vh"
    wire driver_ok = device_status[2];
+   assign dma_cmd_reset = device_status == 8'd0;
    wire queue_configured = queue_ready && queue_num != 32'd0 &&
                            dram_ok(queue_desc) && dram_ok(queue_driver) && dram_ok(queue_device);
 

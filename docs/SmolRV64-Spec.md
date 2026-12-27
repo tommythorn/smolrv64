@@ -2381,7 +2381,8 @@ buffer: a read fills it with one 8-beat burst, writes merge into it under their 
 are answered at once, and its bytes go out as one masked 8-beat burst before any command that
 is not a stream write to the same line. Everything else (rings, descriptors, status) is one
 beat, after the buffer has gone out and with its read line dropped, so a payload is in memory
-before its used-ring write is answered. `tb_virtio_net` at the same latencies: TX 6,534 ->
+before its used-ring write is answered. A device in reset loses its command and the bytes it left
+in the buffer (`cmd_reset`): its driver has taken that memory back. `tb_virtio_net` at the same latencies: TX 6,534 ->
 2,631 cycles per 1500-byte frame, RX 4,018 -> 2,469. **The RX engine holds eight 2 KiB slots** (2026-09-05): a
 frame is captured only if its first byte finds its slot free, the decision is never
 revisited, and every declined frame is counted (busy, FCS-bad, over-long). The single-buffered
