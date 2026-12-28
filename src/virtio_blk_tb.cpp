@@ -12,6 +12,7 @@
 //   1. T_IN  (read):  SD sector -> block buffer -> guest DATA buffer
 //   2. T_OUT (write): guest DATA buffer -> block buffer -> SD sector
 //   3. round trip: write a sector, then read it back, bytes match
+//   and the range check: sectors in the card are served, sectors behind its end refused
 // and first, with the slot empty: the card's init fails, and requests are answered, not held.
 #include "Vvirtio_blk_dma_top.h"
 #include "verilated.h"
@@ -167,6 +168,34 @@ int main(int argc, char** argv) {
     check(dut->capacity_sectors == 0, "no card: capacity == 0");
 
     card_in = true;   // the card goes in; the device starts over and initialises it
+    start();
+
+    // ---- Test 0b: the range check judges a request by its own sector and length, whatever the
+    //      request before it asked for. -------------------------------------------------------------
+    {
+        uint16_t n = 0;
+        auto status_of = [&n](uint32_t type, uint64_t sector, uint32_t sectors) {
+            set_blk_hdr(type, sector);
+            set_desc(0, HDR, 16, F_NEXT, 1);
+            set_desc(1, DATA, 512*sectors, type == 1 ? F_NEXT : F_NEXT | F_WRITE, 2);
+            set_desc(2, STATUS, 1, F_WRITE, 0);
+            mem_wr_bytes(STATUS, (const uint8_t*)"\xff", 1);
+            n++;
+            run_request(n, n);
+            return mem_rd_byte(STATUS);
+        };
+        std::array<uint8_t,512> kept;
+        for (int i = 0; i < 512; i++) kept[i] = (uint8_t)(i*13 + 9);
+        card.store[5] = kept;
+        check(status_of(0 /*T_IN*/, 3, 1) == 0, "range: a read of sector 3 == S_OK");
+        const uint64_t cap = dut->capacity_sectors;
+        check(status_of(0, cap - 1, 1) == 0, "range: a read of the last sector == S_OK");
+        check(status_of(0, 40, 2) == 0, "range: two sectors after the last sector == S_OK");
+        check(status_of(0, cap, 1) == 1, "range: a read behind the card's end == S_IOERR");
+        check(status_of(0, 3, 1) == 0, "range: a read after a refused one == S_OK");
+        check(status_of(1 /*T_OUT*/, (1ull << 32) + 5, 1) == 1, "range: a write at sector 2^32 + 5 == S_IOERR");
+        check(card.store[5] == kept, "range: ...and sector 5 keeps its data");
+    }
     start();
 
     // ---- Test 1: READ (T_IN) SD sector 3 -> DATA buffer -------------------
