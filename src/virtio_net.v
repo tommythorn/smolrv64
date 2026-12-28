@@ -640,7 +640,11 @@ module virtio_net #(
               used_idx <= used_idx + 16'd1;
               last_avail_idx <= next_avail_idx;
               used_buffer_interrupt <= ~tx_no_irq;
-              if (next_avail_idx != avail_idx)
+              if (rx_frame_valid) begin
+                 // Take turns: S_IDLE delivers one received frame, then goes on with the TX ring.
+                 if (next_avail_idx != avail_idx) notify_pending <= 1'b1;
+                 state <= S_IDLE;
+              end else if (next_avail_idx != avail_idx)
                  state <= S_READ_RING;
               else if (notify_pending) begin
                  notify_pending <= 1'b0;

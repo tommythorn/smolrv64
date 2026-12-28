@@ -181,6 +181,34 @@ module tb;
          put16(txa[31:0] + 2, 16'd0); put16(txu[31:0] + 2, 16'd0); put16(rxa[31:0] + 2, 16'd0); put16(rxu[31:0] + 2, 16'd0);
          status = 8'h04; step;
       end
+      // ================= TURNS: three frames in the TX ring while received frames wait. The device
+      // takes one of each in turn. Then the driver resets the device. =====
+      begin : turns
+         reg [5:0] order;                                          // 1: a received frame, 0: a transmitted one
+         for (n = 0; n < 3; n = n + 1) begin
+            buf_tx = 32'h0001_0000 + n * 32'h1000; buf_rx = 32'h0002_0000 + n * 32'h1000;
+            for (i = 0; i < 72; i = i + 1) put8(buf_tx + i, i < 12 ? 8'h00 : pat(i + n));
+            put64(txd[31:0] + n*16, {32'd1, buf_tx}); put32(txd[31:0] + n*16 + 8, 32'd72);
+            put16(txd[31:0] + n*16 + 12, 16'd0); put16(txd[31:0] + n*16 + 14, 16'd0);
+            put64(rxd[31:0] + n*16, {32'd1, buf_rx}); put32(rxd[31:0] + n*16 + 8, 32'd2048);
+            put16(rxd[31:0] + n*16 + 12, 16'd2); put16(rxd[31:0] + n*16 + 14, 16'd0);
+            put16(txa[31:0] + 4 + n*2, n[15:0]); put16(rxa[31:0] + 4 + n*2, n[15:0]);
+         end
+         put16(txa[31:0] + 2, 16'd3); put16(rxa[31:0] + 2, 16'd3);
+         rx_frame_len = 60; rx_frame_valid = 1; notify_q = 1; notify = 1; step; notify = 0;
+         n = 0; order = 6'd0;
+         for (i = 0; n < 6 && i < 20000; i = i + 1) begin
+            if (tx_send || rx_frame_ack) begin order = {order[4:0], rx_frame_ack}; n = n + 1; end
+            if (tx_send) begin tx_busy = 1; repeat (20) step; tx_busy = 0; end
+            step;
+         end
+         rx_frame_valid = 0; repeat (1000) step;
+         chk(n == 6 && order == 6'b101010, "TURNS: received and transmitted frames do not alternate");
+         chk(get16(txu[31:0] + 2) == 16'd3 && get16(rxu[31:0] + 2) == 16'd3, "TURNS: used.idx");
+         status = 8'h00; repeat (100) step;
+         put16(txa[31:0] + 2, 16'd0); put16(txu[31:0] + 2, 16'd0); put16(rxa[31:0] + 2, 16'd0); put16(rxu[31:0] + 2, 16'd0);
+         status = 8'h04; step;
+      end
       // ================= TX =================
       for (n = 0; n < 8; n = n + 1) begin
          flen = tx_len[n]; off = n;                                        // desc payload at offset n
