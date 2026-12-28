@@ -167,15 +167,16 @@ module sd_spi_host #(
    reg [15:0] init_cnt;
    reg        v2_card;
    reg [31:0] ocr;
-   reg [9:0]  acmd41_tries;
    reg [19:0] poll_cnt;   // byte-poll counter (command R1 poll, CRC byte counting)
    // Card media-timing waits (read access, write programming) are WALL-CLOCK, not
    // SCK-relative: count core clocks so the budget doesn't shrink as the transfer
    // clock rises. A byte-count timeout collapsed at high SCK (~125 ms at 12.8 MHz)
    // and wedged writes; these hold steady at any speed.
-   reg [27:0] to_cnt;
+   reg [28:0] to_cnt;
    localparam [27:0] TO_READ  = 28'd100000000;  // ~300 ms  read data token
    localparam [27:0] TO_WRITE = 28'd200000000;  // ~600 ms  write busy
+   // ~1 s for a card to initialise, as 405,000 cycles of the init clock: simulations run that one faster
+   localparam [28:0] TO_INIT  = 29'd810000 * SLOW_HALF;
 
    // command engine scratch
    reg [5:0]  c_idx;
@@ -306,7 +307,7 @@ module sd_spi_host #(
         end
         S_I_CMD8D: begin
            v2_card <= !resp[0][2] && resp[3]==8'h01 && resp[4]==8'hAA;
-           acmd41_tries <= 10'd1000;
+           to_cnt <= TO_INIT;
            c_idx<=6'd55; c_arg<=32'd0; c_crc<=8'h01; c_extra<=3'd0;
            c_keepcs<=1'b0; c_ret<=S_I_CMD55D; state<=S_CMD_BUILD;
         end
@@ -318,9 +319,8 @@ module sd_spi_host #(
            if (resp[0] == 8'd0) begin            // ready
               c_idx<=6'd58; c_arg<=32'd0; c_crc<=8'h01; c_extra<=3'd4;
               c_keepcs<=1'b0; c_ret<=S_I_CMD58D; state<=S_CMD_BUILD;
-           end else if (acmd41_tries == 10'd0) state <= S_ERROR;
+           end else if (to_cnt == 29'd0) state <= S_ERROR;
            else begin
-              acmd41_tries <= acmd41_tries - 10'd1;
               c_idx<=6'd55; c_arg<=32'd0; c_crc<=8'h01; c_extra<=3'd0;
               c_keepcs<=1'b0; c_ret<=S_I_CMD55D; state<=S_CMD_BUILD;
            end

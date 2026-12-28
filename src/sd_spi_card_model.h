@@ -58,6 +58,7 @@ struct SpiSdCard {
     uint32_t arg = 0;
     bool card_idle = true;     // SPI R1 idle bit until ACMD41 completes
     int acmd41_tries = 0;
+    int acmd41_ready = 2;      // the ACMD41 that finds the card ready
     uint32_t csd_csize = 8191; // (8191+1)*1024 = 8388608 sectors (4 GB)
     // write-data receive
     int wr_state = 0, wr_idx = 0;
@@ -105,7 +106,7 @@ struct SpiSdCard {
                  txq.push_back(0x00); txq.push_back(0x00);
                  txq.push_back(0x01); txq.push_back(0xAA); break;
         case 55: txq.push_back(r1); break;
-        case 41: if (++acmd41_tries >= 2) card_idle = false;
+        case 41: if (++acmd41_tries >= acmd41_ready) card_idle = false;
                  txq.push_back(card_idle ? 0x01 : 0x00); break;
         case 58: txq.push_back(0x00);                              // R3 OCR, CCS=1
                  txq.push_back(0xC0); txq.push_back(0xFF);

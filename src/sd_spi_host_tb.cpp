@@ -222,6 +222,18 @@ int main(int argc, char** argv) {
         else printf("ok: good writes after a lost one and after a read of the last sector\n");
     }
 
+    // ---- Test 9c: a card that answers at once and is ready after 1500 ACMD41, 0.54 s at 400 kHz ----
+    auto reinit = [] {
+        dut->reset = 1; for (int i = 0; i < 8; i++) core_cycle(); dut->reset = 0;
+        long n = 0; while (!dut->ready && !dut->error && n++ < 20000000) core_cycle();
+    };
+    card.acmd41_ready = 1500;
+    reinit();
+    if (!dut->ready) { printf("FAIL: gave up on a slow card after %d ACMD41\n", card.acmd41_tries); failures++; }
+    else printf("ok: a card that takes 0.54 s to initialise\n");
+    card.acmd41_ready = 2;
+    reinit();
+
     // ---- Test 10: a host reset mid-write (a reconfiguration) against a card that keeps its
     // state: the flush completes the pending block, so CMD0 is parsed rather than eaten ----
     if (dut->ready) {
