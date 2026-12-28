@@ -303,6 +303,52 @@ module tb;
          end
          $display("VNET-TB stress: %0d frames, %0d errors", q, errors);
       end
+      // ================= RX BUFFER LENGTH: a frame longer than the posted buffer is dropped. It
+      // leaves the memory behind the buffer and the used ring alone, and the next frame gets the
+      // buffer. 1530 bytes (12 + 1518) is what Linux posts, 1526 what virtio asks for at least. =====
+      begin : rx_length
+         integer k, rn3, room, bad; reg fits; reg [31:0] ba;
+         for (k = 0; k < 10; k = k + 1) begin
+            case (k)
+               0: begin room = 1530; flen = 1518; end      1: begin room = 1530; flen = 1519; end
+               2: begin room = 1530; flen = 2035; end      3: begin room = 1530; flen = 2036; end   // 12 + 2036 = 2^11
+               4: begin room = 1530; flen = 2046; end      5: begin room = 1526; flen = 1514; end
+               6: begin room = 1526; flen = 1518; end      7: begin room = 72;   flen = 60;   end
+               8: begin room = 71;   flen = 60;   end      default: begin room = 0; flen = 60; end
+            endcase
+            rn3 = get16(rxu[31:0] + 2);  fits = 12 + flen <= room;  jit = k[0];
+            ba = 32'h000C_0000 + k * 32'h1000 + k % 8;
+            for (i = -8; i < 2100; i = i + 1) put8(ba + i, 8'hA5);
+            put64(rxd[31:0] + (rn3 % QS)*16, {32'd1, ba}); put32(rxd[31:0] + (rn3 % QS)*16 + 8, room);
+            put16(rxd[31:0] + (rn3 % QS)*16 + 12, 16'd2); put16(rxd[31:0] + (rn3 % QS)*16 + 14, 16'd0);
+            put16(rxa[31:0] + 4 + (rn3 % QS)*2, (rn3 % QS)); put16(rxa[31:0] + 2, (rn3 + 1));
+            for (i = 0; i < flen; i = i + 1) rxbuf[i] = pat(i + 9 * k + 3);
+            irq_seen = 0; rx_frame_len = flen; rx_frame_valid = 1;
+            i = 0; while (!rx_frame_ack && i < 400000) begin step; i = i + 1; end
+            chk(rx_frame_ack, "RX LENGTH: no frame_ack");
+            rx_frame_valid = 0; repeat (100) step;
+            bad = 0; for (i = -8; i < 2100; i = i + 1) if ((i < 0 || i >= room) && get8(ba + i) != 8'hA5) bad = bad + 1;
+            if (bad != 0) begin errors = errors + 1; $display("FAIL RX LENGTH: a frame of %0d bytes changed %0d bytes outside a buffer of %0d", flen, bad, room); end
+            if (fits) begin
+               chk(get16(rxu[31:0] + 2) == ((rn3 + 1) & 16'hFFFF), "RX LENGTH: used.idx of a frame that fits");
+               chk(get32(rxu[31:0] + 8 + (rn3 % QS)*8) == 12 + flen, "RX LENGTH: used.len of a frame that fits");
+               for (i = 0; i < flen; i = i + 1) if (get8(ba + 12 + i) !== pat(i + 9 * k + 3)) bad = bad + 1;
+               chk(bad == 0, "RX LENGTH: the bytes of a frame that fits");
+            end else begin
+               chk(get16(rxu[31:0] + 2) == (rn3 & 16'hFFFF) && !irq_seen, "RX LENGTH: a frame that does not fit was completed");
+               // the driver finds nothing used; the buffer, now long enough, takes the next frame
+               put32(rxd[31:0] + (rn3 % QS)*16 + 8, 32'd2048);
+               for (i = 0; i < 60; i = i + 1) rxbuf[i] = pat(i + k);
+               rx_frame_len = 60; rx_frame_valid = 1;
+               i = 0; while (!rx_frame_ack && i < 400000) begin step; i = i + 1; end
+               rx_frame_valid = 0; repeat (100) step;
+               for (i = 0; i < 60; i = i + 1) if (get8(ba + 12 + i) !== pat(i + k)) bad = bad + 1;
+               chk(bad == 0 && get16(rxu[31:0] + 2) == ((rn3 + 1) & 16'hFFFF), "RX LENGTH: the next frame did not get the buffer");
+            end
+         end
+         jit = 0;
+         $display("VNET-TB rx length: %0d buffers and frames", k);
+      end
       // ================= NOTIFICATION SUPPRESSION: the flag the driver toggles while a frame
       // is in flight must be the one the device acts on -- read after used.idx, not before.
       begin : suppression
