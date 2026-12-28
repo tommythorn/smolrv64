@@ -204,6 +204,24 @@ int main(int argc, char** argv) {
         else printf("ok: clean read after mb error\n");
     }
 
+    // ---- Test 9b: the card takes a block and fails to program it: the write is an error, for a lone
+    // block and for a multi-block run. The next write is good, also after a read up to the last sector ----
+    if (dut->ready) {
+        const std::array<uint8_t,512> old = card.store[4321];
+        card.fail_writes = 1;
+        if (run_request(1, 4321, 1, 5000000) || card.store[4321] != old) { printf("FAIL: a write that the card lost reported success\n"); failures++; }
+        else printf("ok: a write lost while programming -> error\n");
+        card.fail_writes = 1;
+        bool ok = true;
+        for (int s = 0; s < 3; s++) ok = run_request(1, 3000 + s, s == 2, 5000000) && ok;
+        if (ok) { printf("FAIL: a multi-block write that the card lost reported success\n"); failures++; }
+        else printf("ok: a multi-block write lost while programming -> error\n");
+        ok = run_request(1, 4321, 1, 5000000);
+        for (int s = 0; s < 2; s++) ok = run_request(0, dut->capacity_sectors - 2 + s, s == 1, 5000000) && ok;
+        if (!run_request(1, 4321, 1, 5000000) || !ok) { printf("FAIL: a good write failed for an older error\n"); failures++; }
+        else printf("ok: good writes after a lost one and after a read of the last sector\n");
+    }
+
     // ---- Test 10: a host reset mid-write (a reconfiguration) against a card that keeps its
     // state: the flush completes the pending block, so CMD0 is parsed rather than eaten ----
     if (dut->ready) {

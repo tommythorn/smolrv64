@@ -68,6 +68,8 @@ struct SpiSdCard {
     bool mread_active = false;
     uint32_t mread_sector = 0;
     bool wr_multi = false;
+    uint8_t status2 = 0;     // second byte of the status (R2): kept until SEND_STATUS reads it
+    int fail_writes = 0;     // test hook: this many upcoming blocks are accepted, then lost while programming
 
     void reset_transfer() { bitpos = 0; in_byte = 0; out_byte = 0xff; miso = 1;
                             st = IDLE; cmd_pos = 0; txq.clear(); mread_active = false; }
@@ -119,11 +121,13 @@ struct SpiSdCard {
                  for (int i = 0; i < 16; i++) txq.push_back(c[i]);
                  txq.push_back(0xff); txq.push_back(0xff);
                  break; }
+        case 13: txq.push_back(r1); txq.push_back(status2); status2 = 0; break;   // SEND_STATUS (R2)
         case 17: txq.push_back(0x00); push_block(sect(sector)); break;
         case 18: txq.push_back(0x00);                              // READ_MULTIPLE_BLOCK
                  mread_active = true; mread_sector = sector;
                  push_block(sect(mread_sector++)); break;
-        case 12: mread_active = false; break;   // STOP_TRANSMISSION: stop refilling;
+        case 12: if (mread_sector > (csd_csize + 1) * 1024) status2 |= 0x80;   // read ahead past the end: "out of range"
+                 mread_active = false; break;   // STOP_TRANSMISSION: stop refilling;
                  // the already-queued in-flight block drains, then the bus idles (0xFF) —
                  // modelling that a real card finishes the current block before going idle.
         case 24: txq.push_back(0x00); wr_sector = sector;
@@ -149,7 +153,9 @@ struct SpiSdCard {
         } else if (wr_state == 2) {          // CRC byte 1
             wr_state = 3;
         } else {                              // CRC byte 2 -> store + respond
-            uint32_t s = wr_sector++; store[s] = wbuf; writeback(s);
+            uint32_t s = wr_sector++;
+            if (fail_writes > 0) { fail_writes--; status2 |= 0x04; }   // "error"; the old data stay
+            else { store[s] = wbuf; writeback(s); }
             txq.push_back(0x05);             // data-response: accepted
             txq.push_back(0x00);             // busy (one low byte)
             txq.push_back(0xff);             // released

@@ -160,7 +160,8 @@ module sd_spi_host #(
      S_IO_BLK    = 7'd40, S_IO_BLK_END = 7'd41,
      S_BLK_DONE  = 7'd42, S_MB_WBUSY = 7'd43,
      S_MB_RDRAIN0= 7'd44, S_MB_RDRAIN = 7'd45,
-     S_FLUSH     = 7'd46;
+     S_FLUSH     = 7'd46,
+     S_STATUS    = 7'd47, S_STATUSD = 7'd48;
 
    reg [6:0]  state, bx_ret;
    reg [15:0] init_cnt;
@@ -483,7 +484,19 @@ module sd_spi_host #(
            else begin poll_cnt<=poll_cnt-20'd1; bx_tx<=8'hff; bx_ret<=S_MB_RDRAIN; state<=S_BX; end
         end
 
-        S_IO_TAIL: begin cs_n<=1'b1; bx_tx<=8'hff; bx_ret<=S_IO_IDLE; state<=S_BX; end
+        // ---- end of a request: CS high, then CMD13 (SEND_STATUS). The data response only says that the
+        // card took a block; an error while programming it shows here, in either byte of the R2 response.
+        // Reading the status clears it. A read asks too, so that what it leaves behind (a refused block,
+        // "out of range" after a run up to the last sector) does not fail the next write. ----
+        S_IO_TAIL: begin cs_n<=1'b1; bx_tx<=8'hff; bx_ret<=S_STATUS; state<=S_BX; end
+        S_STATUS: begin
+           c_idx<=6'd13; c_arg<=32'd0; c_crc<=8'h01; c_extra<=3'd1;
+           c_keepcs<=1'b0; c_ret<=S_STATUSD; state<=S_CMD_BUILD;
+        end
+        S_STATUSD: begin
+           if (op_write && (resp[0] != 8'd0 || resp[1] != 8'd0)) io_ok <= 1'b0;
+           state <= S_IO_IDLE;
+        end
         S_IO_IDLE: begin
            if (!io_ok && !op_write && io_retry != 3'd0) begin
               // re-read op_sector from scratch; a failed multi-block run was
