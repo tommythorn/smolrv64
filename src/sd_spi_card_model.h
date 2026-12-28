@@ -85,6 +85,8 @@ struct SpiSdCard {
     int corrupt_reads = 0;   // test hook: bit-flip a data byte in this many upcoming read blocks
     bool keep_state_on_cs = false;  // test hook: CS high only pauses the card, as a real card keeps its state
     bool saw_cmd0 = false;          // test hook: a CMD0 was parsed
+    long stop_busy = 0;             // test hook: clock_edge calls that programming takes after a stop-tran token
+    long busy = 0;                  // ...what is left of them: MISO is low, the card ignores what it receives
 
     void push_block(const std::array<uint8_t,512>& d) {
         txq.push_back(0xFE);
@@ -139,7 +141,8 @@ struct SpiSdCard {
         if (wr_state == 0) {                 // waiting for a token
             if (b == 0xFE || b == 0xFC) { wr_state = 1; wr_idx = 0; }  // block start
             else if (b == 0xFD) {            // stop-tran token (multi-write end)
-                txq.push_back(0x00);         // busy (one low byte)
+                if (stop_busy > 0) busy = stop_busy;    // busy shows one byte after the token
+                else txq.push_back(0x00);    // busy (one low byte)
                 txq.push_back(0xff);         // released
                 wr_multi = false; st = IDLE;
             }
@@ -159,6 +162,7 @@ struct SpiSdCard {
     }
 
     void process_byte(uint8_t b) {
+        if (busy > 0) return;
         if (st == WRITE_RECV) { recv_write_byte(b); return; }
         if (st == IDLE) {
             if ((b & 0xc0) == 0x40) { cmd = b & 0x3f; cmd_pos = 1; arg = 0; st = CMD; }
@@ -173,11 +177,12 @@ struct SpiSdCard {
     uint8_t next_out() {
         if (txq.empty() && mread_active)       // keep the multi-read stream flowing
             push_block(sect(mread_sector++));
-        if (txq.empty()) return 0xff;
+        if (txq.empty()) return busy > 0 ? 0x00 : 0xff;
         uint8_t b = txq.front(); txq.pop_front(); return b;
     }
 
     void clock_edge(int sck, int cs_n, int mosi) {
+        if (busy > 0) busy--;
         if (cs_n) { if (keep_state_on_cs) { bitpos = 0; in_byte = 0; } else reset_transfer(); prev_sck = sck; return; }
         if (sck && !prev_sck) {                       // rising: sample MOSI
             in_byte = (in_byte << 1) | (mosi & 1);

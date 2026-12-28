@@ -142,6 +142,28 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- Test 5b: the card is still programming after the stop-tran token: the run is done only
+    // when the card is, and the next command reaches it --------------------
+    if (dut->ready) {
+        std::array<uint8_t,512> p;
+        for (int i = 0; i < 512; i++) p[i] = (uint8_t)(0x5A ^ (i*11));
+        dut->buf_we = 1;
+        for (int w = 0; w < 64; w++) {
+            uint64_t word = 0;
+            for (int k = 0; k < 8; k++) word |= (uint64_t)p[w*8+k] << (k*8);
+            dut->buf_addr = w; dut->buf_wdata = word; core_cycle();
+        }
+        dut->buf_we = 0;
+        card.stop_busy = 20000;
+        bool ok = true;
+        for (int s = 0; s < 3; s++) ok = run_request(1, 3010 + s, s == 2, 5000000) && ok;
+        if (!ok || card.busy > 0) { printf("FAIL: mb write done while the card is busy\n"); failures++; }
+        else printf("ok: mb write waits for the busy card\n");
+        if (!run_request(1, 3020, 1, 5000000) || card.store[3020] != p) { printf("FAIL: the write after a mb write is lost\n"); failures++; }
+        else printf("ok: the write after a mb write reaches the card\n");
+        card.stop_busy = 0;
+    }
+
     // ---- Test 6: read CRC error is detected and retried (CMD17) -----------
     if (dut->ready) {
         std::array<uint8_t,512> pat;
