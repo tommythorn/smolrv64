@@ -201,7 +201,13 @@ module sd_spi_host #(
                            (c_step == 3'd2) ? c_arg[23:16] :
                            (c_step == 3'd3) ? c_arg[15:8]  :
                            (c_step == 3'd4) ? c_arg[7:0]   : c_crc;
-   wire [21:0] csd_c_size = {csd[7][5:0], csd[8], csd[9]};
+   // The capacity in 512-byte sectors. CSD version 2.0: (C_SIZE + 1) * 1024. Version 1.0 (cards up to
+   // 2 GB): (C_SIZE + 1) << (C_SIZE_MULT + 2) blocks of 1 << READ_BL_LEN bytes.
+   wire [21:0] csd_c_size  = {csd[7][5:0], csd[8], csd[9]};
+   wire [11:0] csd1_c_size = {csd[6][1:0], csd[7], csd[8][7:6]};
+   wire [ 4:0] csd1_shift  = {2'd0, csd[9][1:0], csd[10][7]} + {1'b0, csd[5][3:0]} - 5'd7;
+   wire [31:0] csd_sectors = csd[0][7:6] == 2'd0 ? ({20'd0, csd1_c_size} + 32'd1) << csd1_shift
+                                                 : ({10'd0, csd_c_size} + 32'd1) << 10;
 
    reg [7:0] dbg_r1;       // R1 of the last block command
    reg       dbg_rd_to;    // sticky: a read-token poll timed out
@@ -346,8 +352,8 @@ module sd_spi_host #(
            else begin bx_tx<=8'hff; bx_ret<=S_CSD_READ; state<=S_BX; end
         end
         S_CSD_DONE: begin
-           // 2nd CRC byte, then deassert. CSD v2: cap = (C_SIZE+1) * 1024 sectors.
-           capacity_sectors <= ({10'd0, csd_c_size} + 32'd1) << 10;
+           // 2nd CRC byte, then deassert.
+           capacity_sectors <= csd_sectors;
            cs_n <= 1'b1; bx_tx<=8'hff; bx_ret<=S_READY; state<=S_BX;
         end
 

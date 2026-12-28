@@ -234,6 +234,25 @@ int main(int argc, char** argv) {
     card.acmd41_ready = 2;
     reinit();
 
+    // ---- Test 9d: a card up to 2 GB: its CSD is version 1.0 and it takes byte addresses ----
+    card.high_capacity = false;
+    reinit();
+    if (dut->capacity_sectors != card.SMALL_SECTORS) { printf("FAIL: small card's capacity %u != %u\n", dut->capacity_sectors, card.SMALL_SECTORS); failures++; }
+    else printf("ok: CSD v1 capacity = %u sectors (%u MiB)\n", card.SMALL_SECTORS, card.SMALL_SECTORS / 2048);
+    {
+        const std::array<uint8_t,512> want = card.store[1234];
+        int bad = !run_request(0, 1234, 1, 5000000);
+        for (int w = 0; w < 64; w++) {
+            dut->buf_addr = w; dut->eval();
+            uint64_t word = dut->buf_rdata;
+            for (int k = 0; k < 8; k++) bad += (uint8_t)(word >> (k*8)) != want[w*8+k];
+        }
+        if (bad) { printf("FAIL: read of a small card\n"); failures++; }
+        else printf("ok: read of a small card\n");
+    }
+    card.high_capacity = true;
+    reinit();
+
     // ---- Test 10: a host reset mid-write (a reconfiguration) against a card that keeps its
     // state: the flush completes the pending block, so CMD0 is parsed rather than eaten ----
     if (dut->ready) {

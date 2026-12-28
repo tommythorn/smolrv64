@@ -64,7 +64,8 @@ struct SpiSdCard {
     int wr_state = 0, wr_idx = 0;
     uint32_t wr_sector = 0;
     std::array<uint8_t,512> wbuf{};
-    bool high_capacity = true; // CCS=1 (block addressing)
+    bool high_capacity = true; // CCS=1 (block addressing), CSD v2; 0: a card up to 2 GB, CSD v1
+    static const uint32_t SMALL_SECTORS = 3920u << 10;   // its size: C_SIZE 3919, C_SIZE_MULT 7, 1024-byte blocks
     // multi-block read (CMD18 .. CMD12) / write (CMD25 .. 0xFD)
     bool mread_active = false;
     uint32_t mread_sector = 0;
@@ -108,16 +109,21 @@ struct SpiSdCard {
         case 55: txq.push_back(r1); break;
         case 41: if (++acmd41_tries >= acmd41_ready) card_idle = false;
                  txq.push_back(card_idle ? 0x01 : 0x00); break;
-        case 58: txq.push_back(0x00);                              // R3 OCR, CCS=1
-                 txq.push_back(0xC0); txq.push_back(0xFF);
+        case 58: txq.push_back(0x00);                              // R3 OCR, CCS in bit 30
+                 txq.push_back(high_capacity ? 0xC0 : 0x80); txq.push_back(0xFF);
                  txq.push_back(0x80); txq.push_back(0x00); break;
-        case 9: {                                                  // SEND_CSD (v2)
+        case 9: {                                                  // SEND_CSD
                  txq.push_back(0x00);
                  uint8_t c[16] = {0};
                  c[0] = 0x40;                                      // CSD_STRUCTURE=01
                  c[7] = (csd_csize >> 16) & 0x3f;
                  c[8] = (csd_csize >> 8) & 0xff;
                  c[9] = csd_csize & 0xff;
+                 if (!high_capacity) {                             // CSD_STRUCTURE=00
+                     c[0] = 0x00; c[5] = 0x5a;                     // READ_BL_LEN = 10
+                     c[6] = 0x80 | (3919 >> 10); c[7] = (3919 >> 2) & 0xff;
+                     c[8] = ((3919 & 3) << 6) | 0x36; c[9] = 0xdb; c[10] = 0xff;   // C_SIZE, C_SIZE_MULT = 7
+                 }
                  txq.push_back(0xFE);
                  for (int i = 0; i < 16; i++) txq.push_back(c[i]);
                  txq.push_back(0xff); txq.push_back(0xff);
