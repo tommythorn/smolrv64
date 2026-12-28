@@ -148,6 +148,39 @@ module tb;
       put16(txa[31:0], 16'd0); put16(txa[31:0] + 2, 16'd0); put16(txu[31:0], 16'd0); put16(txu[31:0] + 2, 16'd0);
       put16(rxa[31:0], 16'd0); put16(rxa[31:0] + 2, 16'd0); put16(rxu[31:0], 16'd0); put16(rxu[31:0] + 2, 16'd0);
       tx_first = 0; rx_first = 0;
+      // ================= AN EMPTY RING BEHIND A KICK: the device found the frame with an earlier kick,
+      // or the kick overtook avail.idx. It looks again later. Received frames and new kicks must not
+      // wait for that, and a late index must still be found. Then the driver resets the device. =====
+      begin : empty_kick
+         for (n = 0; n < 4; n = n + 1) begin
+            buf_tx = 32'h0001_0000 + n * 32'h1000;
+            for (i = 0; i < 72; i = i + 1) put8(buf_tx + i, i < 12 ? 8'h00 : pat(i + n));
+            put64(txd[31:0] + n*16, {32'd1, buf_tx}); put32(txd[31:0] + n*16 + 8, 32'd72);
+            put16(txd[31:0] + n*16 + 12, 16'd0); put16(txd[31:0] + n*16 + 14, 16'd0);
+            put16(txa[31:0] + 4 + n*2, n[15:0]);
+         end
+         for (n = 0; n < 4; n = n + 1) begin                       // frames 0 and 1: a kick each; 2: a kick; 3: a late index
+            sent = 0; notify_q = 1;
+            if (n == 0) begin put16(txa[31:0] + 2, 16'd2); notify = 1; step; notify = 0; repeat (60) step; notify = 1; step; notify = 0; end
+            if (n == 2) begin put16(txa[31:0] + 2, 16'd3); notify = 1; step; notify = 0; end
+            if (n == 3) begin notify = 1; step; notify = 0; repeat (1000) step; chk(!sent, "EMPTY KICK: sent before avail.idx moved"); put16(txa[31:0] + 2, 16'd4); end
+            i = 0; while (!sent && i < (n == 3 ? 70000 : 2000)) begin step; i = i + 1; end
+            chk(sent, n == 3 ? "EMPTY KICK: a frame whose avail.idx was late is not sent" : "EMPTY KICK: a new kick waits");
+            tx_busy = 1; repeat (20) step; tx_busy = 0; repeat (n == 0 ? 0 : 200) step;
+            if (n == 1) begin                                      // the second kick has met the empty ring
+               buf_rx = 32'h0002_0000;
+               put64(rxd[31:0], {32'd1, buf_rx}); put32(rxd[31:0] + 8, 32'd2048); put16(rxd[31:0] + 12, 16'd2); put16(rxd[31:0] + 14, 16'd0);
+               put16(rxa[31:0] + 4, 16'd0); put16(rxa[31:0] + 2, 16'd1);
+               rx_frame_len = 60; rx_frame_valid = 1;
+               i = 0; while (!rx_frame_ack && i < 2000) begin step; i = i + 1; end
+               chk(rx_frame_ack, "EMPTY KICK: a received frame waits");
+               rx_frame_valid = 0; step;
+            end
+         end
+         status = 8'h00; repeat (100) step;
+         put16(txa[31:0] + 2, 16'd0); put16(txu[31:0] + 2, 16'd0); put16(rxa[31:0] + 2, 16'd0); put16(rxu[31:0] + 2, 16'd0);
+         status = 8'h04; step;
+      end
       // ================= TX =================
       for (n = 0; n < 8; n = n + 1) begin
          flen = tx_len[n]; off = n;                                        // desc payload at offset n
