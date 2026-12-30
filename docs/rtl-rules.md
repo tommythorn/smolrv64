@@ -353,8 +353,10 @@ fence.i, sfence.vma, AMO/LR/SC, CSR and trap op waits on -- sound there because 
 serializing op dispatches only once nothing older is in flight, so the queue holds
 nothing younger either), the CBO start in M (`m_cbo_wait = sq_av_any`: an entry
 WITH AN ADDRESS, because M translates in program order so every older store has
-one and no younger store can get one while M is held), and a load's early start
-(`ld_older`, by store-seqno). The occupancy is NOT "older stores": entries are
+one and no younger store can get one while M is held), a load's early start
+(`ld_older`, by store-seqno), and a device load's start (`hd` in `smolrv64_lq`: its
+op at the ROB head and no older store to a device live, `l_older_dev`; stores to
+memory do not hold it). The occupancy is NOT "older stores": entries are
 allocated at dispatch, so the queue holds stores younger than M's op, which cannot
 translate until M frees -- a CBO waiting on `sq_occ != 0` deadlocked build L at
 SLUB init on 2026-09-04 (Ubuntu's clear_page is cbo.zero; the tiny128 kernel never
@@ -362,7 +364,7 @@ issues one, so the tiny128 cosim was blind to it -- the Geekbench image is the g
 for CBOs). Before the change a CBO could already pass an older store that was not
 yet at the head; the senior queue widened that to retired stores, which is when it
 was found. A new M-executed access that reads or maintains memory routes through
-one of these three gates or adds its own by name; it never assumes the head or
+one of these gates or adds its own by name; it never assumes the head or
 `rob_empty` ordered it, and it never reads the occupancy as "older".
 
 ---

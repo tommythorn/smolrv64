@@ -1779,8 +1779,9 @@ and `vlseg8e8.v` 145.1 (`vle8.v` 7.1).
   that day's routed checkpoint started at `u_sq/v_reg` for this reason alone. Rule I9.
 - **A queued load carries everything its access needs**: PA, size, sign, fp-ness, the
   Svpbmt uncached bit and the "DRAM/LRAM, idempotent" bit that licenses a speculative
-  access (`mem`; a device load waits for the ROB head: `hd`, the head compare registered per
-  entry, so it goes the cycle after the head reaches it), all written
+  access (`mem`; a device load waits for the ROB head and for the last older store to a device to
+  leave the store queue: `hd`, registered per entry, so with none live it goes the cycle after the
+  head reaches it), all written
   into `smolrv64_lq` at the translate pass FROM THE TRANSLATE'S OWN PA (`t_paddr`, rule D12: the
   LSU's `eff_pa` is the port's address in a cycle the port starts, and classifying the
   translating load by it sent device loads off the wrong path -- the board's dead NIC,
@@ -1868,10 +1869,11 @@ and `vlseg8e8.v` 145.1 (`vle8.v` 7.1).
   load goes the queue's way: `smolrv64_lq` registers the address, then selects the oldest *ready*
   entry, in any order the loads become ready: filled and translated, not faulting, no older store
   aliasing it (an older store with no address counts, unless its wait bit lets it go), and, for a
-  device load, its op at the ROB head; the port register presents it a cycle later. Loads reach
-  memory out of program order: a single hart cannot tell, a store never commits ahead of an older
-  load that has not landed (the irrevocable pointer), and a device load waits for the head, which
-  orders it against everything older. Fill, M's early release and the landing path are all
+  device load, its op at the ROB head and no older store to a device live; the port register
+  presents it a cycle later. Loads reach memory out of program order: a single hart cannot tell, a
+  store never commits ahead of an older load that has not landed (the irrevocable pointer), and a
+  device load waits for the head and for the last older store to a device to leave the store queue,
+  which orders it against older device accesses. Fill, M's early release and the landing path are all
   unchanged; only the start moves. Measured against 039314ad: GB5's 77 SimPoints -1.70% of the
   single-core cycles, every subtest (SQLite -3.13%, Text Rendering -3.05%, Image Compression
   -2.84%, HTML5 -2.82%, Navigation -2.28%, AES-XTS -0.14%); the 60 M Linux lockstep +1.66%
@@ -2717,7 +2719,7 @@ has every event's exact description; this is the map by family:
 | `MEM_ALIAS_UNK` / `MEM_ALIAS_OVL` | r031c / r031d | an LQ candidate is alias-blocked, while a blocked load with its wait bit set waits on an older store's unknown address / and none does |
 | `MEM_REORD` | r031e | loads the port takes with an older store, committed or not, live in the store queue (count) |
 | `MEM_WPKILL` | r031f | load landings dropped by a kill that came while the access ran, fast or slow path (count) |
-| `MEM_DEVWAIT` | r0320 | no candidate is ready and an unblocked device load waits to be the ROB head |
+| `MEM_DEVWAIT` | r0320 | no candidate is ready and an unblocked device load waits to be the ROB head or for an older device store |
 | `MEM_LQOCC` / `MEM_SQOCC` | r0321 / r0322 | load / store queue occupancy summed per cycle (mean = count / cycles) |
 
 `ST_MEM` and `ST_FPU` include the *dependent* wait, charged to the unit that owns the register
@@ -2968,6 +2970,7 @@ from the checkpoint's first instruction.
 | load/store queues | `core/run-lqsq-tb.sh` | `LQSQ-TB PASS` (85 directed checks) |
 | load/store queues, random | `core/run-lqsq-rand-tb.sh` | `LQSQ-RAND PASS` |
 | virtio-net DMA, both directions | `src/run-tb.sh` (`tb_virtio_net.v`) | `VNET-TB PASS` (8 TX + 8 RX frames at every alignment, 4 TX descriptor chains, cycles per frame printed) |
+| device loads behind device stores | `core/run-devorder-tb.sh` | `DEVORDER-TB PASS` |
 | Ethernet RX engine (MACs + the slot ring, two clocks) | `core/run-ethrx-tb.sh` | `eth_rx_engine: PASS` (a burst, a full ring, an ack landing mid-frame, FCS-bad, over-long, a GMII reset with its clock stopped while frames are held, one arrives and one is released) |
 | Ethernet TX engine (the engine and both MACs, two clocks) | `src/run-tb.sh` (`eth_tx_engine_tb.cpp`) | `eth_tx_engine_loop_top: PASS` (a GMII reset with its clock stopped at each of 140 points of a frame's life: the frame arrives whole, busy clears) |
 | CBO behind and ahead of stores | `make -C workloads/fphammer cbozero.bin && FW=$PWD/workloads/fphammer/cbozero.bin CYC=4000000 core/run-linux.sh` | `cbozero: ok` (the tiny128 boot issues no cbo.zero; the Geekbench image does, at SLUB init) |
