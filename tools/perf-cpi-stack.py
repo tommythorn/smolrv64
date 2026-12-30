@@ -6,7 +6,7 @@ front-end, back-end or dispatching, by one classifier (smolrv64_core td_k, SmolR
 the same one the simulator's TOPDOWN-SIM prints. The TDK_* events are td_k itself, one per
 TOPDOWN-SIM bucket, and the seventeen outside dispatching each have a fixed counter, so every set
 counts all of them beside its own events: levels 1 and 2 are their sums, and level 1 closes to the
-cycles by construction. DPATCH (instructions dispatched) gives the slot view against IW x cycles.
+cycles by construction. DPATCH (uops dispatched) gives the slot view against IW x cycles.
 
 perf-smol runs this script on its counts when the command ends; run it by hand to re-read a
 saved file (perf-smol.<set>.txt).
@@ -200,9 +200,10 @@ def topdown(v, width, R, rates):
     if v.get("DPATCH") is not None:
         slots = width * cyc
         R.text("\n  slots (%d x cycles)" % width)
-        R.row(0, "dispatched", "%6.2f%%" % (100.0 * g("DPATCH") / slots))
-        R.row(0, "retired", "%6.2f%%" % (100.0 * ins / slots))
-        R.row(0, "dispatched, squashed (wrong path)", "%6.2f%%" % (100.0 * (g("DPATCH") - ins) / slots))
+        R.row(0, "dispatched (uops)", "%6.2f%%" % (100.0 * g("DPATCH") / slots))
+        R.row(0, "retired (instructions)", "%6.2f%%" % (100.0 * ins / slots))
+        R.row(0, "dispatched, not retired: the wrong path, or a cracked instruction's uops before its last",
+              "%6.2f%%" % (100.0 * (g("DPATCH") - ins) / slots))
     rows = [("conditional branch", "RED_BR"), ("indirect jump", "RED_JLR"), ("exception / interrupt / fault / replay", "RED_TRP"),
             ("D$ line fills", "DCMISS"), ("I$ misses", "ICMISS"), ("dMMU walker starts", "DTLB_MISS")]
     got = [(l, k) for l, k in rows if v.get(k) is not None]

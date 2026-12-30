@@ -91,7 +91,7 @@ module csr_file
     input  wire [5:0]  hpm_lqocc,        // load-queue occupancy this cycle (MEM_LQOCC)
     input  wire [5:0]  hpm_sqocc,        // store-queue occupancy this cycle (MEM_SQOCC)
     input  wire [5:0]  hpm_ldinfl,       // load reads in flight at the D$ this cycle (MEM_LDINFL)
-    input  wire [2:0]  hpm_disp,         // instructions dispatched this cycle (DPATCH)
+    input  wire [2:0]  hpm_disp,         // uops dispatched this cycle (DPATCH)
     input  wire [4:0]  hpm_tdk,          // this cycle's top-down cause td_k (the TDK_* events)
     // ---- pending interrupt (combinational): backend fires it via xtrap_* when it can ----
     output wire [63:0] dbg_timer,     // timer/interrupt-path debug bus (wrapper ILA_TIMER; pruned when unused)
@@ -263,7 +263,7 @@ module csr_file
                      HPMEV_TD_BE_IQ     = 16'h0405,   // top-down: back-end, no scheduler, store-queue or load-queue credit (td_k 15, 17, 18)
                      HPMEV_TD_FE_LAT    = 16'h0406,   // top-down: front-end latency (td_k 5, 6: iMMU, or no fetch bytes)
                      HPMEV_TD_FE        = 16'h0407,   // top-down: front-end (FE_BUB outside bad speculation)
-                     HPMEV_DPATCH       = 16'h0408,   // Instructions dispatched (0..IW per cycle)
+                     HPMEV_DPATCH       = 16'h0408,   // Uops dispatched (0..IW per cycle; each uop of a cracked instruction)
                      HPMEV_MEM_LDSENT   = 16'h0323,   // Load reads sent to the D$ (count: a fast-path tag issued, or the FSM starting a load)
                      // td_k itself (smolrv64_core's TOP-DOWN block): exactly one per cycle, the TOPDOWN-SIM buckets
                      HPMEV_TDK_OK1      = 16'h0500,   // top-down cause td_k = 0: dispatched 1 (ok:1)

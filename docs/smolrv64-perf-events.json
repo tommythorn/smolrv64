@@ -242,7 +242,7 @@
   {
     "EventName": "DPATCH",
     "EventCode": "0x0408",
-    "BriefDescription": "Instructions dispatched (0..IW per cycle)"
+    "BriefDescription": "Uops dispatched (0..IW per cycle; each uop of a cracked instruction)"
   },
   {
     "EventName": "MEM_LDSENT",
