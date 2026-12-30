@@ -5,8 +5,8 @@
 // csr_clear(CSR_IE, IE_TIE), so STIE must drop on every entry. If clearing it does not
 // stick, the handler can never mask the timer and livelocks before re-arming it.
 //
-// Runs in M-mode and drives the S-mode views (sie/sip are mie/mip through S_INT_MASK),
-// then checks the same for the M-mode bits. Any FAIL line names the operation.
+// Runs in M-mode and drives the S-mode views (sie/sip are mie/mip through S_INT_MASK and
+// mideleg), then checks the same for the M-mode bits. Any FAIL line names the operation.
 
 typedef unsigned char  uint8_t;
 typedef unsigned long  uint64_t;
@@ -40,6 +40,7 @@ int main(void) {
 
     // start from a known state
     __asm__ volatile ("csrw mie, %0" :: "r"(0ul));
+    __asm__ volatile ("csrw mideleg, %0" :: "r"(SSIE | STIE | SEIE));   // else sie reads zero
 
     // 1. set STIE via sie, read back via sie and mie
     __asm__ volatile ("csrs sie, %0" :: "r"(STIE));
