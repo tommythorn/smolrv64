@@ -2012,7 +2012,8 @@ and `vlseg8e8.v` 145.1 (`vle8.v` 7.1).
   alias, as `rv_cache`'s flush-around was, and nothing allocates. cbo.clean writes a dirty
   copy back and keeps it clean; cbo.flush/inval drop it, written back if dirty; cbo.zero drops
   it unwritten and fills an MSHR whose merge buffer is a line of zeros. A CBO or NC store
-  completes at `wr_cpl`, once memory has its write.
+  completes at `wr_cpl`, once memory has its write. A cbo.clean, cbo.flush or cbo.inval of a
+  device's address reaches neither the D$ nor the device; `rv_soc_top` completes it (`dev_wack`).
 - **Outside requests: the I$'s coherent fill and coherent DMA.** One port asks the D$ to clean
   or flush a line by PA (`ox_req`, `ox_keep`: a CBO queued in the store queue behind every store
   taken before it, answered by `ox_ack`); `rv_soc_top` gives it to the I$ and the DMA masters in
@@ -2970,6 +2971,7 @@ from the checkpoint's first instruction.
 | virtio-net DMA, both directions | `src/run-tb.sh` (`tb_virtio_net.v`) | `VNET-TB PASS` (8 TX + 8 RX frames at every alignment, 4 TX descriptor chains, cycles per frame printed) |
 | Ethernet RX engine (MACs + the slot ring, two clocks) | `core/run-ethrx-tb.sh` | `eth_rx_engine: PASS` (a burst, a full ring, an ack landing mid-frame, FCS-bad, over-long, a GMII reset with its clock stopped while frames are held, one arrives and one is released) |
 | Ethernet TX engine (the engine and both MACs, two clocks) | `src/run-tb.sh` (`eth_tx_engine_tb.cpp`) | `eth_tx_engine_loop_top: PASS` (a GMII reset with its clock stopped at each of 140 points of a frame's life: the frame arrives whole, busy clears) |
+| cbo.clean, cbo.flush and cbo.inval on device registers | `core/run-cbodev-tb.sh` | `CBODEV-TB PASS` |
 | CBO behind and ahead of stores | `make -C workloads/fphammer cbozero.bin && FW=$PWD/workloads/fphammer/cbozero.bin CYC=4000000 core/run-linux.sh` | `cbozero: ok` (the tiny128 boot issues no cbo.zero; the Geekbench image does, at SLUB init) |
 | long guest (per batch) | `core/run-cosim-gb5.sh` | no divergence through the kernel boot (>400 M cycles) |
 | disk-backed lockstep: virtio-blk, coherent DMA (`dma-coherent`: the testbench's slave snoops each line through `rv_soc_top`'s DMA port first; 1.5 G cycles, ~80 min: userspace starts after ~1.3 G) | `make -C workloads/tiny128 cosim-blk` | no divergence, `BLKCHECK-OK` on the console (the initrd's S99blkcheck mounts the 4 MiB ext4 image, verifies every byte, writes a copy back and re-reads it past the page cache); the runner fails on `BLKCHECK-FAIL` or its absence |
