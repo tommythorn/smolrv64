@@ -23,6 +23,10 @@
 // and with its read line dropped. So a device's payload is in memory before its used-ring write is
 // answered (and so before its interrupt), and nothing but a payload is ever read from a copy.
 //
+// A device in reset (cmd_reset) has forgotten its request, and its driver takes the memory back. So its
+// command here is dropped, and so are the bytes it left in the buffer: they would go out ahead of the
+// next command of any port, however late. A burst that has begun runs to its end, unanswered.
+//
 // Below (ddr4_port_axi) every transaction is a D$ snoop and a DRAM access: a stream costs one a line
 // where single beats cost eight.
 module dma_master #(
@@ -38,6 +42,7 @@ module dma_master #(
     input  wire [N*32-1:0] cmd_addr,
     input  wire [N*64-1:0] cmd_wdata,
     input  wire [N*8-1:0]  cmd_wstrb,
+    input  wire [N-1:0]    cmd_reset,             // port k's device is in reset
     output wire [N-1:0]    rsp_valid,             // to the port that gave the command
     output reg  [63:0]     rsp_rdata,
     output reg             rsp_error,
@@ -98,6 +103,7 @@ module dma_master #(
    reg [28:0] q_wa;                               // its word address
    reg [63:0] q_wdata;
    reg [ 7:0] q_wstrb;
+   reg        q_void;                             // its device was reset since
    wire [25:0] q_ln = q_wa[28:3];
    wire [ 2:0] q_bt = q_wa[2:0];
    reg [63:0] lb [0:7];                           // the line buffer: a line read, or bytes to write
@@ -112,7 +118,8 @@ module dma_master #(
    integer    i;
 
    wire same   = (lb_ln == q_ln) & (lb_p == q_p);
-   wire go_wr  = (state == S_GO) & q_write & ~(lb_w & ~(q_stream & same));
+   wire gone   = q_void | cmd_reset[q_p];         // the command's device is in reset, or was
+   wire go_wr  = (state == S_GO) & ~gone & q_write & ~(lb_w & ~(q_stream & same));
    wire [2:0] la = (state == S_GO) ? q_bt : bt;   // the buffer's one address
    wire [63:0] lb_q = lb[la];
    wire r_beat = (state == S_RD) & m_axi_rvalid;
@@ -133,30 +140,33 @@ module dma_master #(
       for (j = N; j >= 1; j = j - 1)
          if (pend[(last + j) % N]) begin pk = (last + j) % N;  pk_v = 1'b1; end
    end
-   wire take = (state == S_IDLE) & pk_v;
+   wire take = (state == S_IDLE) & pk_v & ~cmd_reset[pk];
+   wire drop = lb_w & cmd_reset[lb_p] & (state != S_WR);   // the buffer's bytes are a device's that is in reset
    wire [N-1:0] mine = (state == S_IDLE) ? {N{1'b0}} : ({{(N-1){1'b0}}, 1'b1} << q_p);
    assign cmd_ready = ~pend & ~mine;
-   assign rsp_valid = rsp_v ? ({{(N-1){1'b0}}, 1'b1} << q_p) : {N{1'b0}};
+   assign rsp_valid = (rsp_v & ~q_void) ? ({{(N-1){1'b0}}, 1'b1} << q_p) : {N{1'b0}};
 
    always @(posedge clock)
       if (reset) pend <= {N{1'b0}};
-      else pend <= (pend & ~(take ? ({{(N-1){1'b0}}, 1'b1} << pk) : {N{1'b0}})) | cmd_valid;
+      else pend <= ((pend & ~(take ? ({{(N-1){1'b0}}, 1'b1} << pk) : {N{1'b0}})) | cmd_valid) & ~cmd_reset;
 
    always @(posedge clock) begin
       rsp_v <= 1'b0;
       if (reset) begin
-         state <= S_IDLE;  lb_r <= 1'b0;  lb_w <= 1'b0;  a_pend <= 1'b0;  w_done <= 1'b0;  last <= {PB{1'b0}};
+         state <= S_IDLE;  lb_r <= 1'b0;  lb_w <= 1'b0;  a_pend <= 1'b0;  w_done <= 1'b0;  q_void <= 1'b0;  last <= {PB{1'b0}};
          rsp_rdata <= 64'd0;  rsp_error <= 1'b0;
          for (i = 0; i < 8; i = i + 1) lm[i] <= 8'd0;
       end else begin
          case (state)
             S_IDLE: if (take) begin
-               q_p <= pk;  last <= pk;
+               q_p <= pk;  last <= pk;  q_void <= 1'b0;
                q_write <= cmd_write[pk];  q_stream <= cmd_stream[pk];  q_wa <= cmd_addr[pk*32 + 3 +: 29];
                q_wdata <= cmd_wdata[pk*64 +: 64];  q_wstrb <= cmd_wstrb[pk*8 +: 8];  rsp_error <= 1'b0;  state <= S_GO;
             end
             S_GO:
-               if (lb_w & ~(q_stream & q_write & same)) begin
+               if (gone) state <= S_IDLE;
+               else if (drop) state <= S_GO;              // the buffer is empty in the next cycle
+               else if (lb_w & ~(q_stream & q_write & same)) begin
                   // the buffer's bytes go out first
                   one <= 1'b0;  bt <= 3'd0;  a_pend <= 1'b1;  w_done <= 1'b0;  state <= S_WR;
                end else if (q_write) begin
@@ -195,6 +205,11 @@ module dma_master #(
             end
             default: $fatal(1, "dma_master: undefined state %0d", state);
          endcase
+         if (state != S_IDLE && cmd_reset[q_p]) q_void <= 1'b1;
+         if (drop) begin
+            lb_w <= 1'b0;
+            for (i = 0; i < 8; i = i + 1) lm[i] <= 8'd0;
+         end
       end
    end
 

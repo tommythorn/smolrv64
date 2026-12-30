@@ -424,7 +424,7 @@ module tb;
    wire [3:0]  ax_arqos;  wire ax_arvalid;  wire ax_arready;
    wire [2:0]  ax_rid;    wire [63:0] ax_rdata; wire [1:0] ax_rresp; wire ax_rlast; wire ax_rvalid; wire ax_rready;
    wire        blk_sck, blk_mosi, blk_cs_n;  reg blk_miso = 1'b1;
-   wire u_vblk_d_cv, u_vblk_d_cr, u_vblk_d_cw, u_vblk_d_cs, u_vblk_d_rv, u_vblk_d_re;  wire [31:0] u_vblk_d_ca;  wire [63:0] u_vblk_d_cd, u_vblk_d_rd;  wire [7:0] u_vblk_d_cm;
+   wire u_vblk_d_cv, u_vblk_d_cr, u_vblk_d_cw, u_vblk_d_cs, u_vblk_d_cx, u_vblk_d_rv, u_vblk_d_re;  wire [31:0] u_vblk_d_ca;  wire [63:0] u_vblk_d_cd, u_vblk_d_rd;  wire [7:0] u_vblk_d_cm;
 
    virtio_blk #(.QUEUE_SIZE(32'd64), .SD_SLOW_HALF(16'd4), .SD_FAST_HALF(16'd2), .SD_INIT_TICKS(16'd10)) u_vblk
      (.clock(clk), .reset(reset),
@@ -436,11 +436,11 @@ module tb;
       .debug_sel(2'd0), .debug_word(),
       .sd_sck(blk_sck), .sd_mosi(blk_mosi), .sd_miso(blk_miso), .sd_cs_n(blk_cs_n),
       .dma_cmd_valid(u_vblk_d_cv), .dma_cmd_ready(u_vblk_d_cr), .dma_cmd_write(u_vblk_d_cw), .dma_cmd_stream(u_vblk_d_cs),
-      .dma_cmd_addr(u_vblk_d_ca), .dma_cmd_wdata(u_vblk_d_cd), .dma_cmd_wstrb(u_vblk_d_cm),
+      .dma_cmd_addr(u_vblk_d_ca), .dma_cmd_wdata(u_vblk_d_cd), .dma_cmd_wstrb(u_vblk_d_cm), .dma_cmd_reset(u_vblk_d_cx),
       .dma_rsp_valid(u_vblk_d_rv), .dma_rsp_rdata(u_vblk_d_rd), .dma_rsp_error(u_vblk_d_re));
    dma_master u_vblk_dma (.clock(clk), .reset(reset),
       .cmd_valid(u_vblk_d_cv), .cmd_ready(u_vblk_d_cr), .cmd_write(u_vblk_d_cw), .cmd_stream(u_vblk_d_cs),
-      .cmd_addr(u_vblk_d_ca), .cmd_wdata(u_vblk_d_cd), .cmd_wstrb(u_vblk_d_cm),
+      .cmd_addr(u_vblk_d_ca), .cmd_wdata(u_vblk_d_cd), .cmd_wstrb(u_vblk_d_cm), .cmd_reset(u_vblk_d_cx),
       .rsp_valid(u_vblk_d_rv), .rsp_rdata(u_vblk_d_rd), .rsp_error(u_vblk_d_re),
       .m_axi_awid(ax_awid), .m_axi_awaddr(ax_awaddr), .m_axi_awlen(ax_awlen), .m_axi_awsize(ax_awsize),
       .m_axi_awburst(ax_awburst), .m_axi_awlock(ax_awlock), .m_axi_awcache(ax_awcache), .m_axi_awprot(ax_awprot),

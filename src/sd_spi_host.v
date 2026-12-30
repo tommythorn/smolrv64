@@ -192,6 +192,9 @@ module sd_spi_host #(
    reg [31:0] op_sector;
    reg        op_last;    // this block is the last (or only) of the run
    reg        cmd_open;   // a multi-block command is open (CS held, card streaming)
+   reg        run_write;  // ...it is a write
+   reg        run_next;   // the request is the open run's next block
+   reg        run_left;   // the open run is being stopped: its requester left it (S_IO_CMD)
    reg        io_ok;
 
    wire [7:0] frame_byte = (c_step == 3'd0) ? {2'b01, c_idx} :
@@ -235,7 +238,7 @@ module sd_spi_host #(
       if (reset) begin
          state <= S_RESET; ready <= 1'b0; cs_n <= 1'b1;
          capacity_sectors <= 32'd0; v2_card <= 1'b0; to_cnt <= 28'd0;
-         cmd_open <= 1'b0;
+         cmd_open <= 1'b0; run_left <= 1'b0;
          // dbg_r1/dbg_rd_to/dbg_retried deliberately NOT reset here, so the last
          // read's failure mode survives a CPU reset and can be read from
          // the monitor at 0x10002F08 after a boot failure.
@@ -354,6 +357,7 @@ module sd_spi_host #(
            ready <= 1'b1;
            if (req_valid) begin
               op_write <= req_write; op_sector <= req_sector; op_last <= req_last;
+              run_next <= req_write == run_write && req_sector == op_sector + 32'd1;
               io_ok <= 1'b1;
               io_retry <= 3'd7;        // up to 7 retries on a failed single-block read
               state <= S_IO_CMD;
@@ -362,9 +366,17 @@ module sd_spi_host #(
 
         // ---- per-request: CMD17 (read) or CMD24 (write), CS kept low ----
         S_IO_CMD: begin
-           if (cmd_open) begin
+           if (cmd_open && run_next) begin
               // multi-block run already open: stream the next block, no command
               state <= S_IO_BLK;
+           end else if (cmd_open) begin
+              // The run was left open: a reset of the device cut its request off before the last
+              // block. The card would answer this request with the old run's next block, so stop
+              // the run; S_IO_IDLE comes back here for the command.
+              cmd_open <= 1'b0; run_left <= 1'b1;
+              if (run_write) begin to_cnt<=TO_WRITE; bx_tx<=8'hFD; bx_ret<=S_MB_WBUSY; state<=S_BX; end
+              else begin c_idx<=6'd12; c_arg<=32'd0; c_crc<=8'h01; c_extra<=3'd0;
+                         c_keepcs<=1'b1; c_ret<=S_MB_RDRAIN0; state<=S_CMD_BUILD; end
            end else begin
               // CMD17/24 for a lone block; CMD18/25 opens a multi-block run
               c_idx <= op_write ? (op_last ? 6'd24 : 6'd25)
@@ -372,7 +384,7 @@ module sd_spi_host #(
               c_arg <= ocr[30] ? op_sector : (op_sector << 9);  // CCS: block vs byte addr
               c_crc<=8'h01; c_extra<=3'd0; c_keepcs<=1'b1;
               c_ret<=S_IO_CMDD; state<=S_CMD_BUILD;
-              if (!op_last) cmd_open <= 1'b1;
+              if (!op_last) begin cmd_open <= 1'b1; run_write <= op_write; end
            end
         end
         S_IO_CMDD: begin
@@ -485,7 +497,9 @@ module sd_spi_host #(
 
         S_IO_TAIL: begin cs_n<=1'b1; bx_tx<=8'hff; bx_ret<=S_IO_IDLE; state<=S_BX; end
         S_IO_IDLE: begin
-           if (!io_ok && !op_write && io_retry != 3'd0) begin
+           if (run_left) begin
+              run_left <= 1'b0; io_ok <= 1'b1; state <= S_IO_CMD;   // the old run is stopped: now the request
+           end else if (!io_ok && !op_write && io_retry != 3'd0) begin
               // re-read op_sector from scratch; a failed multi-block run was
               // CMD12-closed above, so this reopens CMD18 at the failed block
               // and the caller's run continues as if nothing happened

@@ -78,7 +78,7 @@ module virtio_blk_dma_top #(
     input  wire        sd_miso,
     output wire        sd_cs_n
 );
-   wire        cv, cr, cw, cs, rv, re;
+   wire        cv, cr, cw, cs, cx, rv, re;
    wire [31:0] ca;  wire [63:0] cd, rd;  wire [7:0] cm;
    virtio_blk #(.QUEUE_SIZE(QUEUE_SIZE), .SD_SLOW_HALF(SD_SLOW_HALF), .SD_FAST_HALF(SD_FAST_HALF), .SD_INIT_TICKS(SD_INIT_TICKS)) u_blk (
       .clock(clock), .reset(reset), .queue_notify_pulse(queue_notify_pulse), .queue_notify_value(queue_notify_value),
@@ -87,11 +87,11 @@ module virtio_blk_dma_top #(
       .sd_fast_half(sd_fast_half), .debug_sel(debug_sel), .debug_word(debug_word), .dbg(dbg),
       .sd_sck(sd_sck), .sd_mosi(sd_mosi), .sd_miso(sd_miso), .sd_cs_n(sd_cs_n),
       .dma_cmd_valid(cv), .dma_cmd_ready(cr), .dma_cmd_write(cw), .dma_cmd_stream(cs),
-      .dma_cmd_addr(ca), .dma_cmd_wdata(cd), .dma_cmd_wstrb(cm),
+      .dma_cmd_addr(ca), .dma_cmd_wdata(cd), .dma_cmd_wstrb(cm), .dma_cmd_reset(cx),
       .dma_rsp_valid(rv), .dma_rsp_rdata(rd), .dma_rsp_error(re));
    dma_master u_dma (.clock(clock), .reset(reset),
       .cmd_valid(cv), .cmd_ready(cr), .cmd_write(cw), .cmd_stream(cs),
-      .cmd_addr(ca), .cmd_wdata(cd), .cmd_wstrb(cm),
+      .cmd_addr(ca), .cmd_wdata(cd), .cmd_wstrb(cm), .cmd_reset(cx),
       .rsp_valid(rv), .rsp_rdata(rd), .rsp_error(re),
       .m_axi_awid(m_axi_awid), .m_axi_awaddr(m_axi_awaddr), .m_axi_awlen(m_axi_awlen), .m_axi_awsize(m_axi_awsize),
       .m_axi_awburst(m_axi_awburst), .m_axi_awlock(m_axi_awlock), .m_axi_awcache(m_axi_awcache), .m_axi_awprot(m_axi_awprot),

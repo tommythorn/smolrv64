@@ -229,6 +229,33 @@ int main(int argc, char** argv) {
         card.keep_state_on_cs = false;
     }
 
+    // ---- Test 11: a multi-block run whose requester left it (a device reset): the next request
+    // gets its own sector, not the run's next block, and a write reaches the card ----
+    if (dut->ready) {
+        std::array<uint8_t,512> p[3], w;
+        for (int s = 0; s < 3; s++) { for (int i = 0; i < 512; i++) p[s][i] = (uint8_t)(s*41 + i*9 + 5); card.store[2100 + s] = p[s]; }
+        for (int i = 0; i < 512; i++) w[i] = (uint8_t)(0x96 ^ (i*5));
+        for (int run_write = 0; run_write < 2; run_write++) for (int write = 0; write < 2; write++) {
+            bool ok = run_request(run_write, run_write ? 3100 : 2100, 0, 5000000);   // opens the run; its next block never comes
+            if (write) {
+                dut->buf_we = 1;
+                for (int k = 0; k < 64; k++) {
+                    uint64_t word = 0; for (int b = 0; b < 8; b++) word |= (uint64_t)w[k*8+b] << (b*8);
+                    dut->buf_addr = k; dut->buf_wdata = word; core_cycle();
+                }
+                dut->buf_we = 0; card.store.erase(4100);
+            }
+            ok = ok && run_request(write, write ? 4100 : 2102, 1, 5000000);
+            if (write) ok = ok && card.store.count(4100) && card.store[4100] == w;
+            else for (int k = 0; k < 64; k++) {
+                dut->buf_addr = k; dut->eval(); uint64_t word = dut->buf_rdata;
+                for (int b = 0; b < 8; b++) if ((uint8_t)(word >> (b*8)) != p[2][k*8+b]) ok = false;
+            }
+            if (!ok) { printf("FAIL: a %s after a %s run that was left open\n", write ? "write" : "read", run_write ? "write" : "read"); failures++; }
+            else printf("ok: a %s after a %s run that was left open\n", write ? "write" : "read", run_write ? "write" : "read");
+        }
+    }
+
     printf("sd_spi_host: %s (%d failure(s))\n", failures ? "FAIL" : "PASS", failures);
     delete dut;
     return failures ? 1 : 0;

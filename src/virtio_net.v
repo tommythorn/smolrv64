@@ -56,6 +56,7 @@ module virtio_net #(
     output reg  [31:0] dma_cmd_addr,
     output reg  [63:0] dma_cmd_wdata,
     output reg  [ 7:0] dma_cmd_wstrb,
+    output wire        dma_cmd_reset,       // the device is in reset: its command there is void
     input  wire        dma_rsp_valid,
     input  wire [63:0] dma_rsp_rdata,
     input  wire        dma_rsp_error
@@ -225,6 +226,7 @@ module virtio_net #(
    wire [15:0] ring_head = get16(dma_rsp_rdata, (tx_queue_driver[2:0] + 3'd4 + {last_avail_idx[1:0], 1'b0}) & 3'h7);
 
    wire driver_ok = device_status[2];
+   assign dma_cmd_reset = device_status == 8'd0;
    wire tx_queue_configured = tx_queue_ready && tx_queue_num != 32'd0 &&
                               dram_ok(tx_queue_desc) && dram_ok(tx_queue_driver) && dram_ok(tx_queue_device);
    wire tx_notify = queue_notify_pulse && queue_notify_value == 32'd1;

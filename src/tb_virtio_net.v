@@ -38,7 +38,7 @@ module tb;
    wire [1:0] awburst, arburst; wire awlock, arlock; wire [3:0] awcache, arcache, awqos, arqos; wire [2:0] awprot, arprot;
    wire awvalid, wvalid, bready, arvalid, rready, wlast; wire [63:0] wdata; wire [7:0] wstrb;
    reg  awready = 0, wready = 0, bvalid = 0, arready = 0, rvalid = 0; reg [63:0] rdata = 0;
-   wire dut_d_cv, dut_d_cr, dut_d_cw, dut_d_cs, dut_d_rv, dut_d_re;  wire [31:0] dut_d_ca;  wire [63:0] dut_d_cd, dut_d_rd;  wire [7:0] dut_d_cm;
+   wire dut_d_cv, dut_d_cr, dut_d_cw, dut_d_cs, dut_d_cx, dut_d_rv, dut_d_re;  wire [31:0] dut_d_ca;  wire [63:0] dut_d_cd, dut_d_rd;  wire [7:0] dut_d_cm;
 
    virtio_net #(.QUEUE_SIZE(QS)) dut (
       .clock(clk), .reset(reset),
@@ -51,11 +51,11 @@ module tb;
       .rx_frame_valid(rx_frame_valid), .rx_frame_len(rx_frame_len), .rx_rd_addr(rx_rd_addr), .rx_rd_data(rx_rd_data),
       .rx_frame_ack(rx_frame_ack), .debug_rx_nobuf_count(),
       .dma_cmd_valid(dut_d_cv), .dma_cmd_ready(dut_d_cr), .dma_cmd_write(dut_d_cw), .dma_cmd_stream(dut_d_cs),
-      .dma_cmd_addr(dut_d_ca), .dma_cmd_wdata(dut_d_cd), .dma_cmd_wstrb(dut_d_cm),
+      .dma_cmd_addr(dut_d_ca), .dma_cmd_wdata(dut_d_cd), .dma_cmd_wstrb(dut_d_cm), .dma_cmd_reset(dut_d_cx),
       .dma_rsp_valid(dut_d_rv), .dma_rsp_rdata(dut_d_rd), .dma_rsp_error(dut_d_re));
    dma_master dut_dma (.clock(clk), .reset(reset),
       .cmd_valid(dut_d_cv), .cmd_ready(dut_d_cr), .cmd_write(dut_d_cw), .cmd_stream(dut_d_cs),
-      .cmd_addr(dut_d_ca), .cmd_wdata(dut_d_cd), .cmd_wstrb(dut_d_cm),
+      .cmd_addr(dut_d_ca), .cmd_wdata(dut_d_cd), .cmd_wstrb(dut_d_cm), .cmd_reset(dut_d_cx),
       .rsp_valid(dut_d_rv), .rsp_rdata(dut_d_rd), .rsp_error(dut_d_re),
       .m_axi_awid(awid), .m_axi_awaddr(awaddr), .m_axi_awlen(awlen), .m_axi_awsize(awsize),
       .m_axi_awburst(awburst), .m_axi_awlock(awlock), .m_axi_awcache(awcache), .m_axi_awprot(awprot),
@@ -334,6 +334,38 @@ module tb;
          rx_frame_valid = 0; repeat (4) step;
          chk(!irq_seen, "SUPPRESSION: interrupt raised although the driver suppressed it during delivery");
          put16(rxa[31:0], 16'd0);
+      end
+      // ================= DEVICE RESET: the driver resets the device at 40 points of a frame's
+      // delivery and takes its memory back. The bytes the device has merged by then must not reach
+      // that memory with a later command: the next frame goes to another buffer. =================
+      begin : device_reset
+         integer c, late;
+         reg [31:0] ba, old;
+         ba = 32'h000A_0000;  late = 0;
+         for (c = 0; c < 40; c = c + 1) begin
+            old = 32'h000B_0000 + c % 8;
+            for (n = 0; n < 2; n = n + 1) begin                       // the frame that is cut off, then the next one
+               status = 8'h00; rx_frame_valid = 0; repeat (100) step; // a burst that has begun ends
+               if (n == 1) for (i = -8; i < 2048; i = i + 1) put8(old + i, 8'h5A);
+               put16(rxa[31:0], 16'd0); put16(rxa[31:0] + 2, 16'd1); put16(rxa[31:0] + 4, 16'd0); put16(rxu[31:0] + 2, 16'd0);
+               put64(rxd[31:0], {32'd1, n == 0 ? old : ba}); put32(rxd[31:0] + 8, 32'd2048);
+               put16(rxd[31:0] + 12, 16'd2); put16(rxd[31:0] + 14, 16'd0);
+               status = 8'h04; step;
+               flen = n == 0 ? 1500 : 60;
+               for (i = 0; i < flen; i = i + 1) rxbuf[i] = pat(i + c + 31 * n);
+               rx_frame_len = flen; rx_frame_valid = 1;
+               if (n == 0) repeat (200 + 53 * c) step;
+               else begin
+                  i = 0; while (!rx_frame_ack && i < 400000) begin step; i = i + 1; end
+                  chk(rx_frame_ack, "RESET: no frame_ack after the restart");
+                  rx_frame_valid = 0; step;
+                  for (i = 0; i < flen; i = i + 1) chk(get8(ba + 12 + i) === pat(i + c + 31), "RESET: the frame after the restart");
+               end
+            end
+            for (i = -8; i < 2048; i = i + 1) if (get8(old + i) !== 8'h5A) late = late + 1;
+         end
+         if (late != 0) begin errors = errors + 1; $display("FAIL RESET: %0d bytes written to buffers that the driver had taken back", late); end
+         $display("VNET-TB reset: %0d frames cut off, %0d late bytes", c, late);
       end
       $display("VNET-TB tx=%0d rx=%0d cycles per %0d-byte frame (8 TX + 4 TX chains + 8 RX cases, every alignment; RLAT=%0d WLAT=%0d)",
                tx_cyc, rx_cyc, FLEN, RLAT, WLAT);

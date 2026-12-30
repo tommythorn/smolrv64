@@ -58,6 +58,7 @@ module virtio_blk #(
     output reg  [31:0] dma_cmd_addr,
     output reg  [63:0] dma_cmd_wdata,
     output reg  [ 7:0] dma_cmd_wstrb,
+    output wire        dma_cmd_reset,       // the device is in reset: its command there is void
     input  wire        dma_rsp_valid,
     input  wire [63:0] dma_rsp_rdata,
     input  wire        dma_rsp_error,
@@ -233,6 +234,7 @@ module virtio_blk #(
 
 `include "dram_window.vh"
    wire driver_ok = device_status[2];
+   assign dma_cmd_reset = device_status == 8'd0;
    wire queue_configured = queue_ready && queue_num != 32'd0 &&
                            dram_ok(queue_desc) && dram_ok(queue_driver) && dram_ok(queue_device);
 
@@ -317,7 +319,9 @@ module virtio_blk #(
               // the capacity stays 0, so every request with data is out of range and
               // answered IOERR -- the serial number udev reads at boot (GET_ID)
               // included: no request waits on a card that is not there.
-              if (queue_configured && driver_ok && (sd_ready || sd_error) &&
+              // Hold off also while the SD host ends a block of a request that a device reset
+              // cut off: until then it owns the block buffer, and a write's data would be lost.
+              if (queue_configured && driver_ok && (sd_ready && !sd_busy || sd_error) &&
                   (blk_notify || notify_pending)) begin
                  notify_pending <= 1'b0;
                  left_idle_ever <= 1'b1;   // ILA_DEV: backend EVER started servicing a notify
