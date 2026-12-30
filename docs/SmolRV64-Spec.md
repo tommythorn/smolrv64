@@ -404,8 +404,9 @@ prefetch (§9.2) takes Speech's back without the URAM: -3.95% cycles on its SimP
   `epc` and `tval`: a non-canonical address stays non-canonical and faults. A PC leaves the core
   sign-extended (the link value, `auipc`, the iMMU's VA, the lockstep's record); `mtvec` and
   `stvec` are stored packed beside `mepc`/`sepc`, so the trap target is a 40-bit sum. A `satp`/`sfence.vma` mapping change
-  (`imem_ctx_chg`, narrowed to satp/sfence — a bare U↔S privilege change needs no I$ action;
-  permissions stay the iMMU's) advances an **8-bit epoch**, staling every virtual tag in one
+  (`imem_ctx_chg`, narrowed to satp/sfence — a bare U↔S privilege change needs no I$ action:
+  permissions stay the iMMU's, and user mode is part of the virtual tag, §9.1) advances an
+  **8-bit epoch**, staling every virtual tag in one
   cycle without clearing arrays. Retained lines are then re-validated by **physical-tag
   reconcile** on the next miss, so code physically resident survives a mapping change exactly
   as the old PIPT I$ retained it across `satp` — the coherence requirement that a virtual-hit
@@ -2168,7 +2169,9 @@ line's lookup; each way's data is two BRAM banks, the even and the odd 8-byte ch
 same row. Per line: valid, the **virtual tag**, the
 **physical tag** (PA above the 4 KiB offset) and an **8-bit epoch**. Every request carries the
 epoch it was taken in, and **a hit is `valid & (vtag == VA) & (epoch == the request's)` -- no
-translation and no physical tag on the hit path**, so an I$ hit never waits on the iTLB. A
+translation and no physical tag on the hit path**, so an I$ hit never waits on the iTLB. The virtual
+tag includes user mode (`ic_va[39]`): until an `sfence.vma`, the iMMU may check a new PTE while the
+line was fetched for the other mode under the old one, and such a line must not hit. A
 `satp`/`sfence.vma` (`ep_bump = imem_ctx_chg`) advances the epoch, staling every line in one
 cycle. A wrap (every 256 bumps) invalidates every line over a 64-cycle scan; the tiny128 boot makes
 about 9,000 bumps in 60 M cycles, so at 2 bits the I$ was emptied 2,261 times and at 8 bits 38
@@ -2965,6 +2968,7 @@ from the checkpoint's first instruction.
 | unit benches of the shared blocks and devices, under Verilator (the C++-driven benches, the SD-SPI host, virtio_blk and the Ethernet TX engine, included) | `src/run-tb.sh` | `tb pass=28 / 28` |
 | Linux lockstep vs simmerv | `CYC=300000000 core/run-cosim-linux.sh` | no assertion, no divergence; the retire count against `cosim-expected.txt`; every plain RAM store byte-exact (below) |
 | the D$ | `core/run-dcache-tb.sh` | `DCACHE-TB: 48 of 48 runs pass` (6 seeds × in-order/reordering memory × default, slow, fast-with-stores, remap-heavy; every outcome occurs; memory equals gold after every clean) |
+| the I$ when a PTE changes to another page with the other U bit, without `sfence.vma` | `core/run-remap-tb.sh` | `REMAP-TB PASS` |
 | load/store queues | `core/run-lqsq-tb.sh` | `LQSQ-TB PASS` (85 directed checks) |
 | load/store queues, random | `core/run-lqsq-rand-tb.sh` | `LQSQ-RAND PASS` |
 | virtio-net DMA, both directions | `src/run-tb.sh` (`tb_virtio_net.v`) | `VNET-TB PASS` (8 TX + 8 RX frames at every alignment, 4 TX descriptor chains, cycles per frame printed) |

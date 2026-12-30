@@ -93,7 +93,7 @@ module smolrv64_core
     output wire                    imem_cancel,     // the fetch stream restarts: a waiting I$ miss is stale
     input  wire                    ic_busy,         // fence.i or an I$ invalidation in progress
     output wire                    ic_req,
-    output wire [63:0]             ic_va,           // the pair's first byte, 8-byte aligned
+    output wire [63:0]             ic_va,           // the pair's first byte, 8-byte aligned; bit 39: user mode
     output wire [63:0]             ic_pa,
     output wire [`SMOLRV64_ICTAG_W-1:0] ic_tag,
     input  wire                    ic_ack,
@@ -323,6 +323,7 @@ module smolrv64_core
 
    localparam DCR_HIT = 2;   // BIMW-1: the BTB-hit bit inside the carried predict details
    localparam integer DCR_BACK = 0;   // a conditional the BTB misses falls through: the BTB holds every branch once taken
+   wire [63:0] fe_ic_va;
    smolrv64_frontend #(.PCW(PCW), .SEQW(SEQW), .HW(HW), .IW(IW), .FW(`SMOLRV64_FW), .PDW(PDW), .RASB(RASB), .DCR_HIT(DCR_HIT), .DCR_BACK(DCR_BACK),
                   .QDEPTH(`SMOLRV64_QD), .QAW($clog2(`SMOLRV64_QD)), .RESET_PC(RESET_PC[PCW-1:0])) fe
      (.clk(clk), .reset(reset), .accept(accept), .consume(fe_consume),
@@ -335,7 +336,7 @@ module smolrv64_core
       .imem_xlate_ok(immu_ready & ~immu_fault), .imem_freeze(ic_busy | imem_ctx_chg), .imem_flush(imem_cancel),
       .ts_flush(ifence_q | mmu_flush_q), .ts_fpg(mmu_flush_q & mmu_fpg_q & ~ifence_q), .ts_fva(mmu_fva_q), .priv(mmu_priv),
       .fe_avail(imem_avail), .fe_ok(imem_ok),
-      .ic_req(ic_req), .ic_va(ic_va), .ic_pa(ic_pa), .ic_tag(ic_tag),
+      .ic_req(ic_req), .ic_va(fe_ic_va), .ic_pa(ic_pa), .ic_tag(ic_tag),
       .ic_ack(ic_ack), .ic_valid(ic_valid), .ic_data(ic_data), .ic_rtag(ic_rtag),
       .imem_fault(immu_ready & immu_fault), .imem_cause(immu_cause),
       .res_v(res_v_q), .res_cbr(res_cbr_q), .res_call(res_call_q), .res_ret(res_ret_q),
@@ -460,6 +461,9 @@ module smolrv64_core
    initial ft_q = 1'b0;
    always @(posedge clk) ft_q <= ft;
    assign imem_ctx_chg  = mmu_flush_q | (ft_q != ft);
+   // The I$ hits without permissions, so user mode is part of its virtual tag. Otherwise, a line fetched
+   // under an old PTE could serve the other mode once a new PTE allows that mode, before any sfence.vma.
+   assign ic_va         = {fe_ic_va[63:40], mmu_priv == 2'd0, fe_ic_va[38:0]};
    assign fe_redirect   = fe_red_pulse;
 `ifndef SYNTHESIS
    reg [63:0] satp_chk_q;
