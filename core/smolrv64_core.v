@@ -5837,7 +5837,7 @@ module smolrv64_core
    // ser_inflight, so the window can only shrink. It is the ROB empty AND the store queue
    // empty: since the senior store queue (2026-09-04) a store retires when the ROB releases
    // it and the LSU drains it later, so an empty ROB no longer means its stores are in the
-   // cache. A fence, fence.i, sfence.vma, AMO, CSR or trap op therefore waits for the queue
+   // cache. A fence, fence.i, sfence.vma, satp, AMO or trap op therefore waits for the queue
    // exactly as it did when every store drained at the head -- the ONE site for that
    // precondition (docs/rtl-rules.md C5).
    wire drained = rob_empty & (sq_occ == {(SQ_IB+1){1'b0}});
@@ -5847,11 +5847,14 @@ module smolrv64_core
    // which holds one op and fires it as the ROB head.
    // A CSR OP DOES NOT DRAIN. It waits in the SYSQ for the ROB head and fires there in program
    // order, while younger work dispatches and runs behind it: a write that changes what younger
-   // ops already used (FS, the data-translation bits, satp, frm, the envcfg/stateen enables)
+   // ops already used (FS, the data-translation bits, frm, the envcfg/stateen enables)
    // refetches them through csr_file's redirect, and anything else (sstatus.SIE above all, the
    // kernel's irq save and restore) changes nothing a younger op computed. One CSR op is in
    // flight at a time (csr_infl): the SYSQ holds one, and lane A's scheduler reorders, so a
    // second could take the SYSQ before an older one and never reach the head.
+   // SATP IS THE EXCEPTION: smolrv64_gclass serialises it as it does sfence.vma. The redirect does
+   // not reach a committed store, and the store queue would forward one of the old address space
+   // to a load of the new.
    wire d_csr_op = d_gq[GC_CSR];
    wire d_ser    = d_gq[GC_SER];
    always @(posedge clk)
@@ -5869,6 +5872,12 @@ module smolrv64_core
       else if (dead(csr_rob))       csr_infl <= 1'b0;   // the kill took it
    end
    wire ser_block = ser_inflight | (d_valid & d_ser & ~drained) | (d_valid & (d_csr_op | d_ser) & csr_infl);
+`ifndef SYNTHESIS
+   always @(posedge clk)
+      if (!reset && (mmu_satp != satp_chk_q) && (sq_occ != 0))
+         $fatal(1, "smolrv64_core: satp changed (%h -> %h) over %0d stores in the queue, which forwards on the virtual page",
+                satp_chk_q, mmu_satp, sq_occ);
+`endif
 
    // An instruction may not enter M while it reads the in-flight load's destination. Compared
    // as TAGS, not through a pending bit per physical register: NPHYS is 320, so a pending
