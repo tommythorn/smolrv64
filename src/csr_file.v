@@ -680,20 +680,27 @@ module csr_file
 `endif
    wire csr_unimpl  = upd_is_csr & ((upd_addr == MTOPI) | csr_stateen
                                     | (SSTC_HIDDEN & (upd_addr == STIMECMP)));
-   // Sstc: stimecmp access in S-mode requires menvcfg.STCE (else illegal). M-mode always
-   // allowed; U-mode already blocked by csr_nopriv. (Matches simmerv cpu.rs:1384.)
-   wire stce_ill    = upd_is_csr & (upd_addr == STIMECMP) & (priv == S) & ~menvcfg[63];
+   // Sstc: stimecmp access in S-mode requires menvcfg.STCE and mcounteren.TM (else illegal). M-mode
+   // always allowed; U-mode already blocked by csr_nopriv. (simmerv checks STCE alone.)
+   wire stce_ill    = upd_is_csr & (upd_addr == STIMECMP) & (priv == S) & ~(menvcfg[63] & mcounteren[1]);
+   // cycle, time, instret and hpmcounterN (0xC00-0xC1F) below M-mode require the counter's bit in
+   // mcounteren, and in U-mode the one in scounteren too.
+   wire [31:0] ctr_en = mcounteren[31:0] & (scounteren[31:0] | {32{priv != U}});
+   wire ctr_ill     = upd_is_csr & (upd_addr[11:5] == 7'h60) & (priv != M) & ~ctr_en[upd_addr[4:0]];
+   // The FP CSRs while FS is Off, as every FP instruction then.
+   wire fs_ill      = upd_is_csr & ((upd_addr == FFLAGS) | (upd_addr == FRM) | (upd_addr == FCSR)) & o_fs_off;
    // The vector CSRs while VS is Off, as every vector instruction then.
    wire csr_vec     = (upd_addr == VSTART) | (upd_addr == VXSAT) | (upd_addr == VXRM) | (upd_addr == VCSR)
                     | (upd_addr == VL) | (upd_addr == VTYPE) | (upd_addr == VLENB);
    wire vs_ill      = upd_is_csr & csr_vec & o_vs_off;
    assign csr_illegal = upd_valid & (csr_ro | csr_nopriv | satp_tvm | csr_unimpl | stce_ill
-                                     | stateen_ill | vs_ill);
+                                     | stateen_ill | vs_ill | ctr_ill | fs_ill);
 
-   // sfence.vma is illegal in U, or in S with TVM; sret is illegal in U, or in S with TSR.
+   // sfence.vma is illegal in U, or in S with TVM; sret is illegal in U, or in S with TSR; mret below M.
    wire sfence_illegal = is_sfence & ((priv == U) | ((priv == S) & tvm));
    wire sret_illegal   = is_sret   & ((priv == U) | ((priv == S) & tsr));
-   wire sys_illegal    = sfence_illegal | sret_illegal;
+   wire mret_illegal   = is_mret   & (priv != M);
+   wire sys_illegal    = sfence_illegal | sret_illegal | mret_illegal;
 
    assign o_tlb_flush = upd_valid & ~csr_illegal & ~sfence_illegal
                         & (is_sfence | (upd_is_csr & (upd_addr == SATP)));
