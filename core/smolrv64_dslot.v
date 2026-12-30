@@ -40,6 +40,7 @@ module smolrv64_dslot
     input  wire               fault_hi,   // the fault is the straddler's high halfword's (its VA is pc+2)
     input  wire               fs_off,     // mstatus.FS is Off: an FP op decodes illegal
     input  wire               vs_off,     // mstatus.VS is Off: a vector instruction decodes illegal
+    input  wire               vstart_nz,  // the vstart CSR is not 0: with vz clear, one that needs 0 decodes illegal
     input  wire [`SMOLRV64_UX_W-1:0] ux,       // the uop's position in its instruction
     input  wire               ul,         // ...and it is the last
     input  wire [`SMOLRV64_VST_W-1:0] vst,       // the vector decode state before the instruction
@@ -278,7 +279,7 @@ module smolrv64_dslot
    wire            m_cbo_zero = s_cbo_zero;
    wire            m_cbo_keep = s_cbo_keep;
    wire            m_illegal = q_v ? q_illegal : fault_op ? 1'b0 : (v_set | v_svl | w_ld | w_st | v_rdvl) ? vs_off : v_mv ? (vs_off | vst[13])
-                             : (u_ld | u_st) ? (vs_off | (vus_regs(s_exp, vst) == 4'd0)) : o_op ? (vs_off | (vop_f(s_exp) & fs_off))
+                             : (u_ld | u_st) ? (vs_off | (vus_regs(s_exp, vst) == 4'd0)) : o_op ? (vs_off | (vop_f(s_exp) & fs_off) | (vop_vs0(s_exp) & ~vst[VS_VZ] & vstart_nz))
                              : e_op ? (vs_off | (e_rg == 4'd0))
                              : s_illegal | (m_is_fp & fs_off);
    wire            m_mis_taken = q_v ? q_mis_taken : (s_taken_pc != pnpc);

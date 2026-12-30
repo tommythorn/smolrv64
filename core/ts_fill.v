@@ -104,7 +104,7 @@ module ts_fill #(
    wire [`IR_RECW-1:0] rec;
    smolrv64_dslot #(.PCW(PCW), .SEQW(SEQW), .PDW(PDW)) u_dec
      (.pdet({PDW{1'b0}}), .pc({{(PCW-VW-1){pc[VW-1]}}, pc, 1'b0}), .inst(inst), .seq_in({SEQW{1'b0}}), .pk(2'd0),
-      .tgt({PCW{1'b0}}), .fault_op(1'b0), .cause(4'd0), .fault_hi(1'b0), .fs_off(fs_off), .vs_off(vs_off),
+      .tgt({PCW{1'b0}}), .fault_op(1'b0), .cause(4'd0), .fault_hi(1'b0), .fs_off(fs_off), .vs_off(vs_off), .vstart_nz(1'b0),
       .ux({`SMOLRV64_UX_W{1'b0}}), .ul(1'b1), .vst({`SMOLRV64_VST_W{1'b0}}),
       .q_rvc(1'b0), .q_pnpc({PCW{1'b0}}), .q_illegal(1'b0), .q_mis_taken(1'b0), .q_mis_nt(1'b0), .q_gc(16'd0),
       .qrec(), .rec(rec), .imm_wide());

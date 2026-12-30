@@ -552,6 +552,15 @@ function automatic [3:0] vop_cls(input [31:0] i);
       endcase
    end
 endfunction
+// one that is illegal while vstart is not 0: the reductions, vcpop.m, vfirst.m, vmsbf.m, vmsif.m,
+// vmsof.m, viota.m (its neighbour vid.v is not) and vcompress.vm
+function automatic vop_vs0(input [31:0] i);
+   vop_vs0 = (vop_cls(i) == 4'd6)
+           | ((i[6:0] == 7'b1010111) & (i[14:12] == 3'b010)
+              & (((i[31:26] == 6'b010000) & (i[19:16] == 4'b1000))
+                 | ((i[31:26] == 6'b010100) & (i[19:15] != 5'b10001))
+                 | (i[31:26] == 6'b010111)));
+endfunction
 // a floating-point one: OPFVV or OPFVF
 function automatic vop_f(input [31:0] i);
    vop_f = (i[6:0] == 7'b1010111) & ((i[14:12] == 3'b001) | (i[14:12] == 3'b101));
