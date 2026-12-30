@@ -345,7 +345,9 @@ ideal-frontend study (`make ideal`) uses.
   faulting walk caches nothing, so the next page, presented by a fill at its page's last chunk with
   nothing to fetch, would be walked again and again. It writes the row, the store restarts at it, and the fill runs ahead
   to build the row after it. A fault past a row's first instruction ends the row before it; at its
-  first instruction it is delivered as the fetch-fault op.
+  first instruction it is delivered as the fetch-fault op when a second walk reports it again. If that
+  walk succeeds, because a store has made the entry valid since, the fault is dropped and the fetch
+  goes on.
 - **Mapping changes and `fence.i`.** `fence.i`, `sfence.vma` and a `satp` write bump the epoch,
   which misses every trace in one cycle; a privilege change alone does not (privilege is in the key),
   nor does the I$ invalidating itself when its own epoch wraps (every 256 mapping changes: it changes

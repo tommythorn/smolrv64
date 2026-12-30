@@ -201,6 +201,7 @@ module ts_fill #(
          pc <= fall;  jp <= fol;  jt <= {pc[VW-1:11], tlo[10:0]};
       end else if (cut) begin busy <= 1'b0; rdy <= spec; s_ch <= 1'b0; end
       else if (xf && n == 3'd0 && !fw_en) begin flt <= 1'b1; fault_hi <= !need0; end
+      else if (flt && x_ok) flt <= 1'b0;                 // a store has made the entry valid since: fetch after all
       if (!reset && start && busy && !spec) $fatal(1, "ts_fill: a start while a row is being built");
       if (!reset && step && (tin != (tgt[VW-1:11] == pc[VW-1:11]) || fx != (fall[VW-1:11] != pc[VW-1:11])))
          $fatal(1, "ts_fill: the page tests at %h disagree with the sums (tin %0d, fx %0d)", pc, tin, fx);

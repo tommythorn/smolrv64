@@ -9,8 +9,10 @@
 // one row, checked against the oracle's trace: the count, each uop's instruction, kind, RVC bit, page
 // offset and last bit, the taken successor (but an indirect jump's) and the row's own address; or, when the first
 // instruction faults, the fault op (its address, fault_hi) with the iMMU held at the faulting
-// halfword. Random kills interrupt builds; the faulting page changes only with a kill. The next start
-// comes 0-13 cycles after a row, so the fill runs ahead; nothing of that may show before it.
+// halfword. Random kills interrupt builds. The second page begins to fault only with a kill, but it may
+// stop faulting while the fault op waits (a store has made its entry valid): the row is then due after
+// all. The next start comes 0-13 cycles after a row, so the fill runs ahead; nothing of that may show
+// before it.
 `timescale 1ns/1ps
 module tb;
    localparam integer VW = 38, UW = 46, NU = 8, UB = NU * UW;
@@ -149,16 +151,17 @@ module tb;
 
    integer cyc = 0, rows = 0, cuts = 0, faults = 0, kills = 0, starts = 0, cur, quiet = 0, k, ins, nt;
    integer wt = -1, adopts = 0;                       // cycles to the next start; starts the fill ran ahead to
+   integer healed = 0, heals = 0;                     // the fault op waits for a page that faults no more
    reg [UW-1:0] u;
    task automatic fail(input string s);
       $display("TS-FILL-TB FAIL at cycle %0d, row %0d from %h: %s", cyc, rows, at[cur], s); $finish;
    endtask
    // the next start: the next trace, or anywhere; after a kill the faulting page may change (in the
-   // core a translation changes only with one: the fill keeps its chunks from row to row)
+   // core a valid translation changes only with one: the fill keeps its chunks from row to row)
    task automatic restart(input integer t, input integer killed);
       cur = t >= 0 ? t : int'($urandom % (NI - 50));
       if (killed != 0) flt = $urandom % 4 == 0;
-      start = 1; start_a = VW'(at[cur]); starts = starts + 1;
+      start = 1; start_a = VW'(at[cur]); starts = starts + 1; healed = 0;
    endtask
    initial begin
       repeat (4) @(posedge clk);
@@ -195,13 +198,16 @@ module tb;
             nt = o_cut != 0 || o_end != 0 || !idx_of.exists(o_nx) || $urandom % 50 == 0 ? -1 : idx_of[o_nx];
             if (nt > NI - 50) nt = -1;
             wt = int'($urandom % 14);
-         end else if (fault) begin
+         end else if (fault && healed == 0) begin
             trace(cur);
             if (o_n != 0) fail("a fault op where a row was due");
             if (int'(fault_a) != at[cur]) fail("the fault op's address");
             if (fault_hi != ((at[cur] >> 11) != FP)) fail("fault_hi");
             if (!fault_hi && int'(x_a) != at[cur]) fail("the iMMU not held at the fault");
-            if ($urandom % 4 == 0) begin
+            if ($urandom % 8 == 0) begin
+               flt = 0; healed = 1; heals = heals + 1;   // the entry made valid under the fault op
+            end
+            if ($urandom % 4 == 0) begin                  // the trap, or any redirect in the same cycle
                quiet = 0; faults = faults + 1; kill = 1;
                @(negedge clk); cyc = cyc + 1; kill = 0;
                restart(-1, 1);
@@ -213,8 +219,8 @@ module tb;
          end
          if (quiet > 500) fail("no row for 500 cycles");
       end
-      $display("TS-FILL-TB PASS: %0d rows (%0d cut at a fault) from %0d starts (%0d it ran ahead to) in %0d cycles; %0d fault ops, %0d kills",
-               rows, cuts, starts, adopts, cyc, faults, kills);
+      $display("TS-FILL-TB PASS: %0d rows (%0d cut at a fault) from %0d starts (%0d it ran ahead to) in %0d cycles; %0d fault ops, %0d withdrawn, %0d kills",
+               rows, cuts, starts, adopts, cyc, faults, heals, kills);
       $finish;
    end
 endmodule
