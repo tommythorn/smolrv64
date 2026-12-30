@@ -22,8 +22,9 @@ change has to boot Ubuntu to a login prompt on the board with zero faults before
 
 | | |
 |---|---|
-| Geekbench 5.4.1, board, 2026-12-15 | **20** single-core (Integer 24, Crypto 2, Floating Point 15), **20** multi-core ([result 24913995](https://browser.geekbench.com/v5/cpu/24913995), [every subtest](workloads/gb5/result-2026-12-15.md)); the whole suite in 1 h 26 min at IPC 1.49 |
-| Geekbench 6.7.1, board (4 GiB), 2026-12-04 | **13** single-core, **13** multi-core ([result 19558590](https://browser.geekbench.com/v6/cpu/19558590), [every subtest](workloads/gb6/result-2026-12-04.md)); the whole suite in about 14 h 20 min, running `geekbench_rv64gcv` |
+| Geekbench 5.4.1, board, 2026-12-28 | **21** single-core (Integer 25, Crypto 2, Floating Point 15), **21** multi-core ([every subtest](workloads/gb5/result-2026-12-28.md)), on the HDMI-XCKU5P (1 GiB); the last run counted by `perf stat`, [2026-12-15](workloads/gb5/result-2026-12-15.md), took the whole suite in 1 h 26 min at IPC 1.49 |
+| Geekbench 6.7.1, board (4 GiB), 2026-12-30 | **13** single-core (the multi-core pass ran through power losses of the NFS server and is left out; [every subtest](workloads/gb6/result-2026-12-30.md)); a1403707, running `geekbench_rv64gcv`; 2026-12-04's 11c639ff also 13 and 13 ([result 19558590](https://browser.geekbench.com/v6/cpu/19558590)), its whole suite in about 14 h 20 min |
+| Geekbench 7.0.0, board (4 GiB), 2026-12-29 | **12** single-core, **10** multi-core ([every subtest](workloads/gb7/result-2026-12-29.md)); a1403707, the RISC-V preview's `rvv zvkb` build |
 | Memory, board, 2026-12-15 | a dependent load **3.1** cycles from the D$, **21.2** from the L2, 43.0 from DRAM with a second-level dTLB lookup (74.0 with a page walk); sequential reads 7.73 bytes a cycle in the D$, 3.71 from the L2, 3.38 from DRAM, writes 7.89, 5.71 and 5.04 (`tools/board/membench/summary.sh`, beside every Geekbench run) |
 | Dhrystone 2.1, the RTL in lockstep simulation, 2026-10-31 | **3.09** DMIPS/MHz: 184.2 cycles a run, DMIPS being runs a second over 1757 (riscv-tests' Dhrystone at `-O2` with the full `-march`; `make run B=dhrystone` in [workloads/rvbench](workloads/rvbench)); with an ideal frontend 3.58 (159.0 cycles, `make ideal B=dhrystone`): the frontend at 86% of ideal |
 | CoreMark 1.0, the RTL in lockstep simulation, 2026-10-31 | **5.51** CoreMark/MHz: 181,341 cycles an iteration, the standard 2K performance run's CRCs (`-O2` with the full `-march`; `make run B=coremark`); with an ideal frontend 6.96 (143,756 cycles): 79% |
@@ -241,19 +242,25 @@ words. Ubuntu's NFS root runs through it.
 ## Performance
 
 Geekbench 5 on the board is the target metric: the scores above, with every subtest's rate
-in [workloads/gb5/result-2026-12-15.md](workloads/gb5/result-2026-12-15.md). The whole-run
+in [workloads/gb5/result-2026-12-28.md](workloads/gb5/result-2026-12-28.md). The whole-run
 IPC from `perf stat` is the number comparable across builds, and the subtest rates are what
 the scores follow.
 
-Geekbench 6.7.1 on 11c639ff ([result 19558590](https://browser.geekbench.com/v6/cpu/19558590),
-2026-12-04, the 4 GiB board): 13 single-core, 13 multi-core, with every subtest's rate in
-[workloads/gb6/result-2026-12-04.md](workloads/gb6/result-2026-12-04.md). The vector unit runs
+Geekbench 6.7.1 on a1403707 (2026-12-30, the 4 GiB board): 13 single-core, with
+every subtest's rate in [workloads/gb6/result-2026-12-30.md](workloads/gb6/result-2026-12-30.md);
+against 11c639ff (2026-12-04, [result 19558590](https://browser.geekbench.com/v6/cpu/19558590)) Clang
+scores 46 instead of 40. The vector unit runs
 Geekbench's `geekbench_rv64gcv` binary. Against the core without V, 2ed18026 (10 single-core,
 [workloads/gb6/result-2026-10-16.md](workloads/gb6/result-2026-10-16.md), running
-`geekbench_riscv64`), nine subtests score higher: Clang 30 to 40, Navigation 48 to 65, File
+`geekbench_riscv64`), nine subtests score higher: Clang 30 to 46, Navigation 48 to 65, File
 Compression 18 to 28, Photo Library 3 to 11 and Object Detection 1 to 5 among them. Six score
 lower: four floating-point image kernels (Object Remover 10 to 5, Structure from Motion 6 to 3,
 Ray Tracer 7 to 5, Photo Filter 4 to 3), and Horizon Detection and HTML5 Browser by two points each.
+
+Geekbench 7.0.0 on a1403707 (2026-12-29, the 4 GiB board): 12 single-core, 10 multi-core, with
+every subtest's rate in [workloads/gb7/result-2026-12-29.md](workloads/gb7/result-2026-12-29.md).
+Against 11c639ff's run of 2026-12-07 nine subtests score higher and none lower, Clang most (34 to
+42); its floating-point subtests wait on the vector unit for a quarter to a half of their cycles.
 
 The plans behind the design, with every item justified by a measurement on this core,
 are [docs/PLAN-2026-09-05-ipc.md](docs/PLAN-2026-09-05-ipc.md),
