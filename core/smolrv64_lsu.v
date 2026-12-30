@@ -232,7 +232,7 @@ module smolrv64_lsu
    //
    // ASSUMPTION, asserted below: no NON-DRAM access ever straddles an 8-byte word.
    // The header used to claim "only DRAM traffic goes through the cache", which is
-   // false -- soc_top routes everything that is not a device window to the D$, and the
+   // false -- soc_top routes everything that is memory to the D$, and the
    // on-chip boot/monitor SRAM at LBASE (0x7000_0000) is not a device. So SRAM IS
    // cached, and being non-DRAM it is NOT aligned here; a straddling SRAM access would
    // reach the cache spanning and trip rv_cache.v's NO-SPAN $fatal.
@@ -487,7 +487,7 @@ module smolrv64_lsu
 
    // ------------------------------------------------------- AMO RMW datapath
    wire        a_isw   = (req_size == 2'd2);
-   wire        a_half  = req_vaddr[2];
+   wire        a_half  = req_vaddr[2] & mem_q;   // a device's word is in the low lane at any address
    wire [31:0] a_old32 = a_half ? mem_rdata[63:32] : mem_rdata[31:0];
    wire [31:0] a_d32   = req_st_data[31:0];
    wire [63:0] a_data  = req_st_data;
@@ -623,6 +623,14 @@ module smolrv64_lsu
    // a start inside st_fin puts the load queue's candidate pick (which reads the ROB head) in
    // front of M's completion, and so of every scheduler's hold (done -> m_done -> m_advance).
    wire st_fin   = (run_cbo | nc_q) ? mem_wready : mem_q ? mem_wroom : mem_waccept;
+   // EVERY WRITE ENDS. One that nothing takes keeps the FSM here, and the hart waits behind it.
+   reg [15:0] st_wait;
+   initial st_wait = 16'd0;
+   always @(posedge clk) begin
+      st_wait <= (reset | ~mem_wfsm | st_fin) ? 16'd0 : st_wait + 16'd1;
+      if (!reset && (st_wait == 16'd50000))
+         $fatal(1, "smolrv64_lsu: a write to %h has waited 50000 cycles for its end", mem_wabase);
+   end
    // BACK-TO-BACK STORES WITHOUT THE TRIP THROUGH S_IDLE. A store to memory is taken in the
    // cycle it is presented with mem_wroom set, and in that cycle the next queued store, if any,
    // is loaded straight into S_ST: one store a cycle. mem_wroom is a register of the D$'s (its
@@ -969,8 +977,10 @@ module smolrv64_lsu
                    // picks the .W half). The memory port is byte-address-relative, so
                    // the write must use the ALIGNED address too -- using the raw PA
                    // shifts a .W half-word write 4 bytes past its target.
-                   pa_q      <= eff_pa & PA_DWM;
-                   mem_raddr <= {{(AW-PAW){1'b0}}, eff_pa & PA_DWM};
+                   // A device's atomic keeps its address, as a device's load and store do: the
+                   // containing word names the register below it.
+                   pa_q      <= pa_mem ? (eff_pa & PA_DWM) : eff_pa;
+                   mem_raddr <= {{(AW-PAW){1'b0}}, pa_mem ? (eff_pa & PA_DWM) : eff_pa};
                    mem_ren   <= 1'b1;  rfast_q <= 1'b0;
                    st        <= S_ARD;
                 end else begin

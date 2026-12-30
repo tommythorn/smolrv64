@@ -9,8 +9,8 @@
 // cache's own: an MSHR's index for a read, NM plus a write-back buffer's for a write.
 //
 // A line is keyed by its index in the DRAM window (dram_axi, src/dram_window.vh), the line the port
-// below reaches whatever the request's physical address (a wrong-path fetch of PA 0 reads the
-// window's wrap there, and here the same line). 2^SB sets of eight ways. The tags, dirty bits and NRU
+// below reaches whatever the request's physical address (a PA below the window, which rv_soc_top
+// never asks for, reads the window's wrap). 2^SB sets of eight ways. The tags, dirty bits and NRU
 // bits are block RAM, a set's eight ways one read; the data is all 64 UltraRAMs, a line a word,
 // addressed {way, set}.
 //

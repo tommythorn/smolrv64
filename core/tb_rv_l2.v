@@ -5,7 +5,7 @@
 // each with at most one transaction outstanding. A request is a read, a whole-line write (a D$
 // write-back) or a partial write (an NC store), of a line of a pool -- half the time a recent one
 // or one of its set -- in the DRAM window; now and then a read of the same lines' alias below the
-// window (a wrong-path fetch of PA 0, which the port below serves from the window's wrap). As the
+// window (rv_soc_top asks for none; the port below serves it from the window's wrap). As the
 // caches guarantee, no write of a line is presented while anything else of that line is
 // outstanding, and no read of a line while a write of it is. So `gold` is updated when a write is
 // presented, and a read's beats must be gold's, in order, under its id, within TIMEOUT cycles.
