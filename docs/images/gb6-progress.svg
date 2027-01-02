@@ -4,41 +4,47 @@
 <text x="12" y="41" fill="#555">SmolRV64 on the XCKU5P board at 166.67 MHz, one point per result</text>
 <line x1="48" y1="260.0" x2="616" y2="260.0" stroke="#e2e2e2" stroke-width="1"/>
 <text x="40" y="264.0" text-anchor="end" fill="#555">0</text>
-<line x1="48" y1="230.3" x2="616" y2="230.3" stroke="#e2e2e2" stroke-width="1"/>
-<text x="40" y="234.3" text-anchor="end" fill="#555">2</text>
-<line x1="48" y1="200.6" x2="616" y2="200.6" stroke="#e2e2e2" stroke-width="1"/>
-<text x="40" y="204.6" text-anchor="end" fill="#555">4</text>
-<line x1="48" y1="170.9" x2="616" y2="170.9" stroke="#e2e2e2" stroke-width="1"/>
-<text x="40" y="174.9" text-anchor="end" fill="#555">6</text>
-<line x1="48" y1="141.1" x2="616" y2="141.1" stroke="#e2e2e2" stroke-width="1"/>
-<text x="40" y="145.1" text-anchor="end" fill="#555">8</text>
-<line x1="48" y1="111.4" x2="616" y2="111.4" stroke="#e2e2e2" stroke-width="1"/>
-<text x="40" y="115.4" text-anchor="end" fill="#555">10</text>
-<line x1="48" y1="81.7" x2="616" y2="81.7" stroke="#e2e2e2" stroke-width="1"/>
-<text x="40" y="85.7" text-anchor="end" fill="#555">12</text>
+<line x1="48" y1="234.0" x2="616" y2="234.0" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="238.0" text-anchor="end" fill="#555">2</text>
+<line x1="48" y1="208.0" x2="616" y2="208.0" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="212.0" text-anchor="end" fill="#555">4</text>
+<line x1="48" y1="182.0" x2="616" y2="182.0" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="186.0" text-anchor="end" fill="#555">6</text>
+<line x1="48" y1="156.0" x2="616" y2="156.0" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="160.0" text-anchor="end" fill="#555">8</text>
+<line x1="48" y1="130.0" x2="616" y2="130.0" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="134.0" text-anchor="end" fill="#555">10</text>
+<line x1="48" y1="104.0" x2="616" y2="104.0" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="108.0" text-anchor="end" fill="#555">12</text>
+<line x1="48" y1="78.0" x2="616" y2="78.0" stroke="#e2e2e2" stroke-width="1"/>
+<text x="40" y="82.0" text-anchor="end" fill="#555">14</text>
 <line x1="48" y1="52.0" x2="616" y2="52.0" stroke="#e2e2e2" stroke-width="1"/>
-<text x="40" y="56.0" text-anchor="end" fill="#555">14</text>
+<text x="40" y="56.0" text-anchor="end" fill="#555">16</text>
 <line x1="48.0" y1="260" x2="48.0" y2="265" stroke="#555555" stroke-width="1"/>
-<text x="117.8" y="280" text-anchor="middle" fill="#555">Sep 2026</text>
-<line x1="187.7" y1="260" x2="187.7" y2="265" stroke="#555555" stroke-width="1"/>
-<text x="257.5" y="280" text-anchor="middle" fill="#555">Oct 2026</text>
-<line x1="332.0" y1="260" x2="332.0" y2="265" stroke="#555555" stroke-width="1"/>
-<text x="401.8" y="280" text-anchor="middle" fill="#555">Nov 2026</text>
-<line x1="471.7" y1="260" x2="471.7" y2="265" stroke="#555555" stroke-width="1"/>
-<text x="541.5" y="280" text-anchor="middle" fill="#555">Dec 2026</text>
+<text x="103.7" y="280" text-anchor="middle" fill="#555">Sep 2026</text>
+<line x1="159.4" y1="260" x2="159.4" y2="265" stroke="#555555" stroke-width="1"/>
+<text x="215.1" y="280" text-anchor="middle" fill="#555">Oct 2026</text>
+<line x1="274.5" y1="260" x2="274.5" y2="265" stroke="#555555" stroke-width="1"/>
+<text x="330.1" y="280" text-anchor="middle" fill="#555">Nov 2026</text>
+<line x1="385.8" y1="260" x2="385.8" y2="265" stroke="#555555" stroke-width="1"/>
+<text x="441.5" y="280" text-anchor="middle" fill="#555">Dec 2026</text>
+<line x1="500.9" y1="260" x2="500.9" y2="265" stroke="#555555" stroke-width="1"/>
+<text x="556.6" y="280" text-anchor="middle" fill="#555">Jan 2027</text>
 <line x1="616.0" y1="260" x2="616.0" y2="265" stroke="#555555" stroke-width="1"/>
 <line x1="48" y1="260" x2="616" y2="260" stroke="#555555" stroke-width="1"/>
-<path d="M 89.9 200.6 L 150.4 200.6 L 257.5 111.4 L 467.0 141.1 L 481.0 185.7 L 485.6 66.9 L 606.7 66.9" fill="none" stroke="#2b6cb0" stroke-width="2"/>
-<circle cx="89.9" cy="200.6" r="3.5" fill="#2b6cb0"/>
-<text x="82.9" y="192.6" text-anchor="end" font-weight="bold" fill="#2b6cb0">4</text>
-<circle cx="150.4" cy="200.6" r="3.5" fill="#2b6cb0"/>
-<circle cx="257.5" cy="111.4" r="3.5" fill="#2b6cb0"/>
-<text x="250.5" y="103.4" text-anchor="end" font-weight="bold" fill="#2b6cb0">10</text>
-<circle cx="467.0" cy="141.1" r="3.5" fill="#2b6cb0"/>
-<text x="460.0" y="133.1" text-anchor="end" font-weight="bold" fill="#2b6cb0">8</text>
-<circle cx="481.0" cy="185.7" r="3.5" fill="#2b6cb0"/>
-<text x="474.0" y="177.7" text-anchor="end" font-weight="bold" fill="#2b6cb0">5</text>
-<circle cx="485.6" cy="66.9" r="3.5" fill="#2b6cb0"/>
-<text x="478.6" y="58.9" text-anchor="end" font-weight="bold" fill="#2b6cb0">13</text>
-<circle cx="606.7" cy="66.9" r="3.5" fill="#2b6cb0"/>
+<path d="M 81.4 208.0 L 129.7 208.0 L 215.1 130.0 L 382.1 156.0 L 393.3 195.0 L 397.0 91.0 L 493.5 91.0 L 500.9 65.0" fill="none" stroke="#2b6cb0" stroke-width="2"/>
+<circle cx="81.4" cy="208.0" r="3.5" fill="#2b6cb0"/>
+<text x="74.4" y="200.0" text-anchor="end" font-weight="bold" fill="#2b6cb0">4</text>
+<circle cx="129.7" cy="208.0" r="3.5" fill="#2b6cb0"/>
+<circle cx="215.1" cy="130.0" r="3.5" fill="#2b6cb0"/>
+<text x="208.1" y="122.0" text-anchor="end" font-weight="bold" fill="#2b6cb0">10</text>
+<circle cx="382.1" cy="156.0" r="3.5" fill="#2b6cb0"/>
+<text x="375.1" y="148.0" text-anchor="end" font-weight="bold" fill="#2b6cb0">8</text>
+<circle cx="393.3" cy="195.0" r="3.5" fill="#2b6cb0"/>
+<text x="386.3" y="187.0" text-anchor="end" font-weight="bold" fill="#2b6cb0">5</text>
+<circle cx="397.0" cy="91.0" r="3.5" fill="#2b6cb0"/>
+<text x="390.0" y="83.0" text-anchor="end" font-weight="bold" fill="#2b6cb0">13</text>
+<circle cx="493.5" cy="91.0" r="3.5" fill="#2b6cb0"/>
+<circle cx="500.9" cy="65.0" r="3.5" fill="#2b6cb0"/>
+<text x="493.9" y="57.0" text-anchor="end" font-weight="bold" fill="#2b6cb0">15</text>
 </svg>
