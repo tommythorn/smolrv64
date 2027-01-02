@@ -468,11 +468,14 @@ module sd_spi_host #(
         end
         // multi-block element complete; CS held, run open — pulse done, await next req
         S_BLK_DONE: begin done <= 1'b1; state <= S_READY; end
-        // wait out programming after the 0xFD stop-tran token (write multi-block)
+        // wait out programming after the 0xFD stop-tran token (write multi-block). Two bytes come in
+        // before the card has to show busy: the one with the token and the one right behind it.
         S_MB_WBUSY: begin
-           if (bx_rx == 8'hff) state <= S_IO_TAIL;
+           bx_tx<=8'hff; bx_ret<=S_MB_WBUSY; state<=S_BX;
+           if (bx_tx == 8'hFD) poll_cnt <= 20'd1;
+           else if (poll_cnt != 20'd0) poll_cnt <= poll_cnt - 20'd1;
+           else if (bx_rx == 8'hff) state <= S_IO_TAIL;
            else if (to_cnt==28'd0) begin io_ok<=1'b0; state<=S_IO_TAIL; end
-           else begin bx_tx<=8'hff; bx_ret<=S_MB_WBUSY; state<=S_BX; end
         end
         // multi-block read stop: CMD12 was sent but a real card finishes the
         // in-flight block before its R1, so don't trust a mid-stream R1 — clock
