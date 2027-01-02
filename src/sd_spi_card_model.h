@@ -58,16 +58,20 @@ struct SpiSdCard {
     uint32_t arg = 0;
     bool card_idle = true;     // SPI R1 idle bit until ACMD41 completes
     int acmd41_tries = 0;
+    int acmd41_ready = 2;      // the ACMD41 that finds the card ready
     uint32_t csd_csize = 8191; // (8191+1)*1024 = 8388608 sectors (4 GB)
     // write-data receive
     int wr_state = 0, wr_idx = 0;
     uint32_t wr_sector = 0;
     std::array<uint8_t,512> wbuf{};
-    bool high_capacity = true; // CCS=1 (block addressing)
+    bool high_capacity = true; // CCS=1 (block addressing), CSD v2; 0: a card up to 2 GB, CSD v1
+    static const uint32_t SMALL_SECTORS = 3920u << 10;   // its size: C_SIZE 3919, C_SIZE_MULT 7, 1024-byte blocks
     // multi-block read (CMD18 .. CMD12) / write (CMD25 .. 0xFD)
     bool mread_active = false;
     uint32_t mread_sector = 0;
     bool wr_multi = false;
+    uint8_t status2 = 0;     // second byte of the status (R2): kept until SEND_STATUS reads it
+    int fail_writes = 0;     // test hook: this many upcoming blocks are accepted, then lost while programming
 
     void reset_transfer() { bitpos = 0; in_byte = 0; out_byte = 0xff; miso = 1;
                             st = IDLE; cmd_pos = 0; txq.clear(); mread_active = false; }
@@ -103,27 +107,34 @@ struct SpiSdCard {
                  txq.push_back(0x00); txq.push_back(0x00);
                  txq.push_back(0x01); txq.push_back(0xAA); break;
         case 55: txq.push_back(r1); break;
-        case 41: if (++acmd41_tries >= 2) card_idle = false;
+        case 41: if (++acmd41_tries >= acmd41_ready) card_idle = false;
                  txq.push_back(card_idle ? 0x01 : 0x00); break;
-        case 58: txq.push_back(0x00);                              // R3 OCR, CCS=1
-                 txq.push_back(0xC0); txq.push_back(0xFF);
+        case 58: txq.push_back(0x00);                              // R3 OCR, CCS in bit 30
+                 txq.push_back(high_capacity ? 0xC0 : 0x80); txq.push_back(0xFF);
                  txq.push_back(0x80); txq.push_back(0x00); break;
-        case 9: {                                                  // SEND_CSD (v2)
+        case 9: {                                                  // SEND_CSD
                  txq.push_back(0x00);
                  uint8_t c[16] = {0};
                  c[0] = 0x40;                                      // CSD_STRUCTURE=01
                  c[7] = (csd_csize >> 16) & 0x3f;
                  c[8] = (csd_csize >> 8) & 0xff;
                  c[9] = csd_csize & 0xff;
+                 if (!high_capacity) {                             // CSD_STRUCTURE=00
+                     c[0] = 0x00; c[5] = 0x5a;                     // READ_BL_LEN = 10
+                     c[6] = 0x80 | (3919 >> 10); c[7] = (3919 >> 2) & 0xff;
+                     c[8] = ((3919 & 3) << 6) | 0x36; c[9] = 0xdb; c[10] = 0xff;   // C_SIZE, C_SIZE_MULT = 7
+                 }
                  txq.push_back(0xFE);
                  for (int i = 0; i < 16; i++) txq.push_back(c[i]);
                  txq.push_back(0xff); txq.push_back(0xff);
                  break; }
+        case 13: txq.push_back(r1); txq.push_back(status2); status2 = 0; break;   // SEND_STATUS (R2)
         case 17: txq.push_back(0x00); push_block(sect(sector)); break;
         case 18: txq.push_back(0x00);                              // READ_MULTIPLE_BLOCK
                  mread_active = true; mread_sector = sector;
                  push_block(sect(mread_sector++)); break;
-        case 12: mread_active = false; break;   // STOP_TRANSMISSION: stop refilling;
+        case 12: if (mread_sector > (csd_csize + 1) * 1024) status2 |= 0x80;   // read ahead past the end: "out of range"
+                 mread_active = false; break;   // STOP_TRANSMISSION: stop refilling;
                  // the already-queued in-flight block drains, then the bus idles (0xFF) —
                  // modelling that a real card finishes the current block before going idle.
         case 24: txq.push_back(0x00); wr_sector = sector;
@@ -149,7 +160,9 @@ struct SpiSdCard {
         } else if (wr_state == 2) {          // CRC byte 1
             wr_state = 3;
         } else {                              // CRC byte 2 -> store + respond
-            uint32_t s = wr_sector++; store[s] = wbuf; writeback(s);
+            uint32_t s = wr_sector++;
+            if (fail_writes > 0) { fail_writes--; status2 |= 0x04; }   // "error"; the old data stay
+            else { store[s] = wbuf; writeback(s); }
             txq.push_back(0x05);             // data-response: accepted
             txq.push_back(0x00);             // busy (one low byte)
             txq.push_back(0xff);             // released

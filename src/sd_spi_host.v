@@ -160,21 +160,23 @@ module sd_spi_host #(
      S_IO_BLK    = 7'd40, S_IO_BLK_END = 7'd41,
      S_BLK_DONE  = 7'd42, S_MB_WBUSY = 7'd43,
      S_MB_RDRAIN0= 7'd44, S_MB_RDRAIN = 7'd45,
-     S_FLUSH     = 7'd46;
+     S_FLUSH     = 7'd46,
+     S_STATUS    = 7'd47, S_STATUSD = 7'd48;
 
    reg [6:0]  state, bx_ret;
    reg [15:0] init_cnt;
    reg        v2_card;
    reg [31:0] ocr;
-   reg [9:0]  acmd41_tries;
    reg [19:0] poll_cnt;   // byte-poll counter (command R1 poll, CRC byte counting)
    // Card media-timing waits (read access, write programming) are WALL-CLOCK, not
    // SCK-relative: count core clocks so the budget doesn't shrink as the transfer
    // clock rises. A byte-count timeout collapsed at high SCK (~125 ms at 12.8 MHz)
    // and wedged writes; these hold steady at any speed.
-   reg [27:0] to_cnt;
+   reg [28:0] to_cnt;
    localparam [27:0] TO_READ  = 28'd100000000;  // ~300 ms  read data token
    localparam [27:0] TO_WRITE = 28'd200000000;  // ~600 ms  write busy
+   // ~1 s for a card to initialise, as 405,000 cycles of the init clock: simulations run that one faster
+   localparam [28:0] TO_INIT  = 29'd810000 * SLOW_HALF;
 
    // command engine scratch
    reg [5:0]  c_idx;
@@ -199,7 +201,13 @@ module sd_spi_host #(
                            (c_step == 3'd2) ? c_arg[23:16] :
                            (c_step == 3'd3) ? c_arg[15:8]  :
                            (c_step == 3'd4) ? c_arg[7:0]   : c_crc;
-   wire [21:0] csd_c_size = {csd[7][5:0], csd[8], csd[9]};
+   // The capacity in 512-byte sectors. CSD version 2.0: (C_SIZE + 1) * 1024. Version 1.0 (cards up to
+   // 2 GB): (C_SIZE + 1) << (C_SIZE_MULT + 2) blocks of 1 << READ_BL_LEN bytes.
+   wire [21:0] csd_c_size  = {csd[7][5:0], csd[8], csd[9]};
+   wire [11:0] csd1_c_size = {csd[6][1:0], csd[7], csd[8][7:6]};
+   wire [ 4:0] csd1_shift  = {2'd0, csd[9][1:0], csd[10][7]} + {1'b0, csd[5][3:0]} - 5'd7;
+   wire [31:0] csd_sectors = csd[0][7:6] == 2'd0 ? ({20'd0, csd1_c_size} + 32'd1) << csd1_shift
+                                                 : ({10'd0, csd_c_size} + 32'd1) << 10;
 
    reg [7:0] dbg_r1;       // R1 of the last block command
    reg       dbg_rd_to;    // sticky: a read-token poll timed out
@@ -305,7 +313,7 @@ module sd_spi_host #(
         end
         S_I_CMD8D: begin
            v2_card <= !resp[0][2] && resp[3]==8'h01 && resp[4]==8'hAA;
-           acmd41_tries <= 10'd1000;
+           to_cnt <= TO_INIT;
            c_idx<=6'd55; c_arg<=32'd0; c_crc<=8'h01; c_extra<=3'd0;
            c_keepcs<=1'b0; c_ret<=S_I_CMD55D; state<=S_CMD_BUILD;
         end
@@ -317,9 +325,8 @@ module sd_spi_host #(
            if (resp[0] == 8'd0) begin            // ready
               c_idx<=6'd58; c_arg<=32'd0; c_crc<=8'h01; c_extra<=3'd4;
               c_keepcs<=1'b0; c_ret<=S_I_CMD58D; state<=S_CMD_BUILD;
-           end else if (acmd41_tries == 10'd0) state <= S_ERROR;
+           end else if (to_cnt == 29'd0) state <= S_ERROR;
            else begin
-              acmd41_tries <= acmd41_tries - 10'd1;
               c_idx<=6'd55; c_arg<=32'd0; c_crc<=8'h01; c_extra<=3'd0;
               c_keepcs<=1'b0; c_ret<=S_I_CMD55D; state<=S_CMD_BUILD;
            end
@@ -345,8 +352,8 @@ module sd_spi_host #(
            else begin bx_tx<=8'hff; bx_ret<=S_CSD_READ; state<=S_BX; end
         end
         S_CSD_DONE: begin
-           // 2nd CRC byte, then deassert. CSD v2: cap = (C_SIZE+1) * 1024 sectors.
-           capacity_sectors <= ({10'd0, csd_c_size} + 32'd1) << 10;
+           // 2nd CRC byte, then deassert.
+           capacity_sectors <= csd_sectors;
            cs_n <= 1'b1; bx_tx<=8'hff; bx_ret<=S_READY; state<=S_BX;
         end
 
@@ -483,7 +490,19 @@ module sd_spi_host #(
            else begin poll_cnt<=poll_cnt-20'd1; bx_tx<=8'hff; bx_ret<=S_MB_RDRAIN; state<=S_BX; end
         end
 
-        S_IO_TAIL: begin cs_n<=1'b1; bx_tx<=8'hff; bx_ret<=S_IO_IDLE; state<=S_BX; end
+        // ---- end of a request: CS high, then CMD13 (SEND_STATUS). The data response only says that the
+        // card took a block; an error while programming it shows here, in either byte of the R2 response.
+        // Reading the status clears it. A read asks too, so that what it leaves behind (a refused block,
+        // "out of range" after a run up to the last sector) does not fail the next write. ----
+        S_IO_TAIL: begin cs_n<=1'b1; bx_tx<=8'hff; bx_ret<=S_STATUS; state<=S_BX; end
+        S_STATUS: begin
+           c_idx<=6'd13; c_arg<=32'd0; c_crc<=8'h01; c_extra<=3'd1;
+           c_keepcs<=1'b0; c_ret<=S_STATUSD; state<=S_CMD_BUILD;
+        end
+        S_STATUSD: begin
+           if (op_write && (resp[0] != 8'd0 || resp[1] != 8'd0)) io_ok <= 1'b0;
+           state <= S_IO_IDLE;
+        end
         S_IO_IDLE: begin
            if (!io_ok && !op_write && io_retry != 3'd0) begin
               // re-read op_sector from scratch; a failed multi-block run was

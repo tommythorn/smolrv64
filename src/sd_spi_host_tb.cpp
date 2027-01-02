@@ -204,6 +204,55 @@ int main(int argc, char** argv) {
         else printf("ok: clean read after mb error\n");
     }
 
+    // ---- Test 9b: the card takes a block and fails to program it: the write is an error, for a lone
+    // block and for a multi-block run. The next write is good, also after a read up to the last sector ----
+    if (dut->ready) {
+        const std::array<uint8_t,512> old = card.store[4321];
+        card.fail_writes = 1;
+        if (run_request(1, 4321, 1, 5000000) || card.store[4321] != old) { printf("FAIL: a write that the card lost reported success\n"); failures++; }
+        else printf("ok: a write lost while programming -> error\n");
+        card.fail_writes = 1;
+        bool ok = true;
+        for (int s = 0; s < 3; s++) ok = run_request(1, 3000 + s, s == 2, 5000000) && ok;
+        if (ok) { printf("FAIL: a multi-block write that the card lost reported success\n"); failures++; }
+        else printf("ok: a multi-block write lost while programming -> error\n");
+        ok = run_request(1, 4321, 1, 5000000);
+        for (int s = 0; s < 2; s++) ok = run_request(0, dut->capacity_sectors - 2 + s, s == 1, 5000000) && ok;
+        if (!run_request(1, 4321, 1, 5000000) || !ok) { printf("FAIL: a good write failed for an older error\n"); failures++; }
+        else printf("ok: good writes after a lost one and after a read of the last sector\n");
+    }
+
+    // ---- Test 9c: a card that answers at once and is ready after 1500 ACMD41, 0.54 s at 400 kHz ----
+    auto reinit = [] {
+        dut->reset = 1; for (int i = 0; i < 8; i++) core_cycle(); dut->reset = 0;
+        long n = 0; while (!dut->ready && !dut->error && n++ < 20000000) core_cycle();
+    };
+    card.acmd41_ready = 1500;
+    reinit();
+    if (!dut->ready) { printf("FAIL: gave up on a slow card after %d ACMD41\n", card.acmd41_tries); failures++; }
+    else printf("ok: a card that takes 0.54 s to initialise\n");
+    card.acmd41_ready = 2;
+    reinit();
+
+    // ---- Test 9d: a card up to 2 GB: its CSD is version 1.0 and it takes byte addresses ----
+    card.high_capacity = false;
+    reinit();
+    if (dut->capacity_sectors != card.SMALL_SECTORS) { printf("FAIL: small card's capacity %u != %u\n", dut->capacity_sectors, card.SMALL_SECTORS); failures++; }
+    else printf("ok: CSD v1 capacity = %u sectors (%u MiB)\n", card.SMALL_SECTORS, card.SMALL_SECTORS / 2048);
+    {
+        const std::array<uint8_t,512> want = card.store[1234];
+        int bad = !run_request(0, 1234, 1, 5000000);
+        for (int w = 0; w < 64; w++) {
+            dut->buf_addr = w; dut->eval();
+            uint64_t word = dut->buf_rdata;
+            for (int k = 0; k < 8; k++) bad += (uint8_t)(word >> (k*8)) != want[w*8+k];
+        }
+        if (bad) { printf("FAIL: read of a small card\n"); failures++; }
+        else printf("ok: read of a small card\n");
+    }
+    card.high_capacity = true;
+    reinit();
+
     // ---- Test 10: a host reset mid-write (a reconfiguration) against a card that keeps its
     // state: the flush completes the pending block, so CMD0 is parsed rather than eaten ----
     if (dut->ready) {
