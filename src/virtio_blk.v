@@ -108,6 +108,7 @@ module virtio_blk #(
    localparam [5:0] S_WRITE_USED_IDX   = 6'd37;
    localparam [5:0] S_WAIT_USED_IDX    = 6'd38;
    localparam [5:0] S_COMPLETE         = 6'd39;
+   localparam [5:0] S_CHECK            = 6'd40;   // the header is in: judge the request
 
    localparam [15:0] VRING_DESC_F_NEXT  = 16'h0001;
    localparam [15:0] VRING_DESC_F_WRITE = 16'h0002;
@@ -491,26 +492,27 @@ module virtio_blk #(
                  glob_word <= 29'd0;
                  status_byte <= VIRTIO_BLK_S_OK;
                  used_len <= 32'd1;
-                 if (dma_rsp_error) begin
-                    state <= S_IDLE;
-                 end else if (!bounds_ok) begin
-                    status_byte <= VIRTIO_BLK_S_IOERR;
-                    state <= S_WRITE_STATUS;
-                 end else if (req_type == VIRTIO_BLK_T_IN &&
-                              (desc1_flags & VRING_DESC_F_WRITE) != 16'd0 &&
-                              (desc2_flags & VRING_DESC_F_WRITE) != 16'd0 &&
-                              desc2_len != 32'd0) begin
-                    used_len <= desc1_len + 32'd1;
-                    state <= desc1_len == 32'd0 ? S_WRITE_STATUS : S_RD_SECTOR;
-                 end else if (req_type == VIRTIO_BLK_T_OUT &&
-                              (desc1_flags & VRING_DESC_F_WRITE) == 16'd0 &&
-                              (desc2_flags & VRING_DESC_F_WRITE) != 16'd0 &&
-                              desc2_len != 32'd0) begin
-                    state <= desc1_len == 32'd0 ? S_WRITE_STATUS : S_WR_SECTOR;
-                 end else begin
-                    status_byte <= VIRTIO_BLK_S_UNSUPP;
-                    state <= S_WRITE_STATUS;
-                 end
+                 state <= dma_rsp_error ? S_IDLE : S_CHECK;
+              end
+           end
+           S_CHECK: begin   // bounds_ok reads req_sector, which S_WAIT_HDR1 loads at its end
+              if (!bounds_ok) begin
+                 status_byte <= VIRTIO_BLK_S_IOERR;
+                 state <= S_WRITE_STATUS;
+              end else if (req_type == VIRTIO_BLK_T_IN &&
+                           (desc1_flags & VRING_DESC_F_WRITE) != 16'd0 &&
+                           (desc2_flags & VRING_DESC_F_WRITE) != 16'd0 &&
+                           desc2_len != 32'd0) begin
+                 used_len <= desc1_len + 32'd1;
+                 state <= desc1_len == 32'd0 ? S_WRITE_STATUS : S_RD_SECTOR;
+              end else if (req_type == VIRTIO_BLK_T_OUT &&
+                           (desc1_flags & VRING_DESC_F_WRITE) == 16'd0 &&
+                           (desc2_flags & VRING_DESC_F_WRITE) != 16'd0 &&
+                           desc2_len != 32'd0) begin
+                 state <= desc1_len == 32'd0 ? S_WRITE_STATUS : S_WR_SECTOR;
+              end else begin
+                 status_byte <= VIRTIO_BLK_S_UNSUPP;
+                 state <= S_WRITE_STATUS;
               end
            end
 
