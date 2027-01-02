@@ -16,10 +16,12 @@
 // bit i weighs 2^(ea + eb - 106 + i). An addend more than two bits above the product (a negative
 // shift), or any addend beside a zero product, stays at 110 and the product becomes a sticky bit at 0
 // instead (the window's base is then the addend's); a zero addend shifts out entirely. Bits an addend
-// loses off the bottom are OR-ed into bit 0, below the product: two guard bits are enough for the one
-// rounding, as only an addend near the product can cancel. The magnitude of the sum is normalized
-// (leading-zero count, left shift), and a result below the normal range is shifted right back into
-// it before it rounds.
+// loses off the bottom are OR-ed into bit 0 of a sum, below the product: two guard bits are enough
+// for the one rounding, as only an addend near the product can cancel. A difference borrows for them
+// and keeps them as a sticky bit of its own: beside a factor of 2^-1074 the product's leading bit can
+// be bit 54, the difference's bit 53, and bit 0 is then the guard. The magnitude of the sum is
+// normalized (leading-zero count, left shift), and a result below the normal range is shifted right
+// back into it before it rounds.
 //
 // THE CONVERSIONS RIDE THE SAME PATH. fcvt between the formats is a product with an exact 1, unpacked
 // in the source format and rounded in the destination's. An integer source is the product itself:
@@ -164,17 +166,17 @@ module fp_fma #(
 
    // ---- C4: the sum's magnitude and sign ----
    wire [W-1:0] pw  = top3 ? {{(W-1){1'b0}}, |pr3} : {56'd0, pr3, 2'b00};
-   wire [W-1:0] cw  = ca3 | {{(W-1){1'b0}}, cs3};
-   wire [W:0]   x   = sub3 ? {1'b0, pw} - {1'b0, cw} : {1'b0, pw} + {1'b0, cw};
+   wire [W-1:0] cw  = ca3 | {{(W-1){1'b0}}, cs3 & ~sub3};
+   wire [W:0]   x   = {1'b0, pw} + ({1'b0, cw} ^ {(W+1){sub3}}) + {{W{1'b0}}, sub3 & ~cs3};
    wire         neg = sub3 & x[W];
    wire [W-1:0] mag = neg ? (~x[W-1:0] + {{(W-1){1'b0}}, 1'b1}) : x[W-1:0];
    reg  [1:0]   f4;
-   reg  [W-1:0] mg4;  reg sg4, v4, mul4, pz4, cz4, spv4, spn4, spnv4, sps4, sp4, sc4;
+   reg  [W-1:0] mg4;  reg st4, sg4, v4, mul4, pz4, cz4, spv4, spn4, spnv4, sps4, sp4, sc4;
    reg          f2i4, md4, il4, iu4, xn4, xi4, xb4;
    reg  [2:0]   rm4;  reg [13:0] wb4;  reg [TAGW-1:0] t4;
    always @(posedge clk) begin
       v4 <= ~reset & ~flush & v3;
-      mg4 <= mag;  sg4 <= f2i3 ? sc3 : neg ? sc3 : sp3;
+      mg4 <= mag;  st4 <= sub3 & cs3;  sg4 <= f2i3 ? sc3 : neg ? sc3 : sp3;
       {f4, mul4, pz4, cz4, spv4, spn4, spnv4, sps4, sp4, sc4, rm4, wb4, t4} <=
          {f3, mul3, pz3, cz3, spv3, spn3, spnv3, sps3, sp3, sc3, rm3, wb3, t3};
       {f2i4, md4, il4, iu4, xn4, xi4, xb4} <= {f2i3, md3, il3, iu3, xn3, xi3, xb3};
@@ -237,7 +239,7 @@ module fp_fma #(
       // binary64: 53 bits, guard, sticky; binary32: 24 bits right-aligned; binary16: 11
       m5 <= (f4 == 2'd1) ? nm[W-1:W-53] : (f4 == 2'd2) ? {42'd0, nm[W-1:W-11]} : {29'd0, nm[W-1:W-24]};
       g5 <= (f4 == 2'd1) ? nm[W-54] : (f4 == 2'd2) ? nm[W-12] : nm[W-25];
-      s5 <= ~zr & (tl < ((f4 == 2'd1) ? 9'd110 : (f4 == 2'd2) ? 9'd152 : 9'd139));
+      s5 <= st4 | (~zr & (tl < ((f4 == 2'd1) ? 9'd110 : (f4 == 2'd2) ? 9'd152 : 9'd139)));
       e5 <= wb4 + 14'd163 - {6'd0, lz};                      // the leading bit's exponent
       zr5 <= zr;
       f2i5 <= f2i4;  ir5 <= ires;  if5 <= {bad, 3'b000, ~bad & (mg4[1] | mg4[0])};

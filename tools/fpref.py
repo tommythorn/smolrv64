@@ -356,7 +356,8 @@ def fcmpq(fmt, a, b, lt):
 def fma_vectors(n, seed):
     """Lines "v sf df rm x a b c result flags" (sf, df: the source and destination formats, 0 binary32,
     1 binary64, 2 binary16; x: {il, iu}); a quarter are conversions (v 7 F2F, 8 I2F, 9 F2I, 10
-    fcvtmod.w.d), a quarter of the rest cancel: c is about -(a*b)."""
+    fcvtmod.w.d), a quarter of the rest cancel: c is about -(a*b); an eighth subtract c from a product
+    with a factor of a few times the smallest subnormal, which has few leading bits."""
     rng = random.Random(seed)
     out = sys.stdout
     for i in range(n):
@@ -374,6 +375,17 @@ def fma_vectors(n, seed):
                 c = box(fmt, want_neg << (e + f) | bits)
                 if v in (4, 5):
                     c = box(fmt, (pa[1] ^ 1 ^ (v == 5)) << (e + f) | (unbox(fmt, a) & ((1 << (e + f)) - 1)) ^ rng.getrandbits(3))
+        elif i % 8 == 1:
+            # a = 1 to 3 times the smallest subnormal, c one to nine binades below the product, signed to subtract
+            e, f, bias, *_ = params(fmt)
+            v = rng.randrange(4); sa, sb = rng.getrandbits(1), rng.getrandbits(1)
+            ex = rng.randrange(bias + f + 10, 2 * bias)     # b's; the product's is ex + 1 - bias - f
+            a = box(fmt, sa << (e + f) | rng.choice([1, 1, 2, 3]))
+            b = box(fmt, sb << (e + f) | ex << f | rng.getrandbits(f - rng.randrange(4)))
+            sc = sa ^ sb ^ (v in (2, 3)) ^ 1 ^ (v in (1, 3))
+            c = box(fmt, sc << (e + f) | (ex + 1 - bias - f - rng.randrange(1, 10)) << f | rng.getrandbits(f))
+            if rng.getrandbits(1):
+                a, b = b, a
         sf = df = fmt; x = 0
         if rng.randrange(4) == 0:                    # a conversion
             v = 7 + rng.randrange(4); x = rng.randrange(4); sf = rng.getrandbits(1); df = rng.getrandbits(1)
