@@ -72,7 +72,6 @@ module virtio_net #(
    localparam [4:0] S_WRITE_USED_IDX = 5'd9;
    localparam [4:0] S_WAIT_USED_IDX  = 5'd10;
    localparam [4:0] S_COMPLETE       = 5'd11;
-   localparam [4:0] S_RETRY_WAIT     = 5'd12;
    // TX frame fetch: read the descriptor, DMA the frame into eth_tx_engine.
    localparam [4:0] S_DESC_A         = 5'd13;  // read desc[head] addr
    localparam [4:0] S_WAIT_DESC_A    = 5'd14;
@@ -118,6 +117,7 @@ module virtio_net #(
    reg        notify_pending;
    reg [ 7:0] empty_retry_count;
    reg [15:0] retry_delay;
+   reg        retry_wait;       // the ring was empty behind a kick: look again once retry_delay is over
    reg [31:0] dma_error_count;
 
    // TX frame-fetch working state. A frame is the bytes of its descriptor chain past the first
@@ -360,11 +360,13 @@ module virtio_net #(
          notify_pending <= 1'b0;
          empty_retry_count <= 8'd0;
          retry_delay <= 16'd0;
+         retry_wait <= 1'b0;
          dma_error_count <= 32'd0;
       end else begin
          if (tx_notify) begin
             notify_pending <= 1'b1;
          end
+         if (retry_delay != 16'd0) retry_delay <= retry_delay - 16'd1;
 
          case (state)
            S_IDLE: begin
@@ -376,6 +378,10 @@ module virtio_net #(
                  if (tx_notify || notify_pending) begin
                     notify_pending <= 1'b0;
                     empty_retry_count <= EMPTY_RETRY_COUNT;
+                    retry_wait <= 1'b0;
+                    state <= S_READ_AVAIL;
+                 end else if (retry_wait && retry_delay == 16'd0) begin
+                    retry_wait <= 1'b0;
                     state <= S_READ_AVAIL;
                  end
               end
@@ -396,24 +402,17 @@ module virtio_net #(
                  if (dma_rsp_error)
                     state <= S_IDLE;
                  else if (get16(dma_rsp_rdata, (tx_queue_driver[2:0] + 3'd2) & 3'h7) == last_avail_idx) begin
+                    // Look again later, but wait in S_IDLE: received frames and new kicks go on.
                     if (empty_retry_count != 8'd0) begin
                        empty_retry_count <= empty_retry_count - 8'd1;
                        retry_delay <= EMPTY_RETRY_DELAY;
-                       state <= S_RETRY_WAIT;
-                    end else begin
-                       state <= S_IDLE;
+                       retry_wait <= 1'b1;
                     end
+                    state <= S_IDLE;
                  end else begin
                     state <= S_READ_RING;
                  end
               end
-           end
-
-           S_RETRY_WAIT: begin
-              if (retry_delay == 16'd0)
-                 state <= S_READ_AVAIL;
-              else
-                 retry_delay <= retry_delay - 16'd1;
            end
 
            S_READ_RING: begin
@@ -641,7 +640,11 @@ module virtio_net #(
               used_idx <= used_idx + 16'd1;
               last_avail_idx <= next_avail_idx;
               used_buffer_interrupt <= ~tx_no_irq;
-              if (next_avail_idx != avail_idx)
+              if (rx_frame_valid) begin
+                 // Take turns: S_IDLE delivers one received frame, then goes on with the TX ring.
+                 if (next_avail_idx != avail_idx) notify_pending <= 1'b1;
+                 state <= S_IDLE;
+              end else if (next_avail_idx != avail_idx)
                  state <= S_READ_RING;
               else if (notify_pending) begin
                  notify_pending <= 1'b0;
