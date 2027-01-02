@@ -99,7 +99,7 @@ module virtio_net #(
    localparam [5:0] S_RX_USED_IDX    = 6'd34;
    localparam [5:0] S_RX_WAIT_USED_IDX = 6'd35;
    localparam [5:0] S_RX_COMPLETE    = 6'd36;
-   localparam [5:0] S_RX_DROP        = 6'd37;  // no free buffer: drop the frame
+   localparam [5:0] S_RX_DROP        = 6'd37;  // no free buffer, or one too short: drop the frame
    localparam [5:0] S_RX_GATHER      = 6'd38;  // gather up to 8 bytes into the write word
    localparam [5:0] S_WAIT_NEXT      = 6'd39;  // TX: the read-ahead word has not landed yet
    localparam [5:0] S_TX_FLAGS       = 6'd40;  // re-read avail.flags after used.idx landed
@@ -107,6 +107,8 @@ module virtio_net #(
    localparam [5:0] S_RX_FLAGS       = 6'd42;
    localparam [5:0] S_RX_FLAGS_WAIT  = 6'd43;
    localparam [5:0] S_DESC_END       = 6'd44;  // TX: a descriptor's bytes are in: follow the chain or send
+   localparam [5:0] S_RX_DESC_LEN    = 6'd45;  // RX: the buffer's length, next to its address
+   localparam [5:0] S_RX_WAIT_DESC_LEN = 6'd46;
 
    localparam [ 7:0] EMPTY_RETRY_COUNT = 8'hff;
    localparam [15:0] EMPTY_RETRY_DELAY = 16'hffff;
@@ -148,6 +150,7 @@ module virtio_net #(
    reg [63:0] rx_buf_addr;
    reg [10:0] rx_widx;          // bytes written into the guest buffer
    reg [10:0] rx_total;         // 12 + frame_len
+   wire [11:0] rx_need = {1'b0, rx_frame_len} + 12'd12;   // the same, before rx_total's 11 bits cut it
    reg [31:0] rx_nobuf_count;
 
    // VRING_AVAIL_F_NO_INTERRUPT (avail ring flags bit 0), captured on each
@@ -697,8 +700,21 @@ module virtio_net #(
                  rx_widx     <= 11'd0;
                  rx_total    <= rx_frame_len + 11'd12;    // 12B hdr + frame
                  rx_wbuf <= 64'd0; rx_wstrb <= 8'd0; rx_wlast <= 1'b0;
-                 state <= dma_rsp_error ? S_RX_DROP : S_RX_GATHER;
+                 state <= dma_rsp_error ? S_RX_DROP : S_RX_DESC_LEN;
               end
+           end
+           S_RX_DESC_LEN: begin
+              if (dma_cmd_ready) begin
+                 start_read32(rxq_desc_ok, rxq_desc_b + {11'd0, rx_head_desc, 4'd0} + 32'd8);
+                 state <= S_RX_WAIT_DESC_LEN;
+              end
+           end
+           S_RX_WAIT_DESC_LEN: begin
+              // The driver owns the memory behind its buffer: a frame that does not fit is
+              // dropped and the buffer stays posted for the next one.
+              if (dma_rsp_valid)
+                 state <= dma_rsp_error || rx_need[11] || {20'd0, rx_need} > dma_rsp_rdata[31:0] ?
+                          S_RX_DROP : S_RX_GATHER;
            end
            S_RX_GATHER: begin
               // One byte per clock into its lane of the write word: the 12-byte header
