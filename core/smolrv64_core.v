@@ -368,9 +368,8 @@ module smolrv64_core
    // The target (dec_red_tgt below) is d_pc+d_imm -- a registered decode-stage value, off
    // the guarded fetch array cone (docs/rtl-rules.md, smolrv64_predictor's timing note).
    // Suppress the decode-redirect while an interrupt pseudo-op is being presented or is in
-   // flight: fe_red would flush it out of the frontend without the irq FSM's redirect_q/fr_v
-   // ever seeing it, wedging inject_inflight forever (the rv64mi-p-illegal vectored-interrupt
-   // spin). The interrupt must make progress; a JAL that coincides falls back to the exec
+   // flight: fe_red would flush it out of the frontend, and the irq FSM would have to present it
+   // again. The interrupt must make progress; a JAL that coincides falls back to the exec
    // redirect -- rare, and cheaper than a livelock.
    wire dcr_arm = ~irq_inject & ~inject_inflight;
 
@@ -5651,18 +5650,19 @@ module smolrv64_core
          // are M's completion, and this register's input cone fanned out into the whole fetch
          // cycle (gate V5's worst family started here). A pseudo-op presented in the redirect
          // cycle is taken into a queue the redirect empties at the same edge; inject_inflight
-         // is cleared by redirect_q the cycle after, and the interrupt, still pending, is
+         // is cleared by fe_red_q the cycle after, and the interrupt, still pending, is
          // presented again.
-         // The cycle behind a redirect schedules too: the frontend is empty and fetch has not fired,
-         // so the pseudo-op is the first thing of the new stream. A CSR write that makes an
-         // interrupt deliverable redirects for exactly this (csr_file's do_irqen).
-         irq_inject_q <= ~fr_v &
-                         (redirect_q   ? csr_irq_v
-                        : irq_inject_q ? ~irq_took                      // hold until taken
-                                       : csr_irq_v & ~inject_inflight); // schedule
+         // The cycle behind a frontend flush (fe_red_q) schedules too: the frontend is empty and fetch
+         // has not fired, so the pseudo-op is the first thing of the new stream. A CSR write that makes
+         // an interrupt deliverable redirects for exactly this (csr_file's do_irqen). Do not wait for the
+         // renamer's release (fr_v) behind an early restart: fetch may have passed the next mispredicting
+         // jump by then, whose own restart flushes the pseudo-op again (directed/irqdiv.S).
+         irq_inject_q <= fe_red_q     ? csr_irq_v
+                       : irq_inject_q ? ~irq_took                       // hold until taken
+                                      : csr_irq_v & ~inject_inflight;   // schedule
 
-         if (irq_took)                                inject_inflight <= 1'b1;
-         else if (redirect_q | fr_v | ~csr_irq_v)     inject_inflight <= 1'b0;
+         if (irq_took)                      inject_inflight <= 1'b1;
+         else if (fe_red_q | ~csr_irq_v)    inject_inflight <= 1'b0;
       end
    end
 
